@@ -1,2 +1,27 @@
-
+# Dataset (ignored)
 /dataset/
+dataset/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python caches & artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+
+# Logs and generated dataset outputs
+*.log
+logs/
+biocase_dataset_v1/
+outputs/
+tmp/
+.scratch/

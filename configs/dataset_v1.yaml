@@ -3,7 +3,7 @@ dataset_version: "1.0.0"
 config_status: "proposed_pending_owner_approval"
 
 paths:
-  primary_root: "D:/Thesis/dataset"
+  primary_root: "D:/Thesis/BioCASE-Audio-System/dataset"
   output_root: "D:/Thesis/biocase_dataset_v1"
   source_roots_read_only: true
   allowed_additional_roots: []

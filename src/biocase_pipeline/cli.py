@@ -1,0 +1,132 @@
+"""Command-line interface for BioCASE Dataset v1 Preparation Pipeline (Stages 0-3)."""
+
+from __future__ import annotations
+
+import logging
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import click
+import psutil
+
+from biocase_pipeline.config import load_config
+from biocase_pipeline.stages.stage0 import run_stage0
+from biocase_pipeline.stages.stage1 import run_stage1
+from biocase_pipeline.stages.stage2 import run_stage2
+from biocase_pipeline.stages.stage3 import run_stage3
+
+IMPLEMENTED_STAGES = ("0", "1", "2", "3")
+
+
+def _configure_logging(log_file: Path | None) -> None:
+    root_logger = logging.getLogger("biocase_pipeline")
+    root_logger.setLevel(logging.INFO)
+    root_logger.handlers.clear()
+
+    fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    sh = logging.StreamHandler(sys.stdout)
+    sh.setFormatter(fmt)
+    root_logger.addHandler(sh)
+
+    if log_file is not None:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        fh = logging.FileHandler(log_file, encoding="utf-8")
+        fh.setFormatter(fmt)
+        root_logger.addHandler(fh)
+
+
+@click.group()
+def main() -> None:
+    """BioCASE Dataset Preparation Pipeline CLI."""
+
+
+@main.command("run")
+@click.option("--profile", type=click.Choice(["local"]), default="local", show_default=True)
+@click.option("--config", "config_path", type=click.Path(path_type=Path), required=True)
+@click.option(
+    "--stage",
+    "stage_key",
+    type=str,
+    default=None,
+    help="Run a specific stage (0, 1, 2, or 3). Omit to run Stages 0-3 sequentially.",
+)
+@click.option("--dry-run", is_flag=True, default=False, help="Validate and plan without writing outputs.")
+@click.option("--resume", is_flag=True, default=False, help="Resume from completed stages/batches.")
+@click.option("--verify-only", is_flag=True, default=False, help="Verify existing stage outputs and schemas.")
+@click.option("--batch-size", type=int, default=250, show_default=True, help="Stage 2 batch size.")
+@click.option("--workers", type=int, default=4, show_default=True, help="Stage 2 parallel FFmpeg workers.")
+def run_cmd(
+    profile: str,
+    config_path: Path,
+    stage_key: str | None,
+    dry_run: bool,
+    resume: bool,
+    verify_only: bool,
+    batch_size: int,
+    workers: int,
+) -> None:
+    """Execute BioCASE Dataset Preparation Stages 0-3."""
+    if stage_key is not None:
+        if stage_key == "5":
+            raise click.UsageError("Stage '5' is ambiguous/invalid; use '5a' or '5b' (not implemented in Stages 0-3).")
+        if stage_key not in IMPLEMENTED_STAGES:
+            raise click.UsageError(
+                f"Stage '{stage_key}' is not implemented in this release (only Stages 0-3 are enabled)."
+            )
+        stages_to_run = [stage_key]
+    else:
+        stages_to_run = list(IMPLEMENTED_STAGES)
+
+    cfg, raw_cfg = load_config(config_path)
+    out_root = Path(cfg.paths.output_root)
+    log_file = None if (dry_run or verify_only) else (out_root / "logs/pipeline.log")
+    _configure_logging(log_file)
+
+    logger = logging.getLogger("biocase_pipeline.cli")
+    run_id = datetime.now(timezone.utc).strftime("run_%Y%m%dT%H%M%SZ")
+    t0 = time.perf_counter()
+    proc = psutil.Process()
+
+    logger.info(
+        "Starting run_id=%s profile=%s stages=%s dry_run=%s resume=%s verify_only=%s",
+        run_id,
+        profile,
+        stages_to_run,
+        dry_run,
+        resume,
+        verify_only,
+    )
+
+    for st in stages_to_run:
+        st_t0 = time.perf_counter()
+        if st == "0":
+            res = run_stage0(cfg, raw_cfg, run_id=run_id, dry_run=dry_run, resume=resume, verify_only=verify_only)
+        elif st == "1":
+            res = run_stage1(cfg, run_id=run_id, dry_run=dry_run, resume=resume, verify_only=verify_only)
+        elif st == "2":
+            res = run_stage2(
+                cfg,
+                run_id=run_id,
+                dry_run=dry_run,
+                resume=resume,
+                verify_only=verify_only,
+                batch_size=batch_size,
+                max_workers=workers,
+            )
+        elif st == "3":
+            res = run_stage3(cfg, run_id=run_id, dry_run=dry_run, resume=resume, verify_only=verify_only)
+        else:
+            raise AssertionError(f"Unexpected stage {st}")
+
+        elapsed = time.perf_counter() - st_t0
+        rss_mb = proc.memory_info().rss / (1024**2)
+        logger.info("Stage %s finished in %.2fs (RSS=%.1f MB): %s", st, elapsed, rss_mb, res)
+
+    total_elapsed = time.perf_counter() - t0
+    logger.info("Pipeline run_id=%s completed in %.2fs.", run_id, total_elapsed)
+
+
+if __name__ == "__main__":
+    main()
