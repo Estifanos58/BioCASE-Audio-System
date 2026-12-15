@@ -1,0 +1,141 @@
+schema_version: "1.4"
+dataset_version: "1.0.0"
+config_status: "proposed_pending_owner_approval"
+
+paths:
+  primary_root: "D:/Thesis/dataset"
+  output_root: "D:/Thesis/biocase_dataset_v1"
+  source_roots_read_only: true
+  allowed_additional_roots: []
+  traverse_external_symlinks: false
+
+corpus:
+  structure: "single_unified_root_with_source_provided_category_folders"
+  folder_category_is_recording_level_evidence: true
+  folder_category_equals_download_site: false
+  infer_source_from_technical_metadata: false
+  unknown_source_policy: "preserve_unknown_and_record_evidence"
+
+formal_use:
+  status_enum: ["permitted", "pending", "not_permitted", "unknown"]
+  allowed_statuses_for_formal_splits: ["permitted"]
+  default_unverified_source_status: "unknown"
+  group_requires_all_members_permitted: true
+  source_license_and_attribution_required: true
+
+identity:
+  primary_file_key: "instance_id"
+  content_identity: "content_id"
+  decoded_audio_identity: "audio_content_id"
+  relative_path_format: "posix"
+
+processing:
+  decoder:
+    engine: "ffmpeg"
+    version: null # Pin exact installed build before Dataset v1 release.
+  resampler:
+    engine: "soxr"
+    quality: "VHQ"
+    passband_fraction_of_nyquist: 0.91 # Proposed; verify with test vectors.
+    derive_each_rate_directly_from_original_decode: true
+    apply_consistent_filter_path_to_all_sources: true
+    target_rates_hz: [32000, 16000]
+  channels:
+    canonical: 1
+    pcm_format: "signed_int16"
+    downmix_policy: "diagnose_stereo_then_select_safe_channel_or_downmix"
+  duplicate_analysis:
+    sample_rate_hz: 16000
+    channels: 1
+    representation: "original_decode_resampled_to_16k_mono_soxr_vhq"
+    fingerprint_method: "audfprint_landmark_constellation"
+    confirmation: "aligned_logmel_or_cross_correlation_plus_offset_and_duration_consistency"
+    fingerprint_thresholds: null # Calibrate on planted positives and true negatives.
+    minimum_clip_duration_s: null # Validate especially on short recordings.
+    auto_near_duplicate_hard_links: false
+  activity:
+    frame_length_ms: 25
+    hop_length_ms: 10
+    analysis_band_hz: [1000, 8000]
+    noise_floor_method: "20th_percentile_valid_frame_log_energy_per_recording"
+    tier_thresholds_db_above_noise_floor:
+      low_min: 3
+      low_max_exclusive: 6
+      medium_min: 6
+      medium_max_exclusive: 12
+      high_min: 12
+    below_low_tier: "inactive_or_uncertain"
+    tier_use: "secondary_reporting_strata_only"
+
+birdnet:
+  enabled_only_if_model_contract_verified: true
+  model: "BirdNET-Analyzer"
+  version: "2.4.0"
+  input_sample_rate_hz: 48000
+  input_channels: 1
+  source_representation: "direct_original_decode_resampled_to_verified_input"
+  min_confidence_flag_threshold: 0.05
+  flag_meaning: "possible_target_contamination_only_not_label_truth"
+  may_change_split_assignments: false
+  may_select_evaluation_windows: false
+  skipped_stage_makes_contamination_screen_incomplete: true
+
+session_grouping:
+  verified_evidence:
+    - "explicit_source_session_or_parent_id"
+    - "verified_parent_or_timestamp_sequence"
+    - "exact_recordist_and_full_date_and_exact_normalized_locality_or_coordinates"
+  time_proximity_minutes: null # No fuzzy time merge by default.
+  coordinate_tolerance_m: null # No fuzzy distance merge by default.
+  no_session_evidence_status: "unverified"
+
+splits:
+  roles: ["train", "validation", "locked_test"]
+  train_fraction: null # Set and approve before Stage 6.
+  validation_fraction: null # Set and approve before Stage 6.
+  locked_test_fraction: null # Set and approve before Stage 6.
+  development_fold_count: null # Set and approve before Stage 6.
+  random_seed: null # Set and approve before Stage 6.
+  allocation_unit: "split_group_id"
+  no_group_crosses_split_roles: true
+  ambiguous_candidate_cross_split_policy: "flag_and_report_full_and_candidate_clean_test_metrics"
+  component_guard:
+    max_fraction_of_any_target_class: 0.05
+    max_instances_overall: 50
+    apply_to_hard_and_session_expanded_groups: true
+    verified_oversized_component: "grouping_infeasible_block_affected_freeze"
+
+labels:
+  target_state_values: [1, 0, "unknown"]
+  label_weight_default: null
+  weight_policy_default: "unset_downstream"
+  weak_negative_default_loss_mask: 0
+  weak_negative_eligibility_field: "weak_negative_eligible"
+  weak_negative_ap_negative_set: "permitted_recording_bag_rows_only_unknowns_excluded"
+  window_positive_from_recording_label_or_activity: false
+  unknown_is_not_negative: true
+
+evaluation:
+  primary_index: "fixed_hop"
+  proposed_hop_fraction_of_window: 0.5
+  activity_tiers_are_secondary_only: true
+  e1_e6_ap_unit: "recording_bag"
+  e1_e6_positive_set: "permitted_target_positive_recording_bag_rows"
+  e1_e6_negative_set: "permitted_weak_negative_eligible_recording_bag_rows_only"
+  unknowns_in_ap: false
+  natural_window_ap_without_localized_labels: false
+  compare_full_and_common_eligible_sets_for_window_lengths: true
+  synthetic_mixture_eval_label_basis: "synthetic_constructed"
+  synthetic_foreground_purity_default: "unverified"
+
+augmentation:
+  split_aware_only: true
+  training_sources_only: true
+  materialize_pools_by_default: false
+  save_config_and_seed: true
+
+release:
+  schema_document_required_before_code: true
+  config_owner_approval_required_before_split_freeze: true
+  source_formal_use_status_required_for_formal_splits: true
+  source_files_must_remain_unchanged: true

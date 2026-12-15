@@ -1,0 +1,91 @@
+﻿============================================================
+BIOCASE DATASET AUDIT REPORT
+============================================================
+
+Dataset Root: D:\Thesis\dataset
+Audit Date:   12/14/2026 20:57:46
+
+GENERAL INVENTORY
+-----------------
+Total files:             5445
+Potential audio files:   5445
+Successfully inspected:  5445
+Unreadable/problem files: 0
+Folders:                 7
+
+AUDIO DATA
+----------
+Total audio duration:    21.58 hours
+Total audio size:        4.219 GB
+
+TOP-LEVEL CATEGORIES
+--------------------
+
+Category          AudioFiles DurationHours TotalSizeGB
+--------          ---------- ------------- -----------
+background               920         1.278       0.378
+common_bulbul           1051         4.637       1.021
+others                   949        10.941       1.862
+red_billed_quelea       1286         1.665       0.298
+village_weaver          1239         3.059       0.661
+
+
+
+
+AUDIO FORMATS
+-------------
+
+Extension FileCount DurationHours TotalSizeGB
+--------- --------- ------------- -----------
+.wav           4314         7.541       3.097
+.mp3           1131        14.039       1.123
+
+
+
+
+SAMPLE RATE DISTRIBUTION
+------------------------
+
+SampleRate FileCount
+---------- ---------
+44100 Hz        1932
+32000 Hz        3032
+48000 Hz         455
+48048 Hz           4
+96000 Hz           7
+22050 Hz          10
+8000 Hz            1
+24000 Hz           3
+16000 Hz           1
+
+
+
+
+CHANNEL DISTRIBUTION
+-------------------
+
+Channels FileCount
+-------- ---------
+1             4510
+2              935
+
+
+
+
+CODEC DISTRIBUTION
+------------------
+
+Codec     FileCount
+-----     ---------
+pcm_s16le      4171
+mp3            1132
+pcm_f32le        41
+pcm_s24le        63
+pcm_s32le        38
+
+
+
+
+============================================================
+END OF REPORT
+============================================================
