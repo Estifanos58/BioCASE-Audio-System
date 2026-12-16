@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import stat
@@ -14,13 +15,21 @@ import pandas as pd
 import pyarrow as pa
 
 from biocase_pipeline.checkpoint import (
+    compute_files_signature,
     is_stage_completed,
     mark_stage_completed,
     mark_stage_started,
+    verify_stage_checksums,
 )
 from biocase_pipeline.config import DatasetConfig
 from biocase_pipeline.ids import make_instance_id, make_root_id, sha256_file
-from biocase_pipeline.io_utils import atomic_write_text, is_subpath, to_posix_rel, write_parquet
+from biocase_pipeline.io_utils import (
+    atomic_write_text,
+    is_subpath,
+    to_posix_rel,
+    verify_parquet_schema,
+    write_parquet,
+)
 from biocase_pipeline.stages.stage0 import validate_roots
 
 LOGGER = logging.getLogger("biocase_pipeline.stage1")
@@ -81,7 +90,7 @@ STAGE1_OUTPUTS = [
 
 
 def _is_reparse_or_symlink(path: Path) -> bool:
-    """Detect symlinks and Windows NTFS junctions/reparse points."""
+    """Detect symlinks and Windows NTFS junctions/reparse points safely."""
     try:
         if path.is_symlink():
             return True
@@ -90,7 +99,18 @@ def _is_reparse_or_symlink(path: Path) -> bool:
         reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
         return bool(attrs & reparse_flag)
     except OSError:
-        return False
+        return True
+
+
+def _safe_is_external_or_broken_link(path: Path, primary_root: Path) -> tuple[bool, str | None]:
+    """Check whether a symlink/junction is broken or points outside primary_root without crashing."""
+    try:
+        target_resolved = path.resolve(strict=True)
+    except OSError:
+        return True, "broken_or_unresolvable_symlink_or_junction"
+    if not is_subpath(target_resolved, primary_root):
+        return True, "external_symlink_or_junction"
+    return False, None
 
 
 def _classify_file_type(ext: str) -> str:
@@ -108,14 +128,18 @@ def _ts_to_utc_iso(ts: float) -> str:
 
 
 def _walk_root(primary_root: Path, traverse_external_symlinks: bool) -> tuple[list[Path], list[dict[str, str]]]:
-    """Deterministically walk primary_root without following external symlinks/junctions."""
+    """Deterministically walk primary_root without following external or broken symlinks/junctions."""
     discovered_files: list[Path] = []
     skipped_links: list[dict[str, str]] = []
     visited_dirs: set[Path] = set()
 
     for dirpath_str, dirnames, filenames in os.walk(primary_root, topdown=True, followlinks=False):
         dirpath = Path(dirpath_str)
-        resolved_dir = dirpath.resolve()
+        try:
+            resolved_dir = dirpath.resolve()
+        except OSError:
+            dirnames[:] = []
+            continue
         if resolved_dir in visited_dirs:
             dirnames[:] = []
             continue
@@ -126,13 +150,12 @@ def _walk_root(primary_root: Path, traverse_external_symlinks: bool) -> tuple[li
             sub = dirpath / dname
             is_link = _is_reparse_or_symlink(sub)
             if is_link:
-                target_resolved = sub.resolve()
-                is_external = not is_subpath(target_resolved, primary_root)
-                if not traverse_external_symlinks or is_external:
+                is_ext_or_broken, reason = _safe_is_external_or_broken_link(sub, primary_root)
+                if not traverse_external_symlinks or is_ext_or_broken:
                     skipped_links.append(
                         {
-                            "path": sub.relative_to(primary_root).as_posix(),
-                            "reason": "external_or_disallowed_symlink_or_junction",
+                            "path": to_posix_rel(sub, primary_root),
+                            "reason": reason or "disallowed_symlink_or_junction",
                         }
                     )
                     continue
@@ -143,8 +166,21 @@ def _walk_root(primary_root: Path, traverse_external_symlinks: bool) -> tuple[li
             fpath = dirpath / fname
             discovered_files.append(fpath)
 
-    discovered_files.sort(key=lambda p: p.relative_to(primary_root).as_posix())
+    discovered_files.sort(key=lambda p: to_posix_rel(p, primary_root))
     return discovered_files, skipped_links
+
+
+def _compute_tree_stat_signature(discovered_files: list[Path], primary_root: Path) -> str:
+    """Compute a fast deterministic stat-based signature of the input tree."""
+    h = hashlib.sha256()
+    for fpath in discovered_files:
+        rel = to_posix_rel(fpath, primary_root)
+        try:
+            st = os.lstat(fpath)
+            h.update(f"{rel}|{st.st_size}|{st.st_mtime_ns}\n".encode("utf-8"))
+        except OSError:
+            h.update(f"{rel}|lstat_error\n".encode("utf-8"))
+    return h.hexdigest()
 
 
 def _build_inventory_report(
@@ -159,7 +195,7 @@ def _build_inventory_report(
     total_audio = int(files_df["is_audio"].sum()) if total_files else 0
     total_bytes = int(files_df["size_bytes"].sum()) if total_files else 0
     total_gb = total_bytes / (1024**3)
-    unique_hashes = int(hashes_df["content_id"].nunique()) if total_files else 0
+    unique_hashes = int(files_df.loc[files_df["content_id"] != "", "content_id"].nunique()) if total_files else 0
     dup_files = int(hashes_df["is_exact_byte_duplicate"].sum()) if total_files else 0
 
     ext_counts = files_df["extension"].value_counts().to_dict() if total_files else {}
@@ -204,6 +240,7 @@ def _build_inventory_report(
 def run_stage1(
     config: DatasetConfig,
     run_id: str,
+    config_hash: str = "",
     dry_run: bool = False,
     resume: bool = False,
     verify_only: bool = False,
@@ -213,15 +250,40 @@ def run_stage1(
     root_id = make_root_id(config.dataset_version, primary_resolved)
 
     if verify_only:
-        missing = [rel for rel in STAGE1_OUTPUTS if not (output_resolved / rel).exists()]
-        if missing:
-            raise FileNotFoundError(f"Stage 1 verify-only failed; missing outputs: {missing}")
-        if not is_stage_completed(output_resolved, "1"):
-            raise RuntimeError("Stage 1 is not marked completed in stage_status.json.")
-        files_df = pd.read_parquet(output_resolved / "facts/files.parquet")
+        verify_stage_checksums(output_resolved, "1")
+        files_df = verify_parquet_schema(output_resolved / "facts/files.parquet", FILES_SCHEMA)
+        folder_df = verify_parquet_schema(output_resolved / "facts/folder_taxonomy.parquet", FOLDER_TAXONOMY_SCHEMA)
+        hashes_df = verify_parquet_schema(output_resolved / "facts/file_hashes.parquet", FILE_HASHES_SCHEMA)
+
         if not files_df["instance_id"].is_unique:
             raise AssertionError("files.parquet instance_id primary key is not unique!")
-        LOGGER.info("Stage 1 verify-only passed (%d files).", len(files_df))
+        if not hashes_df["instance_id"].is_unique:
+            raise AssertionError("file_hashes.parquet instance_id primary key is not unique!")
+        if set(files_df["instance_id"]) != set(hashes_df["instance_id"]):
+            raise AssertionError("instance_id mismatch between files.parquet and file_hashes.parquet!")
+        if int(folder_df["file_count"].sum()) != len(files_df):
+            raise AssertionError("folder_taxonomy.parquet file_count sum does not match files.parquet row count!")
+
+        # Verify source-file integrity and input coverage
+        discovered_files, _ = _walk_root(primary_resolved, config.paths.traverse_external_symlinks)
+        actual_rels = {to_posix_rel(p, primary_resolved) for p in discovered_files}
+        recorded_rels = set(files_df["relative_path"])
+        if actual_rels != recorded_rels:
+            raise AssertionError(
+                f"Input coverage mismatch: missing={len(actual_rels - recorded_rels)}, extra={len(recorded_rels - actual_rels)}"
+            )
+        for _, row in files_df.iterrows():
+            if row["inventory_status"] != "inventoried":
+                continue
+            fpath = primary_resolved / str(row["relative_path"])
+            if not fpath.exists():
+                raise FileNotFoundError(f"Source file missing: {fpath}")
+            if os.lstat(fpath).st_size != int(row["size_bytes"]):
+                raise AssertionError(f"Source file size changed: {fpath}")
+            if sha256_file(fpath) != str(row["content_id"]):
+                raise AssertionError(f"Source file SHA-256 changed: {fpath}")
+
+        LOGGER.info("Stage 1 verify-only passed (%d files, source integrity verified).", len(files_df))
         return {"status": "verified", "total_files": len(files_df)}
 
     if dry_run:
@@ -239,16 +301,28 @@ def run_stage1(
             "skipped_links": len(skipped_links),
         }
 
-    if resume and is_stage_completed(output_resolved, "1"):
-        files_df = pd.read_parquet(output_resolved / "facts/files.parquet")
-        LOGGER.info("Stage 1 already completed (%d files); skipping.", len(files_df))
-        return {"status": "skipped_completed", "total_files": len(files_df)}
-
-    mark_stage_started(output_resolved, "1", run_id)
+    # Validate Stage 0 dependency
+    if not is_stage_completed(output_resolved, "0", expected_fingerprints={"root_id": root_id}):
+        raise RuntimeError("Stage 0 dependency not satisfied; run Stage 0 first.")
 
     discovered_files, skipped_links = _walk_root(
         primary_resolved, config.paths.traverse_external_symlinks
     )
+    stat_sig = _compute_tree_stat_signature(discovered_files, primary_resolved)
+    expected_fp = {
+        "root_id": root_id,
+        "config_hash": config_hash,
+        "stat_signature": stat_sig,
+    }
+
+    if resume and is_stage_completed(
+        output_resolved, "1", expected_fingerprints=expected_fp, verify_checksums=True
+    ):
+        files_df = pd.read_parquet(output_resolved / "facts/files.parquet")
+        LOGGER.info("Stage 1 already completed with matching fingerprints (%d files); skipping.", len(files_df))
+        return {"status": "skipped_completed", "total_files": len(files_df)}
+
+    mark_stage_started(output_resolved, "1", run_id)
     LOGGER.info("Stage 1 walking complete: %d files discovered. Computing SHA-256 hashes...", len(discovered_files))
 
     records: list[dict[str, Any]] = []
@@ -264,7 +338,13 @@ def run_stage1(
         is_link = _is_reparse_or_symlink(fpath)
         st = os.lstat(fpath)
 
-        if is_link and not config.paths.traverse_external_symlinks:
+        skip_hash = False
+        if is_link:
+            is_ext_or_broken, _ = _safe_is_external_or_broken_link(fpath, primary_resolved)
+            if not config.paths.traverse_external_symlinks or is_ext_or_broken:
+                skip_hash = True
+
+        if skip_hash:
             content_id = ""
             inv_status = "skipped_symlink_or_junction"
         else:
@@ -301,19 +381,23 @@ def run_stage1(
         raise AssertionError("Duplicate instance_id detected in Stage 1!")
 
     folder_rows = []
-    for (fpath, top_cat), grp in files_df.groupby(["folder_path", "top_level_category"], sort=True):
-        folder_rows.append(
-            {
-                "folder_path": fpath,
-                "top_level_category": top_cat,
-                "file_count": int(len(grp)),
-                "audio_file_count": int(grp["is_audio"].sum()),
-                "sidecar_file_count": int((grp["file_type"] == "sidecar").sum()),
-                "archive_file_count": int(grp["is_archive"].sum()),
-                "total_size_bytes": int(grp["size_bytes"].sum()),
-            }
-        )
-    folder_df = pd.DataFrame(folder_rows)
+    if not files_df.empty:
+        for (fpath_col, top_cat), grp in files_df.groupby(["folder_path", "top_level_category"], sort=True):
+            folder_rows.append(
+                {
+                    "folder_path": fpath_col,
+                    "top_level_category": top_cat,
+                    "file_count": int(len(grp)),
+                    "audio_file_count": int(grp["is_audio"].sum()),
+                    "sidecar_file_count": int((grp["file_type"] == "sidecar").sum()),
+                    "archive_file_count": int(grp["is_archive"].sum()),
+                    "total_size_bytes": int(grp["size_bytes"].sum()),
+                }
+            )
+    folder_df = pd.DataFrame(
+        folder_rows,
+        columns=[f.name for f in FOLDER_TAXONOMY_SCHEMA],
+    )
 
     hash_rows = []
     for _, row in files_df.iterrows():
@@ -328,7 +412,7 @@ def run_stage1(
                 "is_exact_byte_duplicate": grp_cnt > 1,
             }
         )
-    hashes_df = pd.DataFrame(hash_rows)
+    hashes_df = pd.DataFrame(hash_rows, columns=[f.name for f in FILE_HASHES_SCHEMA])
 
     write_parquet(files_df, output_resolved / "facts/files.parquet", schema=FILES_SCHEMA)
     write_parquet(folder_df, output_resolved / "facts/folder_taxonomy.parquet", schema=FOLDER_TAXONOMY_SCHEMA)
@@ -339,12 +423,21 @@ def run_stage1(
     )
     atomic_write_text(output_resolved / "reports/inventory_report.md", report_md)
 
+    files_sig = compute_files_signature(files_df)
+    expected_fp["files_signature"] = files_sig
     metrics = {
         "total_files": int(len(files_df)),
         "audio_files": int(files_df["is_audio"].sum()),
-        "unique_content_hashes": int(files_df["content_id"].nunique()),
+        "unique_content_hashes": int(files_df.loc[files_df["content_id"] != "", "content_id"].nunique()),
         "exact_byte_duplicate_files": int(hashes_df["is_exact_byte_duplicate"].sum()),
     }
-    mark_stage_completed(output_resolved, "1", run_id, outputs=STAGE1_OUTPUTS, metrics=metrics)
+    mark_stage_completed(
+        output_resolved,
+        "1",
+        run_id,
+        outputs=STAGE1_OUTPUTS,
+        metrics=metrics,
+        fingerprints=expected_fp,
+    )
     LOGGER.info("Stage 1 completed: %s", metrics)
     return {"status": "completed", **metrics}

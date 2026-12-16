@@ -13,6 +13,12 @@ This repository implements **Stages 0–3** of the BioCASE Dataset v1 Preparatio
 | **2** | Streaming FFmpeg full decode, signal-health, stereo diagnostics, 16 kHz `soxr` VHQ duplicate-analysis hash | `facts/decode_results.parquet`, `facts/audio_measurements.parquet`, `facts/signal_health.parquet`, `facts/stereo_diagnostics.parquet`, `facts/duplicate_analysis_manifest.parquet`, `reports/decode_report.md` |
 | **3** | Download-site provenance, embedded ID3/tag extraction, license & formal-use evidence | `facts/source_metadata.parquet`, `facts/source_recordings.parquet`, `facts/license_attribution.parquet`, `facts/unresolved_provenance.parquet`, `reports/provenance_coverage_report.md` |
 
+## Configuration
+
+Active configuration: `configs/dataset_v1.yaml`
+- **Primary input root:** `D:/Thesis/BioCASE-Audio-System/dataset`
+- **Output root:** `D:/Thesis/biocase_dataset_v1`
+
 ## Prerequisites (Windows)
 
 - Python 3.11+

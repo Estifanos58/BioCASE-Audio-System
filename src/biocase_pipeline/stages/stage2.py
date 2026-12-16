@@ -1,4 +1,4 @@
-"""Stage 2: Full audio decoding, signal-health audit, and 16 kHz duplicate-analysis hash."""
+"""Stage 2: Full audio decoding, signal-health audit, and duplicate-analysis hash."""
 
 from __future__ import annotations
 
@@ -6,7 +6,10 @@ import hashlib
 import json
 import logging
 import math
+import re
+import shutil
 import subprocess
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
@@ -16,20 +19,40 @@ import pandas as pd
 import pyarrow as pa
 import soxr
 
+from biocase_pipeline import __version__
 from biocase_pipeline.checkpoint import (
+    compute_files_signature,
     is_stage_completed,
     mark_stage_completed,
     mark_stage_started,
+    verify_stage_checksums,
 )
 from biocase_pipeline.config import DatasetConfig
-from biocase_pipeline.io_utils import atomic_write_text, write_parquet
+from biocase_pipeline.io_utils import (
+    atomic_write_json,
+    atomic_write_text,
+    verify_parquet_schema,
+    write_parquet,
+)
 from biocase_pipeline.stages.stage0 import _get_tool_version, validate_roots
 
 LOGGER = logging.getLogger("biocase_pipeline.stage2")
 
 CHUNK_FRAMES = 32768
 FFT_SIZE = 2048
-DUP_TARGET_RATE = 16000
+
+FATAL_STDERR_RE = re.compile(
+    r"(invalid data found|header missing|truncated|error reading|premature eof|"
+    r"corrupt|overread|invalid frame|decode_slice_header error|could not find codec|"
+    r"moov atom not found|end of file|bitstream|channel element .* is not allocated)",
+    re.IGNORECASE,
+)
+HARMLESS_STDERR_RE = re.compile(
+    r"(estimating duration from bitrate|deprecated pixel format|skipping .* bytes|"
+    r"id3|ignoring|application provided invalid, non monotonically increasing dts)",
+    re.IGNORECASE,
+)
+EXACT_DURATION_CONTAINERS = {"wav", "flac", "aiff", "rf64"}
 
 STAGE2_OUTPUTS = [
     "facts/decode_results.parquet",
@@ -39,6 +62,113 @@ STAGE2_OUTPUTS = [
     "facts/duplicate_analysis_manifest.parquet",
     "reports/decode_report.md",
 ]
+
+DECODE_RESULTS_SCHEMA = pa.schema(
+    [
+        ("instance_id", pa.string()),
+        ("decode_status", pa.string()),
+        ("ffmpeg_exit_code", pa.int64()),
+        ("ffmpeg_stderr", pa.string()),
+        ("decoder_warnings", pa.string()),
+        ("truncation_suspected", pa.bool_()),
+        ("recovery_attempted", pa.bool_()),
+        ("recovery_status", pa.string()),
+        ("model_eligible", pa.bool_()),
+        ("ineligibility_reason", pa.string()),
+        ("decoder_version", pa.string()),
+    ]
+)
+
+AUDIO_MEASUREMENTS_SCHEMA = pa.schema(
+    [
+        ("instance_id", pa.string()),
+        ("container_format", pa.string()),
+        ("codec_name", pa.string()),
+        ("codec_long_name", pa.string()),
+        ("native_sample_rate_hz", pa.int64()),
+        ("channels", pa.int64()),
+        ("channel_layout", pa.string()),
+        ("bit_depth", pa.int64()),
+        ("sample_fmt", pa.string()),
+        ("bit_rate_bps", pa.int64()),
+        ("header_duration_s", pa.float64()),
+        ("decoded_samples", pa.int64()),
+        ("decoded_duration_s", pa.float64()),
+        ("duration_diff_s", pa.float64()),
+        ("non_finite_samples", pa.int64()),
+        ("audio_content_id", pa.string()),
+    ]
+)
+
+SIGNAL_HEALTH_SCHEMA = pa.schema(
+    [
+        ("instance_id", pa.string()),
+        ("peak_abs", pa.float64()),
+        ("rms", pa.float64()),
+        ("rms_dbfs", pa.float64()),
+        ("dc_offset", pa.float64()),
+        ("crest_factor_db", pa.float64()),
+        ("clipping_samples", pa.int64()),
+        ("clipping_fraction", pa.float64()),
+        ("zero_run_max_samples", pa.int64()),
+        ("near_silence_fraction", pa.float64()),
+        ("noise_floor_dbfs", pa.float64()),
+        ("dynamic_range_db", pa.float64()),
+        ("effective_bandwidth_hz", pa.float64()),
+        ("suspicious_repeated_blocks", pa.int64()),
+    ]
+)
+
+STEREO_DIAGNOSTICS_SCHEMA = pa.schema(
+    [
+        ("instance_id", pa.string()),
+        ("channels", pa.int64()),
+        ("is_stereo", pa.bool_()),
+        ("channel_rms_left", pa.float64()),
+        ("channel_rms_right", pa.float64()),
+        ("channel_peak_left", pa.float64()),
+        ("channel_peak_right", pa.float64()),
+        ("channel_clipping_left", pa.int64()),
+        ("channel_clipping_right", pa.int64()),
+        ("channel_imbalance_db", pa.float64()),
+        ("dead_channel_flag", pa.bool_()),
+        ("channel_correlation", pa.float64()),
+        ("antiphase_risk_flag", pa.bool_()),
+    ]
+)
+
+DUPLICATE_ANALYSIS_MANIFEST_SCHEMA = pa.schema(
+    [
+        ("instance_id", pa.string()),
+        ("dup_sample_rate_hz", pa.int64()),
+        ("dup_channels", pa.int64()),
+        ("dup_resampler", pa.string()),
+        ("dup_pcm_format", pa.string()),
+        ("dup_samples", pa.int64()),
+        ("dup_pcm_sha256", pa.string()),
+        ("dup_status", pa.string()),
+    ]
+)
+
+
+def _classify_ffmpeg_stderr(stderr_text: str) -> tuple[str, str]:
+    """Separate fatal/corruption stderr lines from harmless decoder warnings."""
+    if not stderr_text:
+        return "", ""
+    fatal_lines: list[str] = []
+    warn_lines: list[str] = []
+    for raw_line in stderr_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if FATAL_STDERR_RE.search(line):
+            fatal_lines.append(line)
+        elif HARMLESS_STDERR_RE.search(line):
+            warn_lines.append(line)
+        else:
+            # Unknown stderr line at -v error is treated as warning unless rc != 0
+            warn_lines.append(line)
+    return "\n".join(fatal_lines)[:500], "\n".join(warn_lines)[:500]
 
 
 def _probe_audio(path: Path) -> dict[str, Any]:
@@ -107,25 +237,38 @@ def _decode_and_measure_one(
     instance_id: str,
     file_path: Path,
     ffmpeg_version: str,
+    dup_target_rate: int = 16000,
+    dup_channels: int = 1,
+    resampler_quality: str = "VHQ",
+    decoder_engine: str = "ffmpeg",
+    decode_timeout_s: float | None = None,
 ) -> dict[str, Any]:
-    """Stream-decode one audio file with FFmpeg and compute all Stage 2 metrics."""
+    """Stream-decode one audio file with FFmpeg (deadlock-free + timeout) and compute Stage 2 metrics."""
     try:
         probe = _probe_audio(file_path)
     except Exception as exc:
-        return _failure_record(instance_id, ffmpeg_version, f"ffprobe_error: {exc}")
+        return _failure_record(
+            instance_id, ffmpeg_version, f"ffprobe_error: {exc}",
+            dup_target_rate=dup_target_rate, dup_channels=dup_channels, resampler_quality=resampler_quality,
+        )
 
     sr = probe["native_sample_rate_hz"]
     ch = probe["channels"]
     if sr <= 0 or ch <= 0:
         return _failure_record(
-            instance_id,
-            ffmpeg_version,
-            f"invalid_stream_params: sr={sr}, ch={ch}",
-            probe=probe,
+            instance_id, ffmpeg_version, f"invalid_stream_params: sr={sr}, ch={ch}",
+            probe=probe, dup_target_rate=dup_target_rate, dup_channels=dup_channels,
+            resampler_quality=resampler_quality,
         )
 
+    effective_timeout = (
+        float(decode_timeout_s)
+        if decode_timeout_s is not None
+        else max(60.0, min(600.0, probe["header_duration_s"] * 5.0 + 30.0))
+    )
+
     cmd = [
-        "ffmpeg",
+        decoder_engine,
         "-v",
         "error",
         "-nostdin",
@@ -140,9 +283,43 @@ def _decode_and_measure_one(
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     assert proc.stdout is not None and proc.stderr is not None
 
+    # Drain stderr concurrently to avoid pipe deadlocks on >4KB stderr output.
+    stderr_chunks: list[bytes] = []
+    stderr_bytes_read = 0
+    max_stderr_bytes = 65536
+
+    def _drain_stderr() -> None:
+        nonlocal stderr_bytes_read
+        assert proc.stderr is not None
+        while True:
+            blk = proc.stderr.read(4096)
+            if not blk:
+                break
+            if stderr_bytes_read < max_stderr_bytes:
+                stderr_chunks.append(blk[: max_stderr_bytes - stderr_bytes_read])
+                stderr_bytes_read += len(blk)
+
+    stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+    stderr_thread.start()
+
+    timed_out = threading.Event()
+
+    def _on_timeout() -> None:
+        timed_out.set()
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+    timer = threading.Timer(effective_timeout, _on_timeout)
+    timer.start()
+
+    # Include sample rate and channel count in audio_content_id
     audio_hasher = hashlib.sha256()
+    audio_hasher.update(f"sr={sr};ch={ch};fmt=f32le;".encode("utf-8"))
+
     dup_hasher = hashlib.sha256()
-    resampler = soxr.ResampleStream(sr, DUP_TARGET_RATE, 1, dtype="float32", quality="VHQ")
+    resampler = soxr.ResampleStream(sr, dup_target_rate, dup_channels, dtype="float32", quality=resampler_quality)
 
     frame_bytes = ch * 4
     read_bytes = CHUNK_FRAMES * frame_bytes
@@ -150,161 +327,182 @@ def _decode_and_measure_one(
 
     total_frames = 0
     non_finite_samples = 0
-    peak_abs = 0.0
-    sum_sq_mono = 0.0
-    sum_mono = 0.0
-    clipping_samples = 0
-    near_silence_samples = 0
-    zero_run_cur = 0
-    zero_run_max = 0
 
-    # 25 ms frame RMS reservoir for noise floor and dynamic range
+    # Independent per-channel accumulators BEFORE downmixing
+    ch_peak_abs = np.zeros(ch, dtype=np.float64)
+    ch_sum = np.zeros(ch, dtype=np.float64)
+    ch_sum_sq = np.zeros(ch, dtype=np.float64)
+    ch_clipping = np.zeros(ch, dtype=np.int64)
+    ch_zero_run_cur = np.zeros(ch, dtype=np.int64)
+    ch_zero_run_max = np.zeros(ch, dtype=np.int64)
+    all_ch_near_silence_frames = 0
+
+    # 25 ms multi-channel frame RMS (invariant to anti-phase cancellation)
     frame_len_25ms = max(1, int(round(0.025 * sr)))
-    frame_buf = np.empty(0, dtype=np.float32)
+    mc_frame_buf = np.empty((0, ch), dtype=np.float32)
     frame_rms_dbfs: list[float] = []
 
-    # Spectral accumulator for effective bandwidth
+    # Multi-channel power spectrum accumulator (sum of per-channel |FFT|^2)
     hann = np.hanning(FFT_SIZE).astype(np.float32)
     spec_accum = np.zeros(FFT_SIZE // 2 + 1, dtype=np.float64)
     spec_count = 0
-    spec_buf = np.empty(0, dtype=np.float32)
+    mc_spec_buf = np.empty((0, ch), dtype=np.float32)
 
-    # Repeated block detector (1024-sample blocks)
+    # Repeated block detector (1024-sample blocks on channel 0 + all channels)
     prev_block_hash: bytes | None = None
     suspicious_repeated_blocks = 0
-    rep_buf = np.empty(0, dtype=np.float32)
+    mc_rep_buf = np.empty((0, ch), dtype=np.float32)
 
-    # Stereo accumulators
-    sum_l2 = 0.0
-    sum_r2 = 0.0
-    sum_l = 0.0
-    sum_r = 0.0
+    # Stereo covariance accumulator (channels 0 and 1)
     sum_lr = 0.0
-
     dup_samples_total = 0
 
-    while True:
-        raw = proc.stdout.read(read_bytes)
-        if not raw:
-            break
-        data = leftover + raw
-        usable = (len(data) // frame_bytes) * frame_bytes
-        leftover = data[usable:]
-        if usable == 0:
-            continue
+    try:
+        while True:
+            raw = proc.stdout.read(read_bytes)
+            if not raw:
+                break
+            data = leftover + raw
+            usable = (len(data) // frame_bytes) * frame_bytes
+            leftover = data[usable:]
+            if usable == 0:
+                continue
 
-        chunk_bytes = data[:usable]
-        audio_hasher.update(chunk_bytes)
+            chunk_bytes = data[:usable]
+            audio_hasher.update(chunk_bytes)
 
-        arr = np.frombuffer(chunk_bytes, dtype="<f4").reshape(-1, ch)
-        finite_mask = np.isfinite(arr)
-        if not finite_mask.all():
-            non_finite_samples += int((~finite_mask).sum())
-            arr = np.nan_to_num(arr, nan=0.0, posinf=1.0, neginf=-1.0)
+            arr = np.frombuffer(chunk_bytes, dtype="<f4").reshape(-1, ch)
+            finite_mask = np.isfinite(arr)
+            if not finite_mask.all():
+                non_finite_samples += int((~finite_mask).sum())
+                arr = np.nan_to_num(arr, nan=0.0, posinf=1.0, neginf=-1.0)
 
-        n_frames = arr.shape[0]
-        total_frames += n_frames
+            n_frames = arr.shape[0]
+            total_frames += n_frames
 
-        if ch >= 2:
-            left = arr[:, 0].astype(np.float64)
-            right = arr[:, 1].astype(np.float64)
-            sum_l += float(left.sum())
-            sum_r += float(right.sum())
-            sum_l2 += float(np.dot(left, left))
-            sum_r2 += float(np.dot(right, right))
-            sum_lr += float(np.dot(left, right))
-            mono = arr.mean(axis=1, dtype=np.float32)
-        else:
-            mono = arr[:, 0].astype(np.float32, copy=False)
+            # Per-channel statistics BEFORE downmixing
+            abs_arr = np.abs(arr)
+            ch_peak_abs = np.maximum(ch_peak_abs, abs_arr.max(axis=0))
+            arr64 = arr.astype(np.float64)
+            ch_sum += arr64.sum(axis=0)
+            ch_sum_sq += np.sum(arr64 * arr64, axis=0)
+            ch_clipping += (abs_arr >= 0.999).sum(axis=0)
+            all_ch_near_silence_frames += int(np.all(abs_arr < 1e-4, axis=1).sum())
 
-        # Duplicate-analysis 16kHz mono float32 stream
-        dup_chunk = resampler.resample_chunk(mono, last=False)
-        if dup_chunk.size > 0:
-            dup_f32 = np.asarray(dup_chunk, dtype="<f4")
+            if ch >= 2:
+                sum_lr += float(np.dot(arr64[:, 0], arr64[:, 1]))
+
+            # Per-channel zero-run tracking
+            for c in range(ch):
+                is_zero = arr[:, c] == 0.0
+                if is_zero.all():
+                    ch_zero_run_cur[c] += n_frames
+                    if ch_zero_run_cur[c] > ch_zero_run_max[c]:
+                        ch_zero_run_max[c] = ch_zero_run_cur[c]
+                elif is_zero.any():
+                    cur = int(ch_zero_run_cur[c])
+                    mx = int(ch_zero_run_max[c])
+                    for val in is_zero:
+                        if val:
+                            cur += 1
+                            if cur > mx:
+                                mx = cur
+                        else:
+                            cur = 0
+                    ch_zero_run_cur[c] = cur
+                    ch_zero_run_max[c] = mx
+                else:
+                    ch_zero_run_cur[c] = 0
+
+            # Multi-channel 25ms frame RMS
+            mc_frame_buf = np.concatenate((mc_frame_buf, arr), axis=0)
+            n_25 = mc_frame_buf.shape[0] // frame_len_25ms
+            if n_25 > 0:
+                usable_25 = mc_frame_buf[: n_25 * frame_len_25ms].reshape(n_25, frame_len_25ms, ch)
+                rms_vals = np.sqrt(np.mean(usable_25.astype(np.float64) ** 2, axis=(1, 2)) + 1e-24)
+                frame_rms_dbfs.extend((20.0 * np.log10(rms_vals)).tolist())
+                mc_frame_buf = mc_frame_buf[n_25 * frame_len_25ms :]
+
+            # Multi-channel spectral power accumulator
+            mc_spec_buf = np.concatenate((mc_spec_buf, arr), axis=0)
+            n_fft = mc_spec_buf.shape[0] // FFT_SIZE
+            if n_fft > 0:
+                blocks = mc_spec_buf[: n_fft * FFT_SIZE].reshape(n_fft, FFT_SIZE, ch)
+                for c in range(ch):
+                    win_c = blocks[:, :, c] * hann
+                    spec_accum += (np.abs(np.fft.rfft(win_c, axis=1)) ** 2).sum(axis=0)
+                spec_count += n_fft * ch
+                mc_spec_buf = mc_spec_buf[n_fft * FFT_SIZE :]
+
+            # Repeated 1024-frame non-silent blocks
+            mc_rep_buf = np.concatenate((mc_rep_buf, arr), axis=0)
+            n_rep = mc_rep_buf.shape[0] // 1024
+            if n_rep > 0:
+                rblocks = mc_rep_buf[: n_rep * 1024].reshape(n_rep, 1024, ch)
+                for rb in rblocks:
+                    if float(np.max(np.abs(rb))) > 1e-4:
+                        bh = hashlib.blake2b(rb.tobytes(), digest_size=16).digest()
+                        if prev_block_hash == bh:
+                            suspicious_repeated_blocks += 1
+                        prev_block_hash = bh
+                    else:
+                        prev_block_hash = None
+                mc_rep_buf = mc_rep_buf[n_rep * 1024 :]
+
+            # Duplicate-analysis downmix + 16 kHz resampling
+            if ch >= 2 and dup_channels == 1:
+                mono = arr.mean(axis=1, dtype=np.float32)
+                dup_in = mono
+            elif dup_channels == 1:
+                dup_in = arr[:, 0].astype(np.float32, copy=False)
+            else:
+                dup_in = arr[:, :dup_channels].astype(np.float32, copy=False)
+
+            dup_chunk = resampler.resample_chunk(dup_in, last=False)
+            if dup_chunk.size > 0:
+                dup_f32 = np.asarray(dup_chunk, dtype="<f4")
+                dup_hasher.update(dup_f32.tobytes())
+                dup_samples_total += int(dup_f32.shape[0])
+
+        # Flush final resampler tail
+        tail_in = np.empty(0, dtype=np.float32) if dup_channels == 1 else np.empty((0, dup_channels), dtype=np.float32)
+        tail_dup = resampler.resample_chunk(tail_in, last=True)
+        if tail_dup.size > 0:
+            dup_f32 = np.asarray(tail_dup, dtype="<f4")
             dup_hasher.update(dup_f32.tobytes())
-            dup_samples_total += int(dup_f32.size)
+            dup_samples_total += int(dup_f32.shape[0])
 
-        abs_mono = np.abs(mono)
-        c_peak = float(abs_mono.max())
-        if c_peak > peak_abs:
-            peak_abs = c_peak
+        rc = proc.wait(timeout=15)
+    finally:
+        timer.cancel()
+        stderr_thread.join(timeout=5)
 
-        mono64 = mono.astype(np.float64)
-        sum_mono += float(mono64.sum())
-        sum_sq_mono += float(np.dot(mono64, mono64))
-        clipping_samples += int((abs_mono >= 0.999).sum())
-        near_silence_samples += int((abs_mono < 1e-4).sum())
-
-        # Zero-run tracking
-        is_zero = mono == 0.0
-        if is_zero.all():
-            zero_run_cur += n_frames
-            if zero_run_cur > zero_run_max:
-                zero_run_max = zero_run_cur
-        elif is_zero.any():
-            for val in is_zero:
-                if val:
-                    zero_run_cur += 1
-                    if zero_run_cur > zero_run_max:
-                        zero_run_max = zero_run_cur
-                else:
-                    zero_run_cur = 0
-        else:
-            zero_run_cur = 0
-
-        # 25ms frame RMS
-        frame_buf = np.concatenate((frame_buf, mono))
-        n_25 = frame_buf.size // frame_len_25ms
-        if n_25 > 0:
-            usable_25 = frame_buf[: n_25 * frame_len_25ms].reshape(n_25, frame_len_25ms)
-            rms_vals = np.sqrt(np.mean(usable_25.astype(np.float64) ** 2, axis=1) + 1e-24)
-            frame_rms_dbfs.extend((20.0 * np.log10(rms_vals)).tolist())
-            frame_buf = frame_buf[n_25 * frame_len_25ms :]
-
-        # Spectral accumulator
-        spec_buf = np.concatenate((spec_buf, mono))
-        n_fft = spec_buf.size // FFT_SIZE
-        if n_fft > 0:
-            blocks = spec_buf[: n_fft * FFT_SIZE].reshape(n_fft, FFT_SIZE) * hann
-            mag2 = np.abs(np.fft.rfft(blocks, axis=1)) ** 2
-            spec_accum += mag2.sum(axis=0)
-            spec_count += n_fft
-            spec_buf = spec_buf[n_fft * FFT_SIZE :]
-
-        # Repeated 1024-sample non-silent blocks
-        rep_buf = np.concatenate((rep_buf, mono))
-        n_rep = rep_buf.size // 1024
-        if n_rep > 0:
-            rblocks = rep_buf[: n_rep * 1024].reshape(n_rep, 1024)
-            for rb in rblocks:
-                if float(np.max(np.abs(rb))) > 1e-4:
-                    bh = hashlib.blake2b(rb.tobytes(), digest_size=16).digest()
-                    if prev_block_hash == bh:
-                        suspicious_repeated_blocks += 1
-                    prev_block_hash = bh
-                else:
-                    prev_block_hash = None
-            rep_buf = rep_buf[n_rep * 1024 :]
-
-    # Flush final resampler tail
-    tail_dup = resampler.resample_chunk(np.empty(0, dtype=np.float32), last=True)
-    if tail_dup.size > 0:
-        dup_f32 = np.asarray(tail_dup, dtype="<f4")
-        dup_hasher.update(dup_f32.tobytes())
-        dup_samples_total += int(dup_f32.size)
-
-    stderr_text = proc.stderr.read().decode("utf-8", errors="replace").strip()
-    rc = proc.wait(timeout=30)
+    stderr_raw = b"".join(stderr_chunks).decode("utf-8", errors="replace").strip()
+    fatal_err, warn_err = _classify_ffmpeg_stderr(stderr_raw)
 
     decoded_duration_s = total_frames / float(sr) if sr > 0 else 0.0
     duration_diff_s = decoded_duration_s - probe["header_duration_s"]
+
+    container_tokens = {t.strip().lower() for t in probe["container_format"].split(",")}
+    is_exact_container = bool(container_tokens & EXACT_DURATION_CONTAINERS)
+    if probe["header_duration_s"] > 0:
+        if is_exact_container:
+            dur_mismatch = abs(duration_diff_s) > 0.05
+        else:
+            dur_mismatch = abs(duration_diff_s) > max(2.0, 0.10 * probe["header_duration_s"])
+    else:
+        dur_mismatch = False
+
     truncation_suspected = bool(
-        rc != 0
-        or stderr_text
-        or (probe["header_duration_s"] > 0 and abs(duration_diff_s) > 0.5)
+        timed_out.is_set()
+        or rc != 0
+        or bool(fatal_err)
+        or (total_frames > 0 and dur_mismatch)
     )
 
-    if rc != 0:
+    if timed_out.is_set():
+        decode_status = "decode_timeout"
+    elif rc != 0 or fatal_err:
         decode_status = "decode_error"
     elif total_frames == 0:
         decode_status = "zero_samples"
@@ -317,16 +515,21 @@ def _decode_and_measure_one(
     ineligibility_reason = (
         ""
         if model_eligible
-        else f"status={decode_status};truncation={truncation_suspected};stderr={stderr_text[:120]}"
+        else f"status={decode_status};truncation={truncation_suspected};err={fatal_err[:120] or stderr_raw[:120]}"
     )
 
-    rms = math.sqrt(sum_sq_mono / total_frames) if total_frames > 0 else 0.0
+    # Aggregate per-channel metrics
+    peak_abs = float(ch_peak_abs.max()) if ch > 0 else 0.0
+    rms = math.sqrt(float(ch_sum_sq.mean()) / total_frames) if total_frames > 0 else 0.0
     rms_dbfs = 20.0 * math.log10(max(rms, 1e-12))
     peak_dbfs = 20.0 * math.log10(max(peak_abs, 1e-12))
     crest_factor_db = peak_dbfs - rms_dbfs
-    dc_offset = sum_mono / total_frames if total_frames > 0 else 0.0
-    clipping_fraction = clipping_samples / total_frames if total_frames > 0 else 0.0
-    near_silence_fraction = near_silence_samples / total_frames if total_frames > 0 else 1.0
+    dc_per_ch = ch_sum / total_frames if total_frames > 0 else np.zeros(ch)
+    dc_offset = float(dc_per_ch[int(np.argmax(np.abs(dc_per_ch)))]) if ch > 0 else 0.0
+    clipping_samples = int(ch_clipping.sum())
+    clipping_fraction = float(ch_clipping.max() / total_frames) if total_frames > 0 else 0.0
+    zero_run_max = int(ch_zero_run_max.max()) if ch > 0 else 0
+    near_silence_fraction = all_ch_near_silence_frames / total_frames if total_frames > 0 else 1.0
 
     if frame_rms_dbfs:
         arr_dbfs = np.asarray(frame_rms_dbfs, dtype=np.float64)
@@ -347,18 +550,22 @@ def _decode_and_measure_one(
 
     # Stereo diagnostics
     if ch >= 2 and total_frames > 0:
-        rms_l = math.sqrt(sum_l2 / total_frames)
-        rms_r = math.sqrt(sum_r2 / total_frames)
+        rms_l = math.sqrt(float(ch_sum_sq[0]) / total_frames)
+        rms_r = math.sqrt(float(ch_sum_sq[1]) / total_frames)
+        peak_l = float(ch_peak_abs[0])
+        peak_r = float(ch_peak_abs[1])
+        clip_l = int(ch_clipping[0])
+        clip_r = int(ch_clipping[1])
         rms_l_db = 20.0 * math.log10(max(rms_l, 1e-12))
         rms_r_db = 20.0 * math.log10(max(rms_r, 1e-12))
         imbalance_db = abs(rms_l_db - rms_r_db)
         dead_channel_flag = (rms_l_db < -80.0 and rms_r_db > -50.0) or (
             rms_r_db < -80.0 and rms_l_db > -50.0
         )
-        mean_l = sum_l / total_frames
-        mean_r = sum_r / total_frames
-        var_l = max(0.0, sum_l2 / total_frames - mean_l * mean_l)
-        var_r = max(0.0, sum_r2 / total_frames - mean_r * mean_r)
+        mean_l = float(ch_sum[0]) / total_frames
+        mean_r = float(ch_sum[1]) / total_frames
+        var_l = max(0.0, float(ch_sum_sq[0]) / total_frames - mean_l * mean_l)
+        var_r = max(0.0, float(ch_sum_sq[1]) / total_frames - mean_r * mean_r)
         denom = math.sqrt(var_l * var_r)
         if denom > 1e-18:
             cov = (sum_lr / total_frames) - (mean_l * mean_r)
@@ -369,6 +576,10 @@ def _decode_and_measure_one(
     else:
         rms_l = rms
         rms_r = 0.0
+        peak_l = peak_abs
+        peak_r = 0.0
+        clip_l = clipping_samples
+        clip_r = 0
         imbalance_db = 0.0
         dead_channel_flag = False
         channel_corr = 1.0 if ch == 1 else 0.0
@@ -376,17 +587,16 @@ def _decode_and_measure_one(
 
     return {
         "instance_id": instance_id,
-        # decode_results
         "decode_status": decode_status,
         "ffmpeg_exit_code": int(rc),
-        "ffmpeg_stderr": stderr_text[:500],
+        "ffmpeg_stderr": fatal_err,
+        "decoder_warnings": warn_err,
         "truncation_suspected": truncation_suspected,
         "recovery_attempted": False,
         "recovery_status": "not_needed",
         "model_eligible": model_eligible,
         "ineligibility_reason": ineligibility_reason,
         "decoder_version": ffmpeg_version,
-        # audio_measurements
         "container_format": probe["container_format"],
         "codec_name": probe["codec_name"],
         "codec_long_name": probe["codec_long_name"],
@@ -402,32 +612,33 @@ def _decode_and_measure_one(
         "duration_diff_s": duration_diff_s,
         "non_finite_samples": int(non_finite_samples),
         "audio_content_id": f"pcm_{audio_hasher.hexdigest()[:24]}",
-        # signal_health
         "peak_abs": peak_abs,
         "rms": rms,
         "rms_dbfs": rms_dbfs,
         "dc_offset": dc_offset,
         "crest_factor_db": crest_factor_db,
-        "clipping_samples": int(clipping_samples),
+        "clipping_samples": clipping_samples,
         "clipping_fraction": clipping_fraction,
-        "zero_run_max_samples": int(zero_run_max),
+        "zero_run_max_samples": zero_run_max,
         "near_silence_fraction": near_silence_fraction,
         "noise_floor_dbfs": noise_floor_dbfs,
         "dynamic_range_db": dynamic_range_db,
         "effective_bandwidth_hz": effective_bandwidth_hz,
         "suspicious_repeated_blocks": int(suspicious_repeated_blocks),
-        # stereo_diagnostics
         "is_stereo": ch >= 2,
         "channel_rms_left": rms_l,
         "channel_rms_right": rms_r,
+        "channel_peak_left": peak_l,
+        "channel_peak_right": peak_r,
+        "channel_clipping_left": clip_l,
+        "channel_clipping_right": clip_r,
         "channel_imbalance_db": imbalance_db,
         "dead_channel_flag": dead_channel_flag,
         "channel_correlation": channel_corr,
         "antiphase_risk_flag": antiphase_risk,
-        # duplicate_analysis_manifest
-        "dup_sample_rate_hz": DUP_TARGET_RATE,
-        "dup_channels": 1,
-        "dup_resampler": f"soxr_{soxr.__version__}_VHQ",
+        "dup_sample_rate_hz": dup_target_rate,
+        "dup_channels": dup_channels,
+        "dup_resampler": f"soxr_{soxr.__version__}_{resampler_quality}",
         "dup_pcm_format": "f32le",
         "dup_samples": int(dup_samples_total),
         "dup_pcm_sha256": dup_hasher.hexdigest(),
@@ -440,6 +651,9 @@ def _failure_record(
     ffmpeg_version: str,
     reason: str,
     probe: dict[str, Any] | None = None,
+    dup_target_rate: int = 16000,
+    dup_channels: int = 1,
+    resampler_quality: str = "VHQ",
 ) -> dict[str, Any]:
     p = probe or {}
     return {
@@ -447,6 +661,7 @@ def _failure_record(
         "decode_status": "decode_error",
         "ffmpeg_exit_code": -1,
         "ffmpeg_stderr": reason[:500],
+        "decoder_warnings": "",
         "truncation_suspected": True,
         "recovery_attempted": False,
         "recovery_status": "not_attempted",
@@ -484,13 +699,17 @@ def _failure_record(
         "is_stereo": False,
         "channel_rms_left": 0.0,
         "channel_rms_right": 0.0,
+        "channel_peak_left": 0.0,
+        "channel_peak_right": 0.0,
+        "channel_clipping_left": 0,
+        "channel_clipping_right": 0,
         "channel_imbalance_db": 0.0,
         "dead_channel_flag": False,
         "channel_correlation": 0.0,
         "antiphase_risk_flag": False,
-        "dup_sample_rate_hz": DUP_TARGET_RATE,
-        "dup_channels": 1,
-        "dup_resampler": f"soxr_{soxr.__version__}_VHQ",
+        "dup_sample_rate_hz": dup_target_rate,
+        "dup_channels": dup_channels,
+        "dup_resampler": f"soxr_{soxr.__version__}_{resampler_quality}",
         "dup_pcm_format": "f32le",
         "dup_samples": 0,
         "dup_pcm_sha256": "",
@@ -498,7 +717,7 @@ def _failure_record(
     }
 
 
-def _build_decode_report(df: pd.DataFrame, ffmpeg_version: str) -> str:
+def _build_decode_report(df: pd.DataFrame, ffmpeg_version: str, dup_rate: int, quality: str) -> str:
     total = len(df)
     ok_cnt = int((df["decode_status"] == "ok").sum()) if total else 0
     elig_cnt = int(df["model_eligible"].sum()) if total else 0
@@ -513,7 +732,7 @@ def _build_decode_report(df: pd.DataFrame, ffmpeg_version: str) -> str:
         "# BioCASE Stage 2 Full Decode & Signal-Health Report",
         "",
         f"- **Decoder:** `{ffmpeg_version}`",
-        f"- **Duplicate-Analysis Resampler:** `soxr {soxr.__version__} VHQ -> {DUP_TARGET_RATE} Hz mono f32le`",
+        f"- **Duplicate-Analysis Resampler:** `soxr {soxr.__version__} {quality} -> {dup_rate} Hz mono f32le`",
         f"- **Total Audio Files Audited:** {total}",
         f"- **Decode OK:** {ok_cnt}",
         f"- **Model Eligible:** {elig_cnt}",
@@ -541,26 +760,47 @@ def _build_decode_report(df: pd.DataFrame, ffmpeg_version: str) -> str:
 def run_stage2(
     config: DatasetConfig,
     run_id: str,
+    config_hash: str = "",
     dry_run: bool = False,
     resume: bool = False,
     verify_only: bool = False,
     batch_size: int = 250,
     max_workers: int = 4,
 ) -> dict[str, Any]:
-    """Execute Stage 2: full FFmpeg decode, signal-health audit, and 16 kHz duplicate hash."""
+    """Execute Stage 2: full FFmpeg decode, signal-health audit, and duplicate-analysis hash."""
     primary_resolved, output_resolved = validate_roots(config)
     files_path = output_resolved / "facts/files.parquet"
 
     if verify_only:
-        missing = [rel for rel in STAGE2_OUTPUTS if not (output_resolved / rel).exists()]
-        if missing:
-            raise FileNotFoundError(f"Stage 2 verify-only failed; missing outputs: {missing}")
-        if not is_stage_completed(output_resolved, "2"):
-            raise RuntimeError("Stage 2 is not marked completed in stage_status.json.")
-        dec_df = pd.read_parquet(output_resolved / "facts/decode_results.parquet")
-        if not dec_df["instance_id"].is_unique:
-            raise AssertionError("decode_results.parquet instance_id PK is not unique!")
-        LOGGER.info("Stage 2 verify-only passed (%d audio rows).", len(dec_df))
+        verify_stage_checksums(output_resolved, "2")
+        if not files_path.exists():
+            raise FileNotFoundError("facts/files.parquet missing during Stage 2 verify-only.")
+        files_df = pd.read_parquet(files_path)
+        expected_ids = set(
+            files_df.loc[(files_df["is_audio"]) & (files_df["inventory_status"] == "inventoried"), "instance_id"]
+        )
+
+        dec_df = verify_parquet_schema(output_resolved / "facts/decode_results.parquet", DECODE_RESULTS_SCHEMA)
+        meas_df = verify_parquet_schema(output_resolved / "facts/audio_measurements.parquet", AUDIO_MEASUREMENTS_SCHEMA)
+        health_df = verify_parquet_schema(output_resolved / "facts/signal_health.parquet", SIGNAL_HEALTH_SCHEMA)
+        stereo_df = verify_parquet_schema(output_resolved / "facts/stereo_diagnostics.parquet", STEREO_DIAGNOSTICS_SCHEMA)
+        dup_df = verify_parquet_schema(
+            output_resolved / "facts/duplicate_analysis_manifest.parquet", DUPLICATE_ANALYSIS_MANIFEST_SCHEMA
+        )
+
+        for name, tbl in [
+            ("decode_results", dec_df),
+            ("audio_measurements", meas_df),
+            ("signal_health", health_df),
+            ("stereo_diagnostics", stereo_df),
+            ("duplicate_analysis_manifest", dup_df),
+        ]:
+            if not tbl["instance_id"].is_unique:
+                raise AssertionError(f"{name}.parquet instance_id PK is not unique!")
+            if set(tbl["instance_id"]) != expected_ids:
+                raise AssertionError(f"{name}.parquet instance_id set does not match Stage 1 audio files!")
+
+        LOGGER.info("Stage 2 verify-only passed (%d audio rows, schemas/checksums/coverage verified).", len(dec_df))
         return {"status": "verified", "audio_files": len(dec_df)}
 
     if not files_path.exists():
@@ -568,6 +808,9 @@ def run_stage2(
             LOGGER.info("Stage 2 dry-run: facts/files.parquet not yet generated (will read after Stage 1).")
             return {"status": "dry_run_ok", "queued_audio_files": None}
         raise FileNotFoundError("Stage 1 output facts/files.parquet not found. Run Stage 1 first.")
+
+    if not dry_run and not is_stage_completed(output_resolved, "1"):
+        raise RuntimeError("Stage 1 dependency not satisfied; run Stage 1 first.")
 
     files_df = pd.read_parquet(files_path)
     audio_df = files_df[(files_df["is_audio"]) & (files_df["inventory_status"] == "inventoried")].copy()
@@ -577,16 +820,48 @@ def run_stage2(
         LOGGER.info("Stage 2 dry-run: %d audio files queued for decode.", len(audio_df))
         return {"status": "dry_run_ok", "queued_audio_files": len(audio_df)}
 
-    if resume and is_stage_completed(output_resolved, "2"):
+    decoder_engine = config.processing.decoder.engine
+    ffmpeg_version = _get_tool_version([decoder_engine, "-version"])
+    dup_rate = config.processing.duplicate_analysis.sample_rate_hz
+    dup_channels = config.processing.duplicate_analysis.channels
+    resampler_quality = config.processing.resampler.quality
+    decode_timeout_s = config.processing.decoder.timeout_s
+    files_sig = compute_files_signature(files_df)
+
+    expected_fp = {
+        "files_signature": files_sig,
+        "config_hash": config_hash,
+        "decoder_version": ffmpeg_version,
+        "dup_sample_rate_hz": dup_rate,
+        "resampler_quality": resampler_quality,
+    }
+
+    if resume and is_stage_completed(
+        output_resolved, "2", expected_fingerprints=expected_fp, verify_checksums=True
+    ):
         dec_df = pd.read_parquet(output_resolved / "facts/decode_results.parquet")
-        LOGGER.info("Stage 2 already completed (%d rows); skipping.", len(dec_df))
+        LOGGER.info("Stage 2 already completed with matching fingerprints (%d rows); skipping.", len(dec_df))
         return {"status": "skipped_completed", "audio_files": len(dec_df)}
 
     mark_stage_started(output_resolved, "2", run_id)
-    ffmpeg_version = _get_tool_version(["ffmpeg", "-version"])
 
     ckpt_dir = output_resolved / "derived/_checkpoints/stage2"
+    ckpt_meta_path = ckpt_dir / "checkpoint_meta.json"
+    ckpt_meta_expected = {**expected_fp, "code_version": __version__, "batch_size": batch_size}
+
+    if ckpt_dir.exists() and resume and ckpt_meta_path.exists():
+        try:
+            existing_meta = json.loads(ckpt_meta_path.read_text(encoding="utf-8"))
+        except Exception:
+            existing_meta = {}
+        if existing_meta != ckpt_meta_expected:
+            LOGGER.warning("Stage 2 checkpoint metadata mismatch; clearing stale batch checkpoints.")
+            shutil.rmtree(ckpt_dir, ignore_errors=True)
+    elif ckpt_dir.exists() and not resume:
+        shutil.rmtree(ckpt_dir, ignore_errors=True)
+
     ckpt_dir.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(ckpt_meta_path, ckpt_meta_expected)
 
     total = len(audio_df)
     all_batches: list[pd.DataFrame] = []
@@ -597,10 +872,11 @@ def run_stage2(
         start = b_idx * batch_size
         end = min(total, start + batch_size)
         sub = audio_df.iloc[start:end]
+        expected_batch_ids = sub["instance_id"].tolist()
 
         if resume and batch_file.exists():
             bdf = pd.read_parquet(batch_file)
-            if len(bdf) == len(sub):
+            if len(bdf) == len(sub) and bdf["instance_id"].tolist() == expected_batch_ids:
                 all_batches.append(bdf)
                 continue
 
@@ -612,6 +888,11 @@ def run_stage2(
                     row["instance_id"],
                     primary_resolved / row["relative_path"],
                     ffmpeg_version,
+                    dup_rate,
+                    dup_channels,
+                    resampler_quality,
+                    decoder_engine,
+                    decode_timeout_s,
                 ): row["instance_id"]
                 for _, row in sub.iterrows()
             }
@@ -619,99 +900,55 @@ def run_stage2(
                 rows.append(fut.result())
 
         bdf = pd.DataFrame(rows)
+        ord_sub = {iid: i for i, iid in enumerate(expected_batch_ids)}
+        bdf["_ord"] = bdf["instance_id"].map(ord_sub)
+        bdf = bdf.sort_values("_ord").drop(columns=["_ord"]).reset_index(drop=True)
         write_parquet(bdf, batch_file)
         all_batches.append(bdf)
         LOGGER.info("Stage 2 batch %d/%d completed (%d/%d files).", b_idx + 1, num_batches, end, total)
 
     full_df = pd.concat(all_batches, ignore_index=True) if all_batches else pd.DataFrame()
-    order_map = {iid: i for i, iid in enumerate(audio_df["instance_id"])}
-    full_df["_ord"] = full_df["instance_id"].map(order_map)
-    full_df = full_df.sort_values("_ord").drop(columns=["_ord"]).reset_index(drop=True)
+    if not full_df.empty:
+        full_df = full_df.drop_duplicates(subset=["instance_id"], keep="last")
+        order_map = {iid: i for i, iid in enumerate(audio_df["instance_id"])}
+        full_df["_ord"] = full_df["instance_id"].map(order_map)
+        full_df = full_df.sort_values("_ord").drop(columns=["_ord"]).reset_index(drop=True)
+        if not full_df["instance_id"].is_unique:
+            raise AssertionError("Duplicate instance_id after Stage 2 batch merge!")
 
-    decode_cols = [
-        "instance_id",
-        "decode_status",
-        "ffmpeg_exit_code",
-        "ffmpeg_stderr",
-        "truncation_suspected",
-        "recovery_attempted",
-        "recovery_status",
-        "model_eligible",
-        "ineligibility_reason",
-        "decoder_version",
-    ]
-    meas_cols = [
-        "instance_id",
-        "container_format",
-        "codec_name",
-        "codec_long_name",
-        "native_sample_rate_hz",
-        "channels",
-        "channel_layout",
-        "bit_depth",
-        "sample_fmt",
-        "bit_rate_bps",
-        "header_duration_s",
-        "decoded_samples",
-        "decoded_duration_s",
-        "duration_diff_s",
-        "non_finite_samples",
-        "audio_content_id",
-    ]
-    health_cols = [
-        "instance_id",
-        "peak_abs",
-        "rms",
-        "rms_dbfs",
-        "dc_offset",
-        "crest_factor_db",
-        "clipping_samples",
-        "clipping_fraction",
-        "zero_run_max_samples",
-        "near_silence_fraction",
-        "noise_floor_dbfs",
-        "dynamic_range_db",
-        "effective_bandwidth_hz",
-        "suspicious_repeated_blocks",
-    ]
-    stereo_cols = [
-        "instance_id",
-        "channels",
-        "is_stereo",
-        "channel_rms_left",
-        "channel_rms_right",
-        "channel_imbalance_db",
-        "dead_channel_flag",
-        "channel_correlation",
-        "antiphase_risk_flag",
-    ]
-    dup_cols = [
-        "instance_id",
-        "dup_sample_rate_hz",
-        "dup_channels",
-        "dup_resampler",
-        "dup_pcm_format",
-        "dup_samples",
-        "dup_pcm_sha256",
-        "dup_status",
-    ]
+    def _select(schema: pa.Schema) -> pd.DataFrame:
+        cols = [f.name for f in schema]
+        if full_df.empty:
+            return pd.DataFrame(columns=cols)
+        return full_df[cols]
 
-    write_parquet(full_df[decode_cols], output_resolved / "facts/decode_results.parquet")
-    write_parquet(full_df[meas_cols], output_resolved / "facts/audio_measurements.parquet")
-    write_parquet(full_df[health_cols], output_resolved / "facts/signal_health.parquet")
-    write_parquet(full_df[stereo_cols], output_resolved / "facts/stereo_diagnostics.parquet")
-    write_parquet(full_df[dup_cols], output_resolved / "facts/duplicate_analysis_manifest.parquet")
+    write_parquet(_select(DECODE_RESULTS_SCHEMA), output_resolved / "facts/decode_results.parquet", schema=DECODE_RESULTS_SCHEMA)
+    write_parquet(_select(AUDIO_MEASUREMENTS_SCHEMA), output_resolved / "facts/audio_measurements.parquet", schema=AUDIO_MEASUREMENTS_SCHEMA)
+    write_parquet(_select(SIGNAL_HEALTH_SCHEMA), output_resolved / "facts/signal_health.parquet", schema=SIGNAL_HEALTH_SCHEMA)
+    write_parquet(_select(STEREO_DIAGNOSTICS_SCHEMA), output_resolved / "facts/stereo_diagnostics.parquet", schema=STEREO_DIAGNOSTICS_SCHEMA)
+    write_parquet(
+        _select(DUPLICATE_ANALYSIS_MANIFEST_SCHEMA),
+        output_resolved / "facts/duplicate_analysis_manifest.parquet",
+        schema=DUPLICATE_ANALYSIS_MANIFEST_SCHEMA,
+    )
 
-    report_md = _build_decode_report(full_df, ffmpeg_version)
+    report_md = _build_decode_report(full_df, ffmpeg_version, dup_rate, resampler_quality)
     atomic_write_text(output_resolved / "reports/decode_report.md", report_md)
 
     metrics = {
         "audio_files": int(len(full_df)),
-        "decode_ok": int((full_df["decode_status"] == "ok").sum()),
-        "model_eligible": int(full_df["model_eligible"].sum()),
-        "truncation_suspected": int(full_df["truncation_suspected"].sum()),
-        "total_decoded_hours": round(float(full_df["decoded_duration_s"].sum() / 3600.0), 4),
+        "decode_ok": int((full_df["decode_status"] == "ok").sum()) if not full_df.empty else 0,
+        "model_eligible": int(full_df["model_eligible"].sum()) if not full_df.empty else 0,
+        "truncation_suspected": int(full_df["truncation_suspected"].sum()) if not full_df.empty else 0,
+        "total_decoded_hours": round(float(full_df["decoded_duration_s"].sum() / 3600.0), 4) if not full_df.empty else 0.0,
     }
-    mark_stage_completed(output_resolved, "2", run_id, outputs=STAGE2_OUTPUTS, metrics=metrics)
+    mark_stage_completed(
+        output_resolved,
+        "2",
+        run_id,
+        outputs=STAGE2_OUTPUTS,
+        metrics=metrics,
+        fingerprints=expected_fp,
+    )
     LOGGER.info("Stage 2 completed: %s", metrics)
     return {"status": "completed", **metrics}

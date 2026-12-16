@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 from typing import Any, Literal
 
@@ -48,6 +50,38 @@ class IdentityConfig(BaseModel):
     relative_path_format: Literal["posix"] = "posix"
 
 
+class DecoderConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    engine: str = "ffmpeg"
+    version: str | None = None
+    timeout_s: float | None = None
+
+
+class ResamplerConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    engine: str = "soxr"
+    quality: str = "VHQ"
+    passband_fraction_of_nyquist: float = 0.91
+
+
+class DuplicateAnalysisConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    sample_rate_hz: int = 16000
+    channels: int = 1
+    representation: str = "original_decode_resampled_to_16k_mono_soxr_vhq"
+
+
+class ProcessingConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    decoder: DecoderConfig = Field(default_factory=DecoderConfig)
+    resampler: ResamplerConfig = Field(default_factory=ResamplerConfig)
+    duplicate_analysis: DuplicateAnalysisConfig = Field(default_factory=DuplicateAnalysisConfig)
+
+
 class DatasetConfig(BaseModel):
     """Typed configuration model matching configs/dataset_v1.yaml."""
 
@@ -60,7 +94,7 @@ class DatasetConfig(BaseModel):
     corpus: CorpusConfig
     formal_use: FormalUseConfig
     identity: IdentityConfig
-    processing: dict[str, Any] = Field(default_factory=dict)
+    processing: ProcessingConfig = Field(default_factory=ProcessingConfig)
 
     @field_validator("schema_version")
     @classmethod
@@ -68,6 +102,12 @@ class DatasetConfig(BaseModel):
         if value != "1.4":
             raise ValueError(f"Unsupported schema_version '{value}'; expected '1.4'.")
         return value
+
+
+def compute_config_hash(raw_config: dict[str, Any]) -> str:
+    """Compute a deterministic recursive SHA-256 hash of a raw config mapping."""
+    canonical = json.dumps(raw_config, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def load_config(config_path: Path) -> tuple[DatasetConfig, dict[str, Any]]:

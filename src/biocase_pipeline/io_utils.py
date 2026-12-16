@@ -1,4 +1,4 @@
-"""I/O, path validation, disk space, and atomic write utilities."""
+"""I/O, path validation, disk space, schema verification, and atomic write utilities."""
 
 from __future__ import annotations
 
@@ -24,8 +24,13 @@ def is_subpath(child: Path, parent: Path) -> bool:
 
 
 def to_posix_rel(path: Path, root: Path) -> str:
-    """Return normalized POSIX relative path from root."""
-    return path.resolve().relative_to(root.resolve()).as_posix()
+    """Return normalized POSIX relative path from root without resolving symlinks on path."""
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        # Fallback if one side used non-canonical drive/case
+        rel = os.path.relpath(os.path.abspath(path), os.path.abspath(root))
+        return Path(rel).as_posix()
 
 
 def get_free_disk_bytes(path: Path) -> int:
@@ -62,3 +67,15 @@ def write_parquet(df: pd.DataFrame, path: Path, schema: pa.Schema | None = None)
     table = pa.Table.from_pandas(df, schema=schema, preserve_index=False)
     pq.write_table(table, tmp, compression="snappy")
     os.replace(tmp, path)
+
+
+def verify_parquet_schema(path: Path, expected_schema: pa.Schema) -> pd.DataFrame:
+    """Read a Parquet file and assert its column names and Arrow types match expected_schema."""
+    table = pq.read_table(path)
+    actual_fields = [(f.name, f.type) for f in table.schema]
+    expected_fields = [(f.name, f.type) for f in expected_schema]
+    if actual_fields != expected_fields:
+        raise AssertionError(
+            f"Schema mismatch in {path}:\n  actual={actual_fields}\n  expected={expected_fields}"
+        )
+    return table.to_pandas()

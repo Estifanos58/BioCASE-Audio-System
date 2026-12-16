@@ -12,6 +12,7 @@ from typing import Any
 
 import pandas as pd
 import pyarrow as pa
+import yaml
 
 from biocase_pipeline import __version__
 from biocase_pipeline.checkpoint import (
@@ -19,14 +20,16 @@ from biocase_pipeline.checkpoint import (
     mark_stage_completed,
     mark_stage_started,
     utc_now_iso,
+    verify_stage_checksums,
 )
-from biocase_pipeline.config import DatasetConfig
-from biocase_pipeline.ids import make_root_id, sha256_bytes
+from biocase_pipeline.config import DatasetConfig, compute_config_hash
+from biocase_pipeline.ids import make_root_id
 from biocase_pipeline.io_utils import (
     atomic_write_json,
     atomic_write_yaml,
     get_free_disk_bytes,
     is_subpath,
+    verify_parquet_schema,
     write_parquet,
 )
 
@@ -136,6 +139,22 @@ def run_stage0(
     """Execute Stage 0: run initialization and root registration."""
     primary_resolved, output_resolved = validate_roots(config)
     root_id = make_root_id(config.dataset_version, primary_resolved)
+    config_hash = compute_config_hash(raw_config)
+    expected_fp = {"root_id": root_id, "config_hash": config_hash}
+
+    if verify_only:
+        verify_stage_checksums(output_resolved, "0")
+        roots_df = verify_parquet_schema(output_resolved / "registered_roots.parquet", REGISTERED_ROOTS_SCHEMA)
+        if len(roots_df) != 1:
+            raise AssertionError(f"registered_roots.parquet must have exactly 1 row, found {len(roots_df)}.")
+        if roots_df.iloc[0]["root_id"] != root_id:
+            raise AssertionError("registered_roots.parquet root_id mismatch.")
+        snap_raw = yaml.safe_load((output_resolved / "config_snapshot.yaml").read_text(encoding="utf-8"))
+        if compute_config_hash(snap_raw) != config_hash:
+            raise AssertionError("config_snapshot.yaml hash does not match current config.")
+        LOGGER.info("Stage 0 verify-only passed (root_id=%s).", root_id)
+        return {"status": "verified", "root_id": root_id, "output_root": str(output_resolved)}
+
     free_bytes = get_free_disk_bytes(output_resolved)
     free_gb = free_bytes / (1024**3)
     if free_gb < min_free_gb:
@@ -148,18 +167,6 @@ def run_stage0(
         raise RuntimeError(
             f"FFmpeg and FFprobe are required: ffmpeg={env_versions['ffmpeg']}, ffprobe={env_versions['ffprobe']}"
         )
-
-    config_canonical = str(sorted(raw_config.items()))
-    config_hash = sha256_bytes(config_canonical.encode("utf-8"))
-
-    if verify_only:
-        missing = [rel for rel in STAGE0_OUTPUTS if not (output_resolved / rel).exists()]
-        if missing:
-            raise FileNotFoundError(f"Stage 0 verify-only failed; missing outputs: {missing}")
-        if not is_stage_completed(output_resolved, "0"):
-            raise RuntimeError("Stage 0 is not marked completed in stage_status.json.")
-        LOGGER.info("Stage 0 verify-only passed (root_id=%s).", root_id)
-        return {"status": "verified", "root_id": root_id, "output_root": str(output_resolved)}
 
     if dry_run:
         LOGGER.info(
@@ -177,8 +184,10 @@ def run_stage0(
             "free_gb": round(free_gb, 2),
         }
 
-    if resume and is_stage_completed(output_resolved, "0"):
-        LOGGER.info("Stage 0 already completed; resuming with existing root_id=%s.", root_id)
+    if resume and is_stage_completed(
+        output_resolved, "0", expected_fingerprints=expected_fp, verify_checksums=True
+    ):
+        LOGGER.info("Stage 0 already completed with matching fingerprints; skipping (root_id=%s).", root_id)
         return {"status": "skipped_completed", "root_id": root_id, "output_root": str(output_resolved)}
 
     (output_resolved / "logs").mkdir(parents=True, exist_ok=True)
@@ -228,6 +237,7 @@ def run_stage0(
         run_id,
         outputs=STAGE0_OUTPUTS,
         metrics={"root_id": root_id, "free_gb": round(free_gb, 2)},
+        fingerprints=expected_fp,
     )
     LOGGER.info("Stage 0 completed: root_id=%s, output_root=%s", root_id, output_resolved)
     return {"status": "completed", "root_id": root_id, "output_root": str(output_resolved)}

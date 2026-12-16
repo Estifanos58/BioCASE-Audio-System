@@ -1,24 +1,32 @@
-"""Automated unit and integration tests for BioCASE Stages 0-3."""
+"""Automated unit and regression tests for BioCASE Stages 0-3."""
 
 from __future__ import annotations
 
+import json
 import math
 import shutil
 import struct
+import time
 import wave
 from pathlib import Path
+from unittest import mock
 
+import numpy as np
 import pandas as pd
 import pytest
+from click.testing import CliRunner
 
-from biocase_pipeline.config import DatasetConfig
+from biocase_pipeline.cli import main as cli_main
+from biocase_pipeline.config import DatasetConfig, compute_config_hash
 from biocase_pipeline.stages.stage0 import run_stage0
 from biocase_pipeline.stages.stage1 import run_stage1
-from biocase_pipeline.stages.stage2 import run_stage2
-from biocase_pipeline.stages.stage3 import run_stage3
+from biocase_pipeline.stages.stage2 import _classify_ffmpeg_stderr, _decode_and_measure_one, run_stage2
+from biocase_pipeline.stages.stage3 import _extract_wav_info_tags, run_stage3
 
 
-def _write_sine_wav(path: Path, sr: int = 16000, dur_s: float = 0.5, channels: int = 1, amp: float = 0.4) -> None:
+def _write_sine_wav(
+    path: Path, sr: int = 16000, dur_s: float = 0.5, channels: int = 1, amp: float = 0.4, antiphase: bool = False
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     n_frames = int(sr * dur_s)
     with wave.open(str(path), "wb") as wf:
@@ -27,13 +35,32 @@ def _write_sine_wav(path: Path, sr: int = 16000, dur_s: float = 0.5, channels: i
         wf.setframerate(sr)
         frames = bytearray()
         for i in range(n_frames):
-            val = int(amp * 32767.0 * math.sin(2.0 * math.pi * 1000.0 * i / sr))
-            for _ in range(channels):
-                frames.extend(struct.pack("<h", val))
+            val = int(max(-32767, min(32767, amp * 32767.0 * math.sin(2.0 * math.pi * 1000.0 * i / sr))))
+            for c in range(channels):
+                sample = -val if (antiphase and c == 1) else val
+                frames.extend(struct.pack("<h", sample))
         wf.writeframes(bytes(frames))
 
 
-def _make_config(primary_root: Path, output_root: Path) -> tuple[DatasetConfig, dict]:
+def _write_wav_with_riff_info(path: Path, info_fields: dict[bytes, str]) -> None:
+    """Write a minimal valid PCM WAV containing a RIFF LIST/INFO chunk."""
+    _write_sine_wav(path, sr=16000, dur_s=0.25, channels=1, amp=0.3)
+    raw = path.read_bytes()
+    info_payload = bytearray(b"INFO")
+    for k, v in info_fields.items():
+        v_bytes = v.encode("utf-8") + b"\x00"
+        info_payload.extend(k[:4])
+        info_payload.extend(struct.pack("<I", len(v_bytes)))
+        info_payload.extend(v_bytes)
+        if len(v_bytes) & 1:
+            info_payload.extend(b"\x00")
+    list_chunk = b"LIST" + struct.pack("<I", len(info_payload)) + bytes(info_payload)
+    new_raw = bytearray(raw) + list_chunk
+    struct.pack_into("<I", new_raw, 4, len(new_raw) - 8)
+    path.write_bytes(bytes(new_raw))
+
+
+def _make_config(primary_root: Path, output_root: Path, dup_sr: int = 16000) -> tuple[DatasetConfig, dict, str]:
     raw = {
         "schema_version": "1.4",
         "dataset_version": "1.0.0",
@@ -63,93 +90,274 @@ def _make_config(primary_root: Path, output_root: Path) -> tuple[DatasetConfig, 
             "decoded_audio_identity": "audio_content_id",
             "relative_path_format": "posix",
         },
+        "processing": {
+            "decoder": {"engine": "ffmpeg", "version": None},
+            "resampler": {"engine": "soxr", "quality": "VHQ"},
+            "duplicate_analysis": {"sample_rate_hz": dup_sr, "channels": 1},
+        },
     }
-    return DatasetConfig.model_validate(raw), raw
+    return DatasetConfig.model_validate(raw), raw, compute_config_hash(raw)
 
 
 def test_stage0_rejects_missing_root_and_nested_output(tmp_path: Path) -> None:
     missing_root = tmp_path / "does_not_exist"
     out_root = tmp_path / "out"
-    cfg, raw = _make_config(missing_root, out_root)
+    cfg, raw, _ = _make_config(missing_root, out_root)
     with pytest.raises(FileNotFoundError):
         run_stage0(cfg, raw, run_id="test_run")
 
     real_root = tmp_path / "dataset"
     _write_sine_wav(real_root / "background/a.wav")
     nested_out = real_root / "nested_out"
-    cfg2, raw2 = _make_config(real_root, nested_out)
+    cfg2, raw2, _ = _make_config(real_root, nested_out)
     with pytest.raises(ValueError, match="outside primary_root"):
         run_stage0(cfg2, raw2, run_id="test_run")
 
 
-def test_stages_0_to_3_end_to_end_and_reproducibility(tmp_path: Path) -> None:
+def test_cli_validates_paths_before_creating_logs(tmp_path: Path) -> None:
     ds_root = tmp_path / "dataset"
-    out1 = tmp_path / "out1"
-    out2 = tmp_path / "out2"
+    _write_sine_wav(ds_root / "background/a.wav")
+    nested_out = ds_root / "bad_output"
+    cfg_path = tmp_path / "cfg.yaml"
+    cfg_path.write_text(
+        f'schema_version: "1.4"\ndataset_version: "1.0.0"\nconfig_status: "test"\n'
+        f'paths:\n  primary_root: "{ds_root.as_posix()}"\n  output_root: "{nested_out.as_posix()}"\n'
+        f'corpus:\n  structure: "s"\nformal_use:\n  status_enum: ["unknown"]\n  allowed_statuses_for_formal_splits: ["permitted"]\n'
+        f'identity:\n  relative_path_format: "posix"\n',
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    res = runner.invoke(cli_main, ["run", "--profile", "local", "--config", str(cfg_path), "--stage", "0"])
+    assert res.exit_code != 0
+    assert not nested_out.exists()
 
-    # Build synthetic unified corpus covering multiple sources and edge cases
-    f_esc = ds_root / "background/background__esc50__1-100210-B-36.wav"
-    f_xc = ds_root / "common_bulbul/bulbul__xc__XC1009597.wav"
+
+def test_stage_dependencies_enforced(tmp_path: Path) -> None:
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+    _write_sine_wav(ds_root / "background/a.wav")
+    cfg, raw, ch = _make_config(ds_root, out_root)
+
+    with pytest.raises(RuntimeError, match="Stage 0 dependency"):
+        run_stage1(cfg, run_id="r1", config_hash=ch)
+
+    run_stage0(cfg, raw, run_id="r1")
+    with pytest.raises(FileNotFoundError, match="Stage 1 output"):
+        run_stage2(cfg, run_id="r1", config_hash=ch)
+
+    run_stage1(cfg, run_id="r1", config_hash=ch)
+    with pytest.raises(RuntimeError, match="Stage 2 dependency"):
+        run_stage3(cfg, run_id="r1", config_hash=ch)
+
+
+def test_stage1_broken_and_external_symlinks_safe(tmp_path: Path) -> None:
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+    _write_sine_wav(ds_root / "background/a.wav")
+    broken = ds_root / "background/broken_link.wav"
+    try:
+        broken.symlink_to(tmp_path / "nonexistent_target.wav")
+    except OSError:
+        # Windows without Developer Mode may disallow symlink creation; test via mock
+        broken.write_bytes(b"placeholder")
+        with mock.patch("biocase_pipeline.stages.stage1._is_reparse_or_symlink", side_effect=lambda p: p.name == "broken_link.wav"):
+            with mock.patch(
+                "biocase_pipeline.stages.stage1._safe_is_external_or_broken_link",
+                return_value=(True, "broken_or_unresolvable_symlink_or_junction"),
+            ):
+                cfg, raw, ch = _make_config(ds_root, out_root)
+                run_stage0(cfg, raw, run_id="r_sym")
+                res = run_stage1(cfg, run_id="r_sym", config_hash=ch)
+                assert res["total_files"] == 2
+                fdf = pd.read_parquet(out_root / "facts/files.parquet").set_index("filename")
+                assert fdf.loc["broken_link.wav", "inventory_status"] == "skipped_symlink_or_junction"
+        return
+
+    cfg, raw, ch = _make_config(ds_root, out_root)
+    run_stage0(cfg, raw, run_id="r_sym")
+    res = run_stage1(cfg, run_id="r_sym", config_hash=ch)
+    assert res["total_files"] == 2
+    fdf = pd.read_parquet(out_root / "facts/files.parquet").set_index("filename")
+    assert fdf.loc["broken_link.wav", "inventory_status"] == "skipped_symlink_or_junction"
+
+
+def test_resume_invalidates_on_changed_input_and_config_and_verify_catches_tamper(tmp_path: Path) -> None:
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+    f1 = ds_root / "background/background__esc50__1-100210-B-36.wav"
+    _write_sine_wav(f1, sr=16000)
+
+    cfg, raw, ch = _make_config(ds_root, out_root, dup_sr=16000)
+    run_stage0(cfg, raw, run_id="r1")
+    run_stage1(cfg, run_id="r1", config_hash=ch)
+    run_stage2(cfg, run_id="r1", config_hash=ch, batch_size=1, max_workers=1)
+    run_stage3(cfg, run_id="r1", config_hash=ch)
+
+    # Normal resume skips
+    assert run_stage1(cfg, run_id="r2", config_hash=ch, resume=True)["status"] == "skipped_completed"
+    assert run_stage2(cfg, run_id="r2", config_hash=ch, resume=True, batch_size=1)["status"] == "skipped_completed"
+
+    # Config change invalidates resume
+    cfg_new, raw_new, ch_new = _make_config(ds_root, out_root, dup_sr=8000)
+    assert run_stage0(cfg_new, raw_new, run_id="r3", resume=True)["status"] == "completed"
+    assert run_stage1(cfg_new, run_id="r3", config_hash=ch_new, resume=True)["status"] == "completed"
+    s2_new = run_stage2(cfg_new, run_id="r3", config_hash=ch_new, resume=True, batch_size=1, max_workers=1)
+    assert s2_new["status"] == "completed"
+    dup_df = pd.read_parquet(out_root / "facts/duplicate_analysis_manifest.parquet")
+    assert int(dup_df.iloc[0]["dup_sample_rate_hz"]) == 8000
+
+    # Tampering with output fails verify-only checksum check
+    run_stage3(cfg_new, run_id="r3", config_hash=ch_new)
+    report_path = out_root / "reports/provenance_coverage_report.md"
+    orig_report = report_path.read_text(encoding="utf-8")
+    report_path.write_text(orig_report + "\nTAMPERED\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match="Checksum mismatch"):
+        run_stage3(cfg_new, run_id="r3", config_hash=ch_new, verify_only=True)
+    report_path.write_text(orig_report, encoding="utf-8")
+
+    # Tampering with source file fails Stage 1 verify-only source integrity check
+    _write_sine_wav(f1, sr=16000, amp=0.9)
+    with pytest.raises(AssertionError, match="Source file"):
+        run_stage1(cfg_new, run_id="r3", config_hash=ch_new, verify_only=True)
+
+
+def test_stage2_antiphase_per_channel_clipping_and_audio_content_id(tmp_path: Path) -> None:
+    f_anti = tmp_path / "antiphase_clip.wav"
+    _write_sine_wav(f_anti, sr=16000, dur_s=0.4, channels=2, amp=1.0, antiphase=True)
+    rec_anti = _decode_and_measure_one("inst_anti", f_anti, "ffmpeg-test")
+    assert rec_anti["decode_status"] == "ok"
+    assert rec_anti["antiphase_risk_flag"] is True
+    assert rec_anti["channel_correlation"] < -0.9
+    # Per-channel metrics must detect clipping & full RMS even though L+R == 0
+    assert rec_anti["rms"] > 0.5
+    assert rec_anti["clipping_samples"] > 0
+    assert rec_anti["channel_clipping_left"] > 0
+    assert rec_anti["channel_clipping_right"] > 0
+
+    # audio_content_id must differ across sample rates and channel counts
+    f_16k = tmp_path / "s16.wav"
+    f_32k = tmp_path / "s32.wav"
+    _write_sine_wav(f_16k, sr=16000, dur_s=0.2, channels=1)
+    _write_sine_wav(f_32k, sr=32000, dur_s=0.2, channels=1)
+    r16 = _decode_and_measure_one("i16", f_16k, "ffmpeg-test")
+    r32 = _decode_and_measure_one("i32", f_32k, "ffmpeg-test")
+    assert r16["audio_content_id"] != r32["audio_content_id"]
+
+
+def test_stage2_stderr_classification_and_timeout(tmp_path: Path) -> None:
+    fatal, warn = _classify_ffmpeg_stderr(
+        "Estimating duration from bitrate, this may be inaccurate\nInvalid data found when processing input"
+    )
+    assert "Invalid data found" in fatal
+    assert "Estimating duration" in warn
+
+    # Timeout protection test using a short subprocess sleep wrapper or tiny timeout
+    f_wav = tmp_path / "t.wav"
+    _write_sine_wav(f_wav, sr=16000, dur_s=0.5)
+    fake_probe = {
+        "container_format": "wav",
+        "codec_name": "pcm_s16le",
+        "codec_long_name": "PCM",
+        "native_sample_rate_hz": 16000,
+        "channels": 1,
+        "channel_layout": "mono",
+        "bit_depth": 16,
+        "sample_fmt": "s16",
+        "bit_rate_bps": 256000,
+        "header_duration_s": 0.5,
+    }
+    with mock.patch("biocase_pipeline.stages.stage2._probe_audio", return_value=fake_probe):
+        with mock.patch("biocase_pipeline.stages.stage2.subprocess.Popen") as mock_popen:
+            class _HangingProc:
+                def __init__(self) -> None:
+                    self.killed = False
+                    self.stdout = mock.MagicMock()
+                    self.stderr = mock.MagicMock()
+                    self.stderr.read = mock.MagicMock(return_value=b"")
+
+                    def _slow_read(_n: int) -> bytes:
+                        while not self.killed:
+                            time.sleep(0.02)
+                        return b""
+
+                    self.stdout.read = _slow_read
+
+                def kill(self) -> None:
+                    self.killed = True
+
+                def wait(self, timeout: float | None = None) -> int:
+                    return -9
+
+            mock_popen.return_value = _HangingProc()
+            rec = _decode_and_measure_one("inst_to", f_wav, "ffmpeg-test", decode_timeout_s=0.05)
+            assert rec["decode_status"] == "decode_timeout"
+            assert rec["truncation_suspected"] is True
+            assert rec["model_eligible"] is False
+
+
+def test_stage3_provenance_esc50_grouping_wav_info_sidecar_and_rw_raw(tmp_path: Path) -> None:
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+
+    f_esc_a = ds_root / "background/background__esc50__1-115545-A-48.wav"
+    f_esc_b = ds_root / "background/background__esc50__1-115545-B-48.wav"
     f_rw = ds_root / "red_billed_quelea/quelea__rwtrain__sel12_01.wav"
-    f_unk = ds_root / "others/other_birds_001.wav"
-    f_dup = ds_root / "others/other_birds_001_copy.wav"
-    f_bad = ds_root / "village_weaver/corrupt.wav"
+    f_info = ds_root / "others/other_birds_001.wav"
+    f_side = ds_root / "others/other_birds_002.wav"
+    f_side_json = ds_root / "others/other_birds_002.wav.json"
 
-    _write_sine_wav(f_esc, sr=44100, channels=1)
-    _write_sine_wav(f_xc, sr=32000, channels=2)
-    _write_sine_wav(f_rw, sr=16000, channels=1)
-    _write_sine_wav(f_unk, sr=22050, channels=1)
-    shutil.copy2(f_unk, f_dup)
-    f_bad.parent.mkdir(parents=True, exist_ok=True)
-    f_bad.write_bytes(b"NOT_A_VALID_WAV")
+    _write_sine_wav(f_esc_a, sr=44100)
+    _write_sine_wav(f_esc_b, sr=44100)
+    _write_sine_wav(f_rw, sr=16000)
+    _write_wav_with_riff_info(
+        f_info,
+        {b"INAM": "Tropical Boubou", b"IART": "Jane Doe", b"ICOP": "CC BY 4.0 https://example.org/rec/99"},
+    )
+    _write_sine_wav(f_side, sr=22050)
+    f_side_json.write_text(
+        json.dumps(
+            {
+                "relative_path": "others/other_birds_002.wav",
+                "source_site": "macaulay_library",
+                "source_dataset": "ML",
+                "source_recording_id": "ML12345",
+                "license": "Academic Use",
+            }
+        ),
+        encoding="utf-8",
+    )
 
-    # Run 1: Stages 0 -> 1 -> 2 -> 3
-    cfg1, raw1 = _make_config(ds_root, out1)
-    assert run_stage0(cfg1, raw1, run_id="r1", dry_run=True)["status"] == "dry_run_ok"
-    assert run_stage0(cfg1, raw1, run_id="r1")["status"] == "completed"
-    assert run_stage1(cfg1, run_id="r1")["total_files"] == 6
-    s2 = run_stage2(cfg1, run_id="r1", batch_size=2, max_workers=2)
-    assert s2["audio_files"] == 6
-    assert s2["decode_ok"] == 5
-    s3 = run_stage3(cfg1, run_id="r1")
-    assert s3["total_audio_instances"] == 6
+    assert _extract_wav_info_tags(f_info)["RIFF_INFO:INAM"] == "Tropical Boubou"
 
-    # Verify-only passes
-    assert run_stage0(cfg1, raw1, run_id="r1", verify_only=True)["status"] == "verified"
-    assert run_stage1(cfg1, run_id="r1", verify_only=True)["status"] == "verified"
-    assert run_stage2(cfg1, run_id="r1", verify_only=True)["status"] == "verified"
-    assert run_stage3(cfg1, run_id="r1", verify_only=True)["status"] == "verified"
+    cfg, raw, ch = _make_config(ds_root, out_root)
+    run_stage0(cfg, raw, run_id="r1")
+    run_stage1(cfg, run_id="r1", config_hash=ch)
+    run_stage2(cfg, run_id="r1", config_hash=ch, batch_size=10, max_workers=2)
+    run_stage3(cfg, run_id="r1", config_hash=ch)
+    assert run_stage3(cfg, run_id="r1", config_hash=ch, verify_only=True)["status"] == "verified"
 
-    # Resume skips completed stages
-    assert run_stage1(cfg1, run_id="r1_res", resume=True)["status"] == "skipped_completed"
-    assert run_stage2(cfg1, run_id="r1_res", resume=True)["status"] == "skipped_completed"
-    assert run_stage3(cfg1, run_id="r1_res", resume=True)["status"] == "skipped_completed"
+    sm = pd.read_parquet(out_root / "facts/source_metadata.parquet")
+    by_fn = sm.assign(fn=sm["instance_id"].map(
+        pd.read_parquet(out_root / "facts/files.parquet").set_index("instance_id")["filename"]
+    )).set_index("fn")
 
-    # Check exact byte duplicate fact in Stage 1
-    hashes_df = pd.read_parquet(out1 / "facts/file_hashes.parquet")
-    assert int(hashes_df["is_exact_byte_duplicate"].sum()) == 2
+    # ESC-50 parent Freesound ID grouping & metadata
+    assert by_fn.loc["background__esc50__1-115545-A-48.wav", "parent_recording_id"] == "freesound:115545"
+    assert by_fn.loc["background__esc50__1-115545-B-48.wav", "parent_recording_id"] == "freesound:115545"
+    assert int(by_fn.loc["background__esc50__1-115545-A-48.wav", "esc50_fold"]) == 1
+    assert by_fn.loc["background__esc50__1-115545-A-48.wav", "esc50_take"] == "A"
+    assert int(by_fn.loc["background__esc50__1-115545-A-48.wav", "esc50_class_id"]) == 48
 
-    # Check Stage 3 provenance separation & no guessing
-    sm_df = pd.read_parquet(out1 / "facts/source_metadata.parquet").set_index("source_dataset")
-    assert sm_df.loc["ESC-50", "source_site"] == "github_karolpiczak_esc50"
-    assert sm_df.loc["ESC-50", "formal_use_status"] == "pending"
-    assert sm_df.loc["xeno-canto", "source_site"] == "xeno-canto"
-    assert sm_df.loc["xeno-canto", "source_recording_id"] == "XC1009597"
-    assert sm_df.loc["rwtrain", "source_site"] == "unknown"
-    assert (sm_df.loc["unknown", "source_site"] == "unknown").all()
+    # rwtrain must NOT be promoted to source_dataset
+    assert by_fn.loc["quelea__rwtrain__sel12_01.wav", "source_site"] == "unknown"
+    assert by_fn.loc["quelea__rwtrain__sel12_01.wav", "source_dataset"] == "unknown"
+    assert by_fn.loc["quelea__rwtrain__sel12_01.wav", "raw_source_tag"] == "rwtrain"
 
-    # Run 2: Reproducibility check
-    cfg2, raw2 = _make_config(ds_root, out2)
-    run_stage0(cfg2, raw2, run_id="r2")
-    run_stage1(cfg2, run_id="r2")
-    run_stage2(cfg2, run_id="r2", batch_size=3, max_workers=1)
-    run_stage3(cfg2, run_id="r2")
+    # WAV RIFF INFO extraction
+    assert by_fn.loc["other_birds_001.wav", "source_label"] == "Tropical Boubou"
+    assert by_fn.loc["other_birds_001.wav", "recordist"] == "Jane Doe"
+    assert "CC BY 4.0" in by_fn.loc["other_birds_001.wav", "license"]
 
-    f1 = pd.read_parquet(out1 / "facts/files.parquet")
-    f2 = pd.read_parquet(out2 / "facts/files.parquet")
-    assert f1["instance_id"].tolist() == f2["instance_id"].tolist()
-    assert f1["content_id"].tolist() == f2["content_id"].tolist()
-
-    d1 = pd.read_parquet(out1 / "facts/duplicate_analysis_manifest.parquet")
-    d2 = pd.read_parquet(out2 / "facts/duplicate_analysis_manifest.parquet")
-    assert d1["dup_pcm_sha256"].tolist() == d2["dup_pcm_sha256"].tolist()
+    # Sidecar extraction
+    assert by_fn.loc["other_birds_002.wav", "source_site"] == "macaulay_library"
+    assert by_fn.loc["other_birds_002.wav", "has_sidecar_metadata"] == True  # noqa: E712

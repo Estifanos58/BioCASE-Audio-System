@@ -11,8 +11,8 @@ from pathlib import Path
 import click
 import psutil
 
-from biocase_pipeline.config import load_config
-from biocase_pipeline.stages.stage0 import run_stage0
+from biocase_pipeline.config import compute_config_hash, load_config
+from biocase_pipeline.stages.stage0 import run_stage0, validate_roots
 from biocase_pipeline.stages.stage1 import run_stage1
 from biocase_pipeline.stages.stage2 import run_stage2
 from biocase_pipeline.stages.stage3 import run_stage3
@@ -80,7 +80,10 @@ def run_cmd(
         stages_to_run = list(IMPLEMENTED_STAGES)
 
     cfg, raw_cfg = load_config(config_path)
-    out_root = Path(cfg.paths.output_root)
+    # Validate root/output paths BEFORE creating any log directories on disk.
+    _, out_root = validate_roots(cfg)
+    config_hash = compute_config_hash(raw_cfg)
+
     log_file = None if (dry_run or verify_only) else (out_root / "logs/pipeline.log")
     _configure_logging(log_file)
 
@@ -104,11 +107,14 @@ def run_cmd(
         if st == "0":
             res = run_stage0(cfg, raw_cfg, run_id=run_id, dry_run=dry_run, resume=resume, verify_only=verify_only)
         elif st == "1":
-            res = run_stage1(cfg, run_id=run_id, dry_run=dry_run, resume=resume, verify_only=verify_only)
+            res = run_stage1(
+                cfg, run_id=run_id, config_hash=config_hash, dry_run=dry_run, resume=resume, verify_only=verify_only
+            )
         elif st == "2":
             res = run_stage2(
                 cfg,
                 run_id=run_id,
+                config_hash=config_hash,
                 dry_run=dry_run,
                 resume=resume,
                 verify_only=verify_only,
@@ -116,7 +122,9 @@ def run_cmd(
                 max_workers=workers,
             )
         elif st == "3":
-            res = run_stage3(cfg, run_id=run_id, dry_run=dry_run, resume=resume, verify_only=verify_only)
+            res = run_stage3(
+                cfg, run_id=run_id, config_hash=config_hash, dry_run=dry_run, resume=resume, verify_only=verify_only
+            )
         else:
             raise AssertionError(f"Unexpected stage {st}")
 
