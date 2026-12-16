@@ -24,32 +24,36 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def get_git_commit() -> str:
+    """Return current Git HEAD short SHA as informational metadata (never used for compatibility gating)."""
+    pkg_dir = Path(__file__).resolve().parent
+    repo_root = pkg_dir.parent.parent
+    if not (repo_root / ".git").exists():
+        return "nogit"
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "--short=12", "HEAD"],
+            cwd=str(repo_root),
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        ).strip()
+    except Exception:
+        return "nogit"
+
+
 def get_code_fingerprint() -> str:
-    """Compute a deterministic code fingerprint combining Git HEAD (if available) and source SHA-256."""
+    """Compute a deterministic processing-code fingerprint from package Python sources (excluding Git SHA)."""
     pkg_dir = Path(__file__).resolve().parent
     h = hashlib.sha256()
     for py_file in sorted(pkg_dir.rglob("*.py"), key=lambda p: p.relative_to(pkg_dir).as_posix()):
         rel = py_file.relative_to(pkg_dir).as_posix()
         h.update(rel.encode("utf-8"))
         h.update(b"\x00")
-        h.update(py_file.read_bytes())
+        raw_bytes = py_file.read_bytes().replace(b"\r\n", b"\n")
+        h.update(raw_bytes)
         h.update(b"\x00")
-    src_digest = h.hexdigest()[:16]
-
-    repo_root = pkg_dir.parent.parent
-    git_sha = "nogit"
-    if (repo_root / ".git").exists():
-        try:
-            git_sha = subprocess.check_output(
-                ["git", "rev-parse", "--short=12", "HEAD"],
-                cwd=str(repo_root),
-                stderr=subprocess.DEVNULL,
-                text=True,
-                timeout=5,
-            ).strip()
-        except Exception:
-            git_sha = "nogit"
-    return f"{git_sha}:{src_digest}"
+    return h.hexdigest()[:16]
 
 
 def compute_files_signature(files_df: pd.DataFrame) -> str:
@@ -104,6 +108,7 @@ def mark_stage_started(output_root: Path, stage: str, run_id: str) -> None:
         "run_id": run_id,
         "code_version": __version__,
         "code_fingerprint": get_code_fingerprint(),
+        "git_commit": get_git_commit(),
         "started_at_utc": utc_now_iso(),
         "completed_at_utc": None,
         "outputs": [],
@@ -137,6 +142,7 @@ def mark_stage_completed(
         "run_id": run_id,
         "code_version": __version__,
         "code_fingerprint": get_code_fingerprint(),
+        "git_commit": get_git_commit(),
         "started_at_utc": prev.get("started_at_utc", utc_now_iso()),
         "completed_at_utc": utc_now_iso(),
         "outputs": outputs,

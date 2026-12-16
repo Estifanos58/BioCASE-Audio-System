@@ -55,8 +55,8 @@ def main() -> None:
 @click.option("--dry-run", is_flag=True, default=False, help="Validate and plan without writing outputs.")
 @click.option("--resume", is_flag=True, default=False, help="Resume from completed stages/batches.")
 @click.option("--verify-only", is_flag=True, default=False, help="Verify existing stage outputs and schemas.")
-@click.option("--batch-size", type=int, default=250, show_default=True, help="Stage 2 batch size.")
-@click.option("--workers", type=int, default=4, show_default=True, help="Stage 2 parallel FFmpeg workers.")
+@click.option("--batch-size", type=click.IntRange(min=1), default=250, show_default=True, help="Stage 2 batch size (must be >= 1).")
+@click.option("--workers", type=click.IntRange(min=1), default=4, show_default=True, help="Stage 2 parallel FFmpeg workers (must be >= 1).")
 def run_cmd(
     profile: str,
     config_path: Path,

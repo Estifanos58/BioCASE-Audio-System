@@ -47,10 +47,16 @@ def make_recording_id(
     source_site: str,
     source_recording_id: str | None,
     content_id: str,
+    source_id_verified: bool = False,
 ) -> tuple[str, str]:
-    """Derive canonical recording_id and derivation basis."""
+    """Derive canonical recording_id and explicit derivation basis."""
     if source_site != "unknown" and source_recording_id:
         digest = sha256_bytes(f"rec:{source_site}:{source_recording_id}".encode("utf-8"))[:20]
-        return f"rec_{digest}", "verified_source_recording_id"
+        basis = (
+            "verified_source_recording_id"
+            if source_id_verified
+            else "filename_derived_source_recording_id"
+        )
+        return f"rec_{digest}", basis
     digest = sha256_bytes(f"rec:content:{content_id}".encode("utf-8"))[:20]
     return f"rec_{digest}", "content_id_fallback_unresolved_source"

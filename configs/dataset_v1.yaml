@@ -8,6 +8,7 @@ paths:
   source_roots_read_only: true
   allowed_additional_roots: []
   traverse_external_symlinks: false
+  external_provenance_manifest: null # Optional CSV/TSV/JSON/Parquet manifest outside primary_root.
 
 corpus:
   structure: "single_unified_root_with_source_provided_category_folders"
@@ -22,6 +23,13 @@ formal_use:
   default_unverified_source_status: "unknown"
   group_requires_all_members_permitted: true
   source_license_and_attribution_required: true
+  require_individual_clip_license_for_compilations: true
+  esc50_policy:
+    source_site: "github_karolpiczak_esc50"
+    source_dataset: "ESC-50"
+    compilation_license: "CC BY-NC 3.0 (ESC-50 dataset compilation)"
+    attribution: "Karol J. Piczak / ESC-50 contributors (https://github.com/karolpiczak/ESC-50)"
+    unresolved_clip_formal_use_status: "pending"
 
 identity:
   primary_file_key: "instance_id"
@@ -44,6 +52,19 @@ processing:
     canonical: 1
     pcm_format: "signed_int16"
     downmix_policy: "diagnose_stereo_then_select_safe_channel_or_downmix"
+    antiphase_correlation_threshold: -0.5
+    dead_channel_max_dbfs: -80.0
+    active_channel_min_dbfs: -60.0
+    imbalance_select_db: 12.0
+    unusable_rms_dbfs_threshold: -90.0
+  signal_health:
+    chunk_frames: 32768
+    fft_size: 2048
+    clipping_amplitude_threshold: 0.999
+    near_silence_amplitude_threshold: 0.0001
+    exact_duration_tolerance_s: 0.05
+    lossy_truncation_min_diff_s: 0.15
+    lossy_truncation_rel_diff: 0.03
   duplicate_analysis:
     sample_rate_hz: 16000
     channels: 1

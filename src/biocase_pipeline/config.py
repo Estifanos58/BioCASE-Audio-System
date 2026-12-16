@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class PathsConfig(BaseModel):
@@ -19,6 +19,7 @@ class PathsConfig(BaseModel):
     source_roots_read_only: bool = True
     allowed_additional_roots: list[str] = Field(default_factory=list)
     traverse_external_symlinks: bool = False
+    external_provenance_manifest: str | None = None
 
 
 class CorpusConfig(BaseModel):
@@ -31,6 +32,16 @@ class CorpusConfig(BaseModel):
     unknown_source_policy: str = "preserve_unknown_and_record_evidence"
 
 
+class CompilationLicensePolicy(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    source_site: str
+    source_dataset: str
+    compilation_license: str
+    attribution: str
+    unresolved_clip_formal_use_status: str = "pending"
+
+
 class FormalUseConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -39,6 +50,34 @@ class FormalUseConfig(BaseModel):
     default_unverified_source_status: str = "unknown"
     group_requires_all_members_permitted: bool = True
     source_license_and_attribution_required: bool = True
+    require_individual_clip_license_for_compilations: bool = True
+    esc50_policy: CompilationLicensePolicy = Field(
+        default_factory=lambda: CompilationLicensePolicy(
+            source_site="github_karolpiczak_esc50",
+            source_dataset="ESC-50",
+            compilation_license="CC BY-NC 3.0 (ESC-50 dataset compilation)",
+            attribution="Karol J. Piczak / ESC-50 contributors (https://github.com/karolpiczak/ESC-50)",
+            unresolved_clip_formal_use_status="pending",
+        )
+    )
+
+    @model_validator(mode="after")
+    def _validate_statuses(self) -> "FormalUseConfig":
+        allowed = set(self.status_enum)
+        if self.default_unverified_source_status not in allowed:
+            raise ValueError(
+                f"default_unverified_source_status '{self.default_unverified_source_status}' not in status_enum {self.status_enum}"
+            )
+        if self.default_unverified_source_status in set(self.allowed_statuses_for_formal_splits):
+            raise ValueError("default_unverified_source_status cannot be in allowed_statuses_for_formal_splits.")
+        if self.esc50_policy.unresolved_clip_formal_use_status not in allowed:
+            raise ValueError(
+                f"esc50_policy.unresolved_clip_formal_use_status '{self.esc50_policy.unresolved_clip_formal_use_status}' "
+                f"not in status_enum {self.status_enum}"
+            )
+        if self.esc50_policy.unresolved_clip_formal_use_status in set(self.allowed_statuses_for_formal_splits):
+            raise ValueError("Compilation unresolved clip status cannot imply formal split permission.")
+        return self
 
 
 class IdentityConfig(BaseModel):
@@ -67,6 +106,31 @@ class ResamplerConfig(BaseModel):
     passband_fraction_of_nyquist: float = 0.91
 
 
+class ChannelsConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    canonical: int = 1
+    pcm_format: str = "signed_int16"
+    downmix_policy: str = "diagnose_stereo_then_select_safe_channel_or_downmix"
+    antiphase_correlation_threshold: float = -0.5
+    dead_channel_max_dbfs: float = -80.0
+    active_channel_min_dbfs: float = -60.0
+    imbalance_select_db: float = 12.0
+    unusable_rms_dbfs_threshold: float = -90.0
+
+
+class SignalHealthConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    chunk_frames: int = 32768
+    fft_size: int = 2048
+    clipping_amplitude_threshold: float = 0.999
+    near_silence_amplitude_threshold: float = 1e-4
+    exact_duration_tolerance_s: float = 0.05
+    lossy_truncation_min_diff_s: float = 0.15
+    lossy_truncation_rel_diff: float = 0.03
+
+
 class DuplicateAnalysisConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -80,6 +144,8 @@ class ProcessingConfig(BaseModel):
 
     decoder: DecoderConfig = Field(default_factory=DecoderConfig)
     resampler: ResamplerConfig = Field(default_factory=ResamplerConfig)
+    channels: ChannelsConfig = Field(default_factory=ChannelsConfig)
+    signal_health: SignalHealthConfig = Field(default_factory=SignalHealthConfig)
     duplicate_analysis: DuplicateAnalysisConfig = Field(default_factory=DuplicateAnalysisConfig)
 
 

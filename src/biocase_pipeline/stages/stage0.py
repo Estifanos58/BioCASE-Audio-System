@@ -17,6 +17,7 @@ import yaml
 from biocase_pipeline import __version__
 from biocase_pipeline.checkpoint import (
     get_code_fingerprint,
+    get_git_commit,
     is_stage_completed,
     mark_stage_completed,
     mark_stage_started,
@@ -24,9 +25,10 @@ from biocase_pipeline.checkpoint import (
     verify_stage_checksums,
 )
 from biocase_pipeline.config import DatasetConfig, compute_config_hash
-from biocase_pipeline.ids import make_root_id
+from biocase_pipeline.ids import make_root_id, sha256_bytes
 from biocase_pipeline.io_utils import (
     atomic_write_json,
+    atomic_write_text,
     atomic_write_yaml,
     get_free_disk_bytes,
     is_subpath,
@@ -130,7 +132,60 @@ def validate_roots(config: DatasetConfig) -> tuple[Path, Path]:
             f"primary_root '{primary_resolved}' cannot be nested inside output_root '{output_resolved}'."
         )
 
+    if config.paths.external_provenance_manifest:
+        manifest_path = config.resolve_configured_path(config.paths.external_provenance_manifest)
+        if not manifest_path.exists():
+            raise FileNotFoundError(
+                f"Configured external_provenance_manifest does not exist: '{manifest_path}'."
+            )
+        if not manifest_path.is_file():
+            raise ValueError(
+                f"Configured external_provenance_manifest is not a file: '{manifest_path}'."
+            )
+
     return primary_resolved, output_resolved
+
+
+def _preserve_previous_config_snapshot(
+    output_resolved: Path,
+    config_hash: str,
+    run_id: str,
+) -> tuple[str | None, str | None]:
+    """Preserve an existing config_snapshot.yaml in config_history/ when configuration changes."""
+    snap_path = output_resolved / "config_snapshot.yaml"
+    if not snap_path.exists():
+        return None, None
+
+    prev_text = snap_path.read_text(encoding="utf-8", errors="replace")
+    try:
+        prev_raw = yaml.safe_load(prev_text)
+        prev_hash = (
+            compute_config_hash(prev_raw)
+            if isinstance(prev_raw, dict)
+            else f"invalid_{sha256_bytes(prev_text.encode('utf-8'))[:12]}"
+        )
+    except Exception:
+        prev_hash = f"corrupt_{sha256_bytes(prev_text.encode('utf-8'))[:12]}"
+
+    if prev_hash == config_hash:
+        return None, None
+
+    history_dir = output_resolved / "config_history"
+    history_dir.mkdir(parents=True, exist_ok=True)
+    candidate = history_dir / f"config_snapshot_{prev_hash[:12]}_{run_id}.yaml"
+    suffix = 1
+    while candidate.exists():
+        candidate = history_dir / f"config_snapshot_{prev_hash[:12]}_{run_id}_{suffix}.yaml"
+        suffix += 1
+    atomic_write_text(candidate, prev_text)
+    archived_rel = f"config_history/{candidate.name}"
+    LOGGER.warning(
+        "Configuration changed (prev=%s -> new=%s); archived previous snapshot to %s instead of overwriting.",
+        prev_hash[:12],
+        config_hash[:12],
+        archived_rel,
+    )
+    return prev_hash, archived_rel
 
 
 def run_stage0(
@@ -209,6 +264,10 @@ def run_stage0(
 
     mark_stage_started(output_resolved, "0", run_id)
 
+    prev_cfg_hash, archived_snap_rel = _preserve_previous_config_snapshot(
+        output_resolved, config_hash=config_hash, run_id=run_id
+    )
+
     now_iso = utc_now_iso()
     atomic_write_yaml(output_resolved / "config_snapshot.yaml", raw_config)
 
@@ -218,7 +277,10 @@ def run_stage0(
         "schema_version": config.schema_version,
         "config_status": config.config_status,
         "config_hash": config_hash,
+        "previous_config_hash": prev_cfg_hash,
+        "archived_config_snapshot": archived_snap_rel,
         "code_fingerprint": get_code_fingerprint(),
+        "git_commit": get_git_commit(),
         "root_id": root_id,
         "primary_root": str(primary_resolved),
         "output_root": str(output_resolved),

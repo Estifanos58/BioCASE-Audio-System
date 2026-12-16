@@ -933,3 +933,342 @@ def test_stage2_soxr_version_in_fingerprint_invalidates_stale_results(tmp_path: 
         assert status_updated["stages"]["2"]["fingerprints"]["resampler_version"] == "soxr_9.9.9"
         dup_df = pd.read_parquet(out_root / "facts/duplicate_analysis_manifest.parquet")
         assert dup_df.iloc[0]["dup_resampler"] == "soxr_9.9.9_VHQ"
+
+
+def test_code_fingerprint_unaffected_by_git_doc_commit_and_tracks_code(tmp_path: Path) -> None:
+    from biocase_pipeline.checkpoint import get_code_fingerprint
+
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+    _write_sine_wav(ds_root / "background/a.wav", sr=16000, dur_s=0.3)
+
+    cfg, raw, ch = _make_config(ds_root, out_root)
+    run_stage0(cfg, raw, run_id="r1")
+    run_stage1(cfg, run_id="r1", config_hash=ch)
+    run_stage2(cfg, run_id="r1", config_hash=ch, batch_size=5, max_workers=1)
+    run_stage3(cfg, run_id="r1", config_hash=ch)
+
+    fp_before = get_code_fingerprint()
+    status_data = json.loads((out_root / "stage_status.json").read_text(encoding="utf-8"))
+    assert status_data["stages"]["3"]["code_fingerprint"] == fp_before
+    assert "git_commit" in status_data["stages"]["3"]
+    assert status_data["stages"]["3"]["git_commit"] not in fp_before
+
+    # Simulate a documentation-only commit changing Git HEAD without modifying src/biocase_pipeline/**/*.py
+    with mock.patch("biocase_pipeline.checkpoint.get_git_commit", return_value="9999deadbeef"):
+        assert get_code_fingerprint() == fp_before
+        assert run_stage0(cfg, raw, run_id="r2", resume=True)["status"] == "skipped_completed"
+        assert run_stage1(cfg, run_id="r2", config_hash=ch, resume=True)["status"] == "skipped_completed"
+        assert run_stage2(cfg, run_id="r2", config_hash=ch, resume=True)["status"] == "skipped_completed"
+        assert run_stage3(cfg, run_id="r2", config_hash=ch, resume=True)["status"] == "skipped_completed"
+        assert run_stage3(cfg, run_id="r2", config_hash=ch, verify_only=True)["status"] == "verified"
+
+
+def test_stage3_actual_rw_patterns_and_cross_split_evidence_separation(tmp_path: Path) -> None:
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+
+    # All 6 real RW shapes observed in report/_dataset_audit/All_Files.csv + weak-date vs session overlap cases
+    files = [
+        "common_bulbul/bulbul__rwtest__ei3224123340_sel_01_ch01_240629_121304_82.wav",
+        "red_billed_quelea/quelea__rwtest__sel12_05_ch01_240719_215937_40.wav",
+        "red_billed_quelea/quelea__rwtest__sel_04_ch01_240719_215340_17.wav",
+        "red_billed_quelea/quelea__rwtest__sel1804_ch01_240719_235712_87.wav",
+        "common_bulbul/bulbul__rwtest__ei3224123325_sel_15240629_033936_72.wav",
+        "village_weaver/weaver__rwtrain__ei3224119429_sel_130_ch01-02_240502_121514_75.wav",
+        # Weak date-only overlap with 240719 in red_billed_quelea (different ch/tail/sel/time)
+        "red_billed_quelea/quelea__rwtrain__sel_99_ch02_240719_100000_99.wav",
+        # Stronger session-key overlap with quelea__rwtest__sel12_05_ch01_240719_215937_40.wav (same date+ch01+tail=40)
+        "red_billed_quelea/quelea__rwtrain__sel12_01_ch01_240719_215800_40.wav",
+    ]
+    for rel in files:
+        _write_sine_wav(ds_root / rel, sr=16000, dur_s=0.15)
+
+    cfg, raw, ch = _make_config(ds_root, out_root)
+    run_stage0(cfg, raw, run_id="r1")
+    run_stage1(cfg, run_id="r1", config_hash=ch)
+    run_stage2(cfg, run_id="r1", config_hash=ch, batch_size=10, max_workers=2)
+    run_stage3(cfg, run_id="r1", config_hash=ch)
+    assert run_stage3(cfg, run_id="r1", config_hash=ch, verify_only=True)["status"] == "verified"
+
+    sm = pd.read_parquet(out_root / "facts/source_metadata.parquet")
+    by_fn = sm.assign(
+        fn=sm["instance_id"].map(pd.read_parquet(out_root / "facts/files.parquet").set_index("instance_id")["filename"])
+    ).set_index("fn")
+
+    # 1. Exact prompt example: quelea__rwtest__sel12_05_ch01_240719_215937_40.wav
+    r_sel12 = by_fn.loc["quelea__rwtest__sel12_05_ch01_240719_215937_40.wav"]
+    assert r_sel12["raw_selection_token"] == "12_05"
+    assert r_sel12["raw_channel_token"] == "ch01"
+    assert r_sel12["raw_date_token"] == "240719"
+    assert r_sel12["raw_time_token"] == "215937"
+    assert r_sel12["raw_tail_token"] == "40"
+    assert pd.isna(r_sel12["raw_ei_token"])
+    assert r_sel12["cross_split_session_candidate"] == True  # noqa: E712
+    assert r_sel12["cross_split_evidence_tier"] == "session_token_candidate"
+
+    # 2. Concatenated sel+date without channel: MUST NOT invent a channel token
+    r_noch = by_fn.loc["bulbul__rwtest__ei3224123325_sel_15240629_033936_72.wav"]
+    assert r_noch["raw_ei_token"] == "ei3224123325"
+    assert r_noch["raw_selection_token"] == "15"
+    assert r_noch["raw_date_token"] == "240629"
+    assert r_noch["raw_time_token"] == "033936"
+    assert r_noch["raw_tail_token"] == "72"
+    assert pd.isna(r_noch["raw_channel_token"])
+
+    # 3. Dual channel ch01-02
+    r_ch12 = by_fn.loc["weaver__rwtrain__ei3224119429_sel_130_ch01-02_240502_121514_75.wav"]
+    assert r_ch12["raw_channel_token"] == "ch01-02"
+    assert r_ch12["raw_selection_token"] == "130"
+
+    # 4. Weak date-only overlap MUST NOT imply session/leakage candidate
+    r_weak = by_fn.loc["quelea__rwtrain__sel_99_ch02_240719_100000_99.wav"]
+    assert r_weak["cross_split_weak_date_overlap"] == True  # noqa: E712
+    assert r_weak["cross_split_session_candidate"] == False  # noqa: E712
+    assert r_weak["cross_split_token_candidate"] == False  # noqa: E712
+    assert r_weak["cross_split_evidence_tier"] == "weak_date_overlap"
+
+    # 5. Another pattern without session match on 240719 also stays weak_date_overlap
+    r_17 = by_fn.loc["quelea__rwtest__sel_04_ch01_240719_215340_17.wav"]
+    assert r_17["raw_selection_token"] == "04"
+    assert r_17["cross_split_weak_date_overlap"] == True  # noqa: E712
+    assert r_17["cross_split_session_candidate"] == False  # noqa: E712
+
+
+def test_stage2_stereo_antiphase_dead_channel_imbalance_and_recovery_status(tmp_path: Path) -> None:
+    def _write_custom_stereo(path: Path, left: np.ndarray, right: np.ndarray, sr: int = 16000) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pcm = np.stack([left, right], axis=1)
+        pcm_i16 = np.clip(pcm * 32767.0, -32767, 32767).astype("<i2")
+        with wave.open(str(path), "wb") as wf:
+            wf.setnchannels(2)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(pcm_i16.tobytes())
+
+    t = np.arange(int(16000 * 0.4), dtype=np.float64) / 16000.0
+    sig = 0.5 * np.sin(2.0 * np.pi * 1000.0 * t)
+
+    # 1. Symmetric anti-phase (L = -R): must NOT hash silence; must mark unavailable
+    f_anti = tmp_path / "anti_sym.wav"
+    _write_custom_stereo(f_anti, sig, -sig)
+    rec_anti = _decode_and_measure_one("i_anti", f_anti, "ffmpeg-test")
+    assert rec_anti["antiphase_risk_flag"] is True
+    assert rec_anti["dup_status"] == "unavailable_ambiguous_antiphase"
+    assert rec_anti["dup_pcm_sha256"] == ""
+    assert rec_anti["dup_samples"] == 0
+    assert rec_anti["dup_channel_policy"] == "unavailable_ambiguous_antiphase"
+
+    # 2. Dead right channel (R = 0): imbalance must be None (not ~232 dB), select left matching mono
+    f_dead_r = tmp_path / "dead_right.wav"
+    _write_custom_stereo(f_dead_r, sig, np.zeros_like(sig))
+    f_mono = tmp_path / "mono_left.wav"
+    _write_sine_wav(f_mono, sr=16000, dur_s=0.4, channels=1, amp=0.5)
+    rec_dead = _decode_and_measure_one("i_dead", f_dead_r, "ffmpeg-test")
+    rec_mono = _decode_and_measure_one("i_mono", f_mono, "ffmpeg-test")
+    assert rec_dead["dead_channel_flag"] is True
+    assert rec_dead["dead_channel_side"] == "right"
+    assert rec_dead["channel_imbalance_db"] is None
+    assert rec_dead["dup_status"] == "ok"
+    assert rec_dead["dup_channel_policy"] == "select_left_dead_right"
+    assert rec_dead["dup_pcm_sha256"] == rec_mono["dup_pcm_sha256"]
+
+    # 3. Asymmetric anti-phase (L dominant by > 12 dB): selects safe dominant channel
+    f_anti_asym = tmp_path / "anti_asym.wav"
+    _write_custom_stereo(f_anti_asym, sig, -0.05 * sig)
+    rec_asym = _decode_and_measure_one("i_asym", f_anti_asym, "ffmpeg-test")
+    assert rec_asym["antiphase_risk_flag"] is True
+    assert rec_asym["dup_status"] == "ok"
+    assert rec_asym["dup_channel_policy"] == "select_left_antiphase_dominant"
+    assert rec_asym["dup_pcm_sha256"] == rec_mono["dup_pcm_sha256"]
+
+    # 4. Both channels silent -> unavailable_unusable_audio
+    f_sil = tmp_path / "both_silent.wav"
+    _write_custom_stereo(f_sil, np.zeros_like(sig), np.zeros_like(sig))
+    rec_sil = _decode_and_measure_one("i_sil", f_sil, "ffmpeg-test")
+    assert rec_sil["dead_channel_flag"] is True
+    assert rec_sil["dead_channel_side"] == "both"
+    assert rec_sil["dup_status"] == "unavailable_unusable_audio"
+    assert rec_sil["dup_pcm_sha256"] == ""
+
+    # 5. Truncated file recovery_status must be 'not_attempted', NOT 'not_needed'
+    raw_mono = f_mono.read_bytes()
+    f_trunc = tmp_path / "trunc.wav"
+    f_trunc.write_bytes(raw_mono[: len(raw_mono) // 2])
+    rec_trunc = _decode_and_measure_one("i_trunc", f_trunc, "ffmpeg-test")
+    assert rec_trunc["truncation_status"] == "truncated"
+    assert rec_trunc["integrity_disposition"] == "ineligible_truncated_or_corrupt"
+    assert rec_trunc["recovery_attempted"] is False
+    assert rec_trunc["recovery_status"] == "not_attempted"
+
+
+def test_stage0_preserves_previous_config_snapshot_on_change(tmp_path: Path) -> None:
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+    _write_sine_wav(ds_root / "background/a.wav", sr=16000)
+
+    cfg_a, raw_a, ch_a = _make_config(ds_root, out_root, dup_sr=16000)
+    run_stage0(cfg_a, raw_a, run_id="run_a")
+    snap_a_text = (out_root / "config_snapshot.yaml").read_text(encoding="utf-8")
+
+    cfg_b, raw_b, ch_b = _make_config(ds_root, out_root, dup_sr=8000)
+    assert ch_a != ch_b
+    run_stage0(cfg_b, raw_b, run_id="run_b")
+
+    meta = json.loads((out_root / "run_metadata.json").read_text(encoding="utf-8"))
+    assert meta["config_hash"] == ch_b
+    assert meta["previous_config_hash"] == ch_a
+    archived_rel = meta["archived_config_snapshot"]
+    assert archived_rel and archived_rel.startswith("config_history/")
+    assert (out_root / archived_rel).read_text(encoding="utf-8") == snap_a_text
+
+
+def test_stage3_formal_use_enum_encoder_tags_xc_urls_and_external_manifest(tmp_path: Path) -> None:
+    from mutagen.id3 import COMM, ID3, TALB, TCOP, TIT2, TPE1, TSSE, WCOP, WOAF
+
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+
+    # 1. File with ONLY encoder tag RIFF_INFO:ISFT -> must NOT be treated as provenance
+    f_enc = ds_root / "others/other_birds_001.wav"
+    _write_wav_with_riff_info(f_enc, {b"ISFT": "Lavf58.20.100"})
+
+    # 2. File with invalid formal_use_status in sidecar -> must coerce to 'unknown'
+    f_bad_fu = ds_root / "others/other_birds_002.wav"
+    _write_sine_wav(f_bad_fu, sr=16000)
+    (ds_root / "others/other_birds_002.wav.json").write_text(
+        json.dumps(
+            {
+                "relative_path": "others/other_birds_002.wav",
+                "source_site": "macaulay_library",
+                "source_recording_id": "ML999",
+                "formal_use_status": "approved",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 3. XC MP3 with CC URL in WCOP, mojibake, protocol-relative WOAF, and TSSE encoder tag
+    f_tmp = tmp_path / "tmp_xc.wav"
+    _write_sine_wav(f_tmp, sr=32000)
+    f_xc_mp3 = ds_root / "common_bulbul/bulbul__xc__XC103710.mp3"
+    f_xc_mp3.parent.mkdir(parents=True, exist_ok=True)
+    _encode_mp3_with_ffmpeg(f_tmp, f_xc_mp3)
+    id3 = ID3()
+    id3.add(TIT2(encoding=3, text=["Common Bulbul"]))
+    id3.add(TPE1(encoding=0, text=["AndrÃ¡s Schmidt".encode("utf-8").decode("latin-1")]))
+    id3.add(TALB(encoding=3, text=["xeno-canto"]))
+    id3.add(TSSE(encoding=3, text=["Lavf60.16.100"]))
+    id3.add(WCOP(url="http://creativecommons.org/licenses/by-nc-nd/2.5/"))
+    id3.add(TCOP(encoding=3, text=["2012 Andras Schmidt"]))
+    id3.add(WOAF(url="//xeno-canto.org/103710"))
+    id3.add(
+        COMM(
+            encoding=3,
+            lang="eng",
+            desc="",
+            text=["XC103710 © Andras // Ghana // 200m // 06:30h, 2012-05-19 // adult, sex uncertain, song"],
+        )
+    )
+    id3.save(f_xc_mp3)
+
+    # 4. Filename-only XC WAV (no embedded tags, no manifest) -> filename_derived_only
+    f_xc_wav = ds_root / "common_bulbul/bulbul__xc__XC1009597.wav"
+    _write_sine_wav(f_xc_wav, sr=32000)
+
+    # 5. ESC-50 WAV -> compilation license separate, no 'non-commercial thesis compatible' claim
+    f_esc = ds_root / "background/background__esc50__1-100210-B-36.wav"
+    _write_sine_wav(f_esc, sr=44100)
+
+    # 6. External provenance manifest for other_birds_003.wav (verified) + mismatch test file other_birds_004.wav
+    f_ext_ok = ds_root / "others/other_birds_003.wav"
+    f_ext_bad = ds_root / "others/other_birds_004.wav"
+    _write_sine_wav(f_ext_ok, sr=16000)
+    _write_sine_wav(f_ext_bad, sr=16000)
+
+    ext_manifest_path = tmp_path / "external_provenance.csv"
+    ext_manifest_path.write_text(
+        "relative_path,content_id,source_site,source_dataset,source_recording_id,license,formal_use_status\n"
+        "others/other_birds_003.wav,,xeno-canto,xeno-canto,XC555555,CC BY 4.0,permitted\n"
+        "others/other_birds_004.wav,deadbeef_wrong_hash,macaulay_library,ML,ML888,CC BY 4.0,permitted\n",
+        encoding="utf-8",
+    )
+
+    cfg, raw, ch = _make_config(ds_root, out_root)
+    raw["paths"]["external_provenance_manifest"] = str(ext_manifest_path)
+    cfg = DatasetConfig.model_validate(raw)
+    ch = compute_config_hash(raw)
+
+    run_stage0(cfg, raw, run_id="r1")
+    run_stage1(cfg, run_id="r1", config_hash=ch)
+    run_stage2(cfg, run_id="r1", config_hash=ch, batch_size=10, max_workers=2)
+    run_stage3(cfg, run_id="r1", config_hash=ch)
+    assert run_stage3(cfg, run_id="r1", config_hash=ch, verify_only=True)["status"] == "verified"
+
+    sm = pd.read_parquet(out_root / "facts/source_metadata.parquet")
+    by_fn = sm.assign(
+        fn=sm["instance_id"].map(pd.read_parquet(out_root / "facts/files.parquet").set_index("instance_id")["filename"])
+    ).set_index("fn")
+
+    # Encoder-only tags ignored
+    r_enc = by_fn.loc["other_birds_001.wav"]
+    assert r_enc["has_embedded_tags"] == False  # noqa: E712
+    assert r_enc["provenance_method"] == "unresolved"
+    assert float(r_enc["provenance_confidence"]) == 0.0
+    assert "ignored_encoder_tags_only" in r_enc["evidence_detail"]
+
+    # Invalid formal_use_status coerced to 'unknown'
+    r_bad_fu = by_fn.loc["other_birds_002.wav"]
+    assert r_bad_fu["formal_use_status"] == "unknown"
+    assert "invalid_formal_use_status" in r_bad_fu["evidence_detail"]
+
+    # Real XC MP3 parsing: CC URL, mojibake repair, protocol-relative WOAF, vocalization_type
+    r_xc = by_fn.loc["bulbul__xc__XC103710.mp3"]
+    assert r_xc["license"] == "CC BY-NC-ND 2.5"
+    assert r_xc["license_url"] == "http://creativecommons.org/licenses/by-nc-nd/2.5/"
+    assert r_xc["source_page_url"] == "https://xeno-canto.org/103710"
+    assert r_xc["vocalization_type"] == "adult, sex uncertain, song"
+    assert r_xc["source_id_verification_status"] == "independently_verified"
+    assert r_xc["recording_id_basis"] == "verified_source_recording_id"
+
+    # Filename-only XC WAV distinguished from verified
+    r_xc_fn = by_fn.loc["bulbul__xc__XC1009597.wav"]
+    assert r_xc_fn["source_id_verification_status"] == "filename_derived_only"
+    assert r_xc_fn["recording_id_basis"] == "filename_derived_source_recording_id"
+
+    # ESC-50 unsupported claim removed
+    r_esc = by_fn.loc["background__esc50__1-100210-B-36.wav"]
+    assert "thesis compatible" not in r_esc["formal_use_evidence"].lower()
+    assert r_esc["formal_use_status"] == "pending"
+
+    # External manifest: valid match vs content_id conflict
+    r_ext_ok = by_fn.loc["other_birds_003.wav"]
+    assert r_ext_ok["has_external_manifest"] == True  # noqa: E712
+    assert r_ext_ok["source_site"] == "xeno-canto"
+    assert r_ext_ok["source_recording_id"] == "XC555555"
+    assert r_ext_ok["formal_use_status"] == "permitted"
+    assert r_ext_ok["source_id_verification_status"] == "independently_verified"
+
+    r_ext_bad = by_fn.loc["other_birds_004.wav"]
+    assert r_ext_bad["provenance_conflict_flag"] == True  # noqa: E712
+    assert "conflict:manifest_content_id" in r_ext_bad["evidence_detail"]
+    assert r_ext_bad["formal_use_status"] == "unknown"
+
+    # Updating external manifest invalidates Stage 3 --verify-only and --resume
+    ext_manifest_path.write_text(
+        ext_manifest_path.read_text(encoding="utf-8") + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="external_provenance_manifest_hash"):
+        run_stage3(cfg, run_id="r2", config_hash=ch, verify_only=True)
+    assert run_stage3(cfg, run_id="r2", config_hash=ch, resume=True)["status"] == "completed"
+
+
+def test_cli_rejects_non_positive_batch_size_and_workers(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "cfg.yaml"
+    cfg_path.write_text("schema_version: '1.4'\n", encoding="utf-8")
+    runner = CliRunner()
+    res_b = runner.invoke(cli_main, ["run", "--config", str(cfg_path), "--batch-size", "0"])
+    assert res_b.exit_code != 0
+    res_w = runner.invoke(cli_main, ["run", "--config", str(cfg_path), "--workers", "-2"])
+    assert res_w.exit_code != 0
