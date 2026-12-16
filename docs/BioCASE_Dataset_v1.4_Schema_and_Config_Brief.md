@@ -45,7 +45,7 @@ All child tables must declare foreign keys. Use explicit types, units, nullabili
 - Candidate fingerprint method: `audfprint` landmarks on a common 16 kHz mono analysis representation; thresholds remain unset until planted-control calibration; no automatic near-duplicate hard merging before the precision gate passes.
 - Proposed canonical rates: 16 and 32 kHz mono PCM int16; `soxr` VHQ; passband fraction approximately 0.91 Nyquist, subject to test-vector verification.
 - Proposed activity: 25 ms frame, 10 ms hop, 1–8 kHz, noise floor from the 20th percentile of valid-frame log energy; tiers at +3, +6 and +12 dB.
-- Proposed BirdNET contamination flag: 0.05 only after exact model/input/target support verification; no model-based evaluation-window selection.
+- Proposed BirdNET contamination flag: 0.05 only after exact model/input/target support verification; no model-based evaluation-window selection. Optional Rwandan model (`rwandan_model.enabled`) is exposure-gated (`__rwtrain__`/`__rwtest__`) and advisory-only (`allow_contamination_exclusion: false` by default).
 - Primary evaluation index: fixed hop; activity is secondary stratification.
 - Student/evaluation windows: no padding or tiling.
 - Split proportions, fold count and seed must be set in configuration and owner-approved before Stage 6.
