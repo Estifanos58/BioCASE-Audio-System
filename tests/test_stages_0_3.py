@@ -146,7 +146,7 @@ def test_stage_dependencies_enforced(tmp_path: Path) -> None:
         run_stage2(cfg, run_id="r1", config_hash=ch)
 
     run_stage1(cfg, run_id="r1", config_hash=ch)
-    with pytest.raises(RuntimeError, match="Stage 2 dependency"):
+    with pytest.raises(RuntimeError, match="Stage 2 is not marked completed"):
         run_stage3(cfg, run_id="r1", config_hash=ch)
 
 
@@ -476,7 +476,9 @@ def test_stage2_truncation_wav_mp3_trailing_junk_and_large_stderr(tmp_path: Path
     mp3_junk.write_bytes(mp3_bytes + (b"\x00\xAB" * 1000))
     r_junk = _decode_and_measure_one("mjunk", mp3_junk, "ffmpeg-test")
     assert r_junk["truncation_suspected"] is False
-    assert r_junk["model_eligible"] is True
+    assert r_junk["truncation_status"] in {"ok", "uncertain"}
+    assert r_junk["integrity_disposition"] in {"eligible", "hold_uncertain_integrity"}
+    assert r_junk["model_eligible"] is (r_junk["integrity_disposition"] == "eligible")
 
     # 3. Large stderr (>64 KB) must not deadlock
     fake_probe = {
@@ -574,8 +576,9 @@ def test_stage3_esc50_cc_by_nc_3_wcop_tcop_rw_tags_and_conflicts(tmp_path: Path)
         pd.read_parquet(out_root / "facts/files.parquet").set_index("instance_id")["filename"]
     )).set_index("fn")
 
-    # ESC-50 CC BY-NC 3.0
-    assert "CC BY-NC 3.0" in by_fn.loc["background__esc50__2-101296-A-19.wav", "license"]
+    # ESC-50 compilation license separate from individual clip license
+    assert "CC BY-NC 3.0" in by_fn.loc["background__esc50__2-101296-A-19.wav", "compilation_license"]
+    assert by_fn.loc["background__esc50__2-101296-A-19.wav", "license"] == "unresolved_individual_freesound_clip_license"
 
     # WCOP URL + TCOP
     xc_row = by_fn.loc["bulbul__xc__XC777777.mp3"]
@@ -589,3 +592,215 @@ def test_stage3_esc50_cc_by_nc_3_wcop_tcop_rw_tags_and_conflicts(tmp_path: Path)
     assert "embedded_tags_present_without_verified_site" in rw_row["evidence_detail"]
     assert rw_row["provenance_conflict_flag"] == True  # noqa: E712
     assert "conflict:recordist" in rw_row["evidence_detail"]
+
+
+def test_esc50_preserves_individual_license_separately_from_compilation(tmp_path: Path) -> None:
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+
+    f_emb = ds_root / "background/background__esc50__1-200001-A-1.wav"
+    f_side = ds_root / "background/background__esc50__1-200002-A-1.wav"
+    f_none = ds_root / "background/background__esc50__1-200003-A-1.wav"
+
+    _write_wav_with_riff_info(f_emb, {b"ICOP": "CC0 1.0"})
+    _write_sine_wav(f_side, sr=44100)
+    (ds_root / "background/background__esc50__1-200002-A-1.wav.json").write_text(
+        json.dumps({"relative_path": "background/background__esc50__1-200002-A-1.wav", "license": "CC BY 4.0"}),
+        encoding="utf-8",
+    )
+    _write_sine_wav(f_none, sr=44100)
+
+    cfg, raw, ch = _make_config(ds_root, out_root)
+    run_stage0(cfg, raw, run_id="r1")
+    run_stage1(cfg, run_id="r1", config_hash=ch)
+    run_stage2(cfg, run_id="r1", config_hash=ch, batch_size=10, max_workers=2)
+    run_stage3(cfg, run_id="r1", config_hash=ch)
+
+    sm = pd.read_parquet(out_root / "facts/source_metadata.parquet")
+    by_fn = sm.assign(fn=sm["instance_id"].map(
+        pd.read_parquet(out_root / "facts/files.parquet").set_index("instance_id")["filename"]
+    )).set_index("fn")
+
+    assert by_fn.loc["background__esc50__1-200001-A-1.wav", "license"] == "CC0 1.0"
+    assert "CC BY-NC 3.0" in by_fn.loc["background__esc50__1-200001-A-1.wav", "compilation_license"]
+    assert by_fn.loc["background__esc50__1-200002-A-1.wav", "license"] == "CC BY 4.0"
+    assert "CC BY-NC 3.0" in by_fn.loc["background__esc50__1-200002-A-1.wav", "compilation_license"]
+    assert by_fn.loc["background__esc50__1-200003-A-1.wav", "license"] == "unresolved_individual_freesound_clip_license"
+
+
+def test_stage2_uncertain_integrity_held_not_model_eligible(tmp_path: Path) -> None:
+    wav_full = tmp_path / "full.wav"
+    _write_sine_wav(wav_full, sr=16000, dur_s=1.0)
+    mp3_full = tmp_path / "full.mp3"
+    _encode_mp3_with_ffmpeg(wav_full, mp3_full)
+    mp3_junk = tmp_path / "junk.mp3"
+    mp3_junk.write_bytes(mp3_full.read_bytes() + b"\x00\xAB" * 500)
+
+    # Simulate a warning classified as fatal_err on a complete-length MP3 -> uncertain disposition
+    with mock.patch(
+        "biocase_pipeline.stages.stage2._classify_ffmpeg_stderr",
+        return_value=("Invalid data found at EOF", ""),
+    ):
+        rec = _decode_and_measure_one("inst_unc", mp3_junk, "ffmpeg-test")
+        assert rec["decode_status"] == "ok"
+        assert rec["truncation_status"] == "uncertain"
+        assert rec["integrity_disposition"] == "hold_uncertain_integrity"
+        assert rec["model_eligible"] is False
+
+
+def test_stage3_detects_tampered_files_parquet_and_stale_stage2(tmp_path: Path) -> None:
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+    _write_sine_wav(ds_root / "background/a.wav", sr=16000)
+
+    cfg, raw, ch = _make_config(ds_root, out_root)
+    run_stage0(cfg, raw, run_id="r1")
+    run_stage1(cfg, run_id="r1", config_hash=ch)
+    run_stage2(cfg, run_id="r1", config_hash=ch, batch_size=5, max_workers=1)
+    run_stage3(cfg, run_id="r1", config_hash=ch)
+
+    # 1. Add a new file and re-run ONLY Stage 1 -> Stage 2 is now stale even though config_hash matches!
+    _write_sine_wav(ds_root / "background/b.wav", sr=16000)
+    run_stage1(cfg, run_id="r2", config_hash=ch)
+    with pytest.raises(AssertionError, match="files_signature"):
+        run_stage3(cfg, run_id="r2", config_hash=ch)
+
+    # 2. Tamper directly with facts/files.parquet -> Stage 2 and Stage 3 must detect checksum mismatch!
+    files_pq = out_root / "facts/files.parquet"
+    df_tamper = pd.read_parquet(files_pq)
+    df_tamper.loc[0, "filename"] = "tampered.wav"
+    df_tamper.to_parquet(files_pq, index=False)
+    with pytest.raises(AssertionError, match="Checksum mismatch"):
+        run_stage2(cfg, run_id="r3", config_hash=ch)
+
+
+def test_stage2_detects_changed_source_audio(tmp_path: Path) -> None:
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+    f1 = ds_root / "background/a.wav"
+    _write_sine_wav(f1, sr=16000, amp=0.2)
+
+    cfg, raw, ch = _make_config(ds_root, out_root)
+    run_stage0(cfg, raw, run_id="r1")
+    run_stage1(cfg, run_id="r1", config_hash=ch)
+    run_stage2(cfg, run_id="r1", config_hash=ch, batch_size=5, max_workers=1)
+
+    # Modify source audio bytes after Stage 2
+    _write_sine_wav(f1, sr=16000, amp=0.9)
+    with pytest.raises(AssertionError, match="Source audio file"):
+        run_stage2(cfg, run_id="r1", config_hash=ch, verify_only=True)
+
+
+def test_mp3_streaming_integrity_bounded_memory(tmp_path: Path) -> None:
+    from biocase_pipeline.stages.stage2 import _inspect_mp3_integrity
+
+    wav_full = tmp_path / "s.wav"
+    _write_sine_wav(wav_full, sr=16000, dur_s=2.0)
+    mp3_full = tmp_path / "s.mp3"
+    _encode_mp3_with_ffmpeg(wav_full, mp3_full)
+    raw = mp3_full.read_bytes()
+
+    # Force very small streaming chunks (128 bytes) to exercise cross-chunk frame parsing
+    assert _inspect_mp3_integrity(mp3_full, chunk_size=128)["status"] == "ok"
+
+    mp3_cut = tmp_path / "cut.mp3"
+    mp3_cut.write_bytes(raw[: len(raw) // 2])
+    assert _inspect_mp3_integrity(mp3_cut, chunk_size=128)["status"] == "mp3_frame_truncated"
+
+    mp3_junk = tmp_path / "junk.mp3"
+    mp3_junk.write_bytes(raw + b"\x11\x22\x33" * 200)
+    assert _inspect_mp3_integrity(mp3_junk, chunk_size=128)["status"] == "mp3_trailing_junk"
+
+
+def test_ffprobe_non_ascii_utf8_and_exception_isolation(tmp_path: Path) -> None:
+    from mutagen.id3 import ID3, TIT2, TPE1
+
+    wav_tmp = tmp_path / "u.wav"
+    _write_sine_wav(wav_tmp, sr=16000, dur_s=0.3)
+    mp3_utf8 = tmp_path / "utf8_tags.mp3"
+    _encode_mp3_with_ffmpeg(wav_tmp, mp3_utf8)
+    id3 = ID3()
+    id3.add(TIT2(encoding=3, text=["São Tomé — Pycnonotus barbatus © 2025"]))
+    id3.add(TPE1(encoding=3, text=["José Álvarez"]))
+    id3.save(mp3_utf8)
+
+    rec = _decode_and_measure_one("inst_utf8", mp3_utf8, "ffmpeg-test")
+    assert rec["decode_status"] == "ok"
+
+    # Exception isolation: missing file inside _decode_and_measure_one returns decode_error instead of crashing
+    rec_missing = _decode_and_measure_one("inst_missing", tmp_path / "missing.wav", "ffmpeg-test")
+    assert rec_missing["decode_status"] == "decode_error"
+
+
+def test_instance_id_independent_of_absolute_root_location(tmp_path: Path) -> None:
+    root_a = tmp_path / "loc_a/dataset"
+    root_b = tmp_path / "deep/nested/loc_b/dataset"
+    out_a = tmp_path / "out_a"
+    out_b = tmp_path / "out_b"
+
+    _write_sine_wav(root_a / "common_bulbul/bulbul__xc__XC1001.wav", sr=16000)
+    _write_sine_wav(root_b / "common_bulbul/bulbul__xc__XC1001.wav", sr=16000)
+
+    cfg_a, raw_a, ch_a = _make_config(root_a, out_a)
+    cfg_b, raw_b, ch_b = _make_config(root_b, out_b)
+    run_stage0(cfg_a, raw_a, run_id="ra")
+    run_stage1(cfg_a, run_id="ra", config_hash=ch_a)
+    run_stage0(cfg_b, raw_b, run_id="rb")
+    run_stage1(cfg_b, run_id="rb", config_hash=ch_b)
+
+    fa = pd.read_parquet(out_a / "facts/files.parquet")
+    fb = pd.read_parquet(out_b / "facts/files.parquet")
+    assert fa["root_id"].tolist() == fb["root_id"].tolist()
+    assert fa["instance_id"].tolist() == fb["instance_id"].tolist()
+
+
+def test_stage3_rw_shared_date_tokens_flagged_without_merging(tmp_path: Path) -> None:
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+
+    _write_sine_wav(ds_root / "common_bulbul/bulbul__rwtrain__ei1_sel_03240629_033821_72.wav")
+    _write_sine_wav(ds_root / "common_bulbul/bulbul__rwtest__ei2_sel_15240629_033936_72.wav")
+    _write_sine_wav(ds_root / "village_weaver/weaver__rwtrain__ei3_sel_1_ch01_240502_010101_56.wav")
+
+    cfg, raw, ch = _make_config(ds_root, out_root)
+    run_stage0(cfg, raw, run_id="r1")
+    run_stage1(cfg, run_id="r1", config_hash=ch)
+    run_stage2(cfg, run_id="r1", config_hash=ch, batch_size=5, max_workers=1)
+    run_stage3(cfg, run_id="r1", config_hash=ch)
+
+    sm = pd.read_parquet(out_root / "facts/source_metadata.parquet")
+    by_fn = sm.assign(fn=sm["instance_id"].map(
+        pd.read_parquet(out_root / "facts/files.parquet").set_index("instance_id")["filename"]
+    )).set_index("fn")
+
+    assert by_fn.loc["bulbul__rwtrain__ei1_sel_03240629_033821_72.wav", "raw_date_token"] == "240629"
+    assert by_fn.loc["bulbul__rwtrain__ei1_sel_03240629_033821_72.wav", "cross_split_token_candidate"] == True  # noqa: E712
+    assert by_fn.loc["bulbul__rwtest__ei2_sel_15240629_033936_72.wav", "cross_split_token_candidate"] == True  # noqa: E712
+    assert by_fn.loc["bulbul__rwtrain__ei1_sel_03240629_033821_72.wav", "raw_source_tag"] == "rwtrain"
+    assert by_fn.loc["bulbul__rwtest__ei2_sel_15240629_033936_72.wav", "raw_source_tag"] == "rwtest"
+    assert by_fn.loc["weaver__rwtrain__ei3_sel_1_ch01_240502_010101_56.wav", "cross_split_token_candidate"] == False  # noqa: E712
+
+
+def test_cli_end_to_end_stages_0_to_3_and_verify_only(tmp_path: Path) -> None:
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+    _write_sine_wav(ds_root / "background/background__esc50__1-100210-B-36.wav", sr=44100)
+    _write_sine_wav(ds_root / "common_bulbul/bulbul__xc__XC1009597.wav", sr=32000)
+
+    cfg_dir = tmp_path / "configs"
+    cfg_dir.mkdir()
+    cfg_path = cfg_dir / "dataset_v1.yaml"
+    cfg_path.write_text(
+        'schema_version: "1.4"\ndataset_version: "1.0.0"\nconfig_status: "test"\n'
+        'paths:\n  primary_root: "./dataset"\n  output_root: "./out"\n'
+        'corpus:\n  structure: "single_unified_root_with_source_provided_category_folders"\n'
+        'formal_use:\n  status_enum: ["permitted", "pending", "not_permitted", "unknown"]\n'
+        '  allowed_statuses_for_formal_splits: ["permitted"]\n'
+        'identity:\n  relative_path_format: "posix"\n',
+        encoding="utf-8",
+    )
+    runner = CliRunner()
+    res_run = runner.invoke(cli_main, ["run", "--profile", "local", "--config", str(cfg_path)])
+    assert res_run.exit_code == 0, res_run.output
+    res_ver = runner.invoke(cli_main, ["run", "--profile", "local", "--config", str(cfg_path), "--verify-only"])
+    assert res_ver.exit_code == 0, res_ver.output

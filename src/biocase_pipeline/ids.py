@@ -23,10 +23,11 @@ def sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
     return h.hexdigest()
 
 
-def make_root_id(dataset_version: str, resolved_root: Path) -> str:
-    """Create a deterministic root_id from dataset_version and canonical root path."""
-    norm = resolved_root.as_posix().lower()
-    digest = sha256_bytes(f"biocase:{dataset_version}:{norm}".encode("utf-8"))[:12]
+def make_root_id(dataset_version: str, configured_root_id: str | None = None) -> str:
+    """Create a relocation-independent root_id from dataset_version (or configured root_id)."""
+    if configured_root_id:
+        return configured_root_id
+    digest = sha256_bytes(f"biocase:{dataset_version}:primary_unified_root".encode("utf-8"))[:12]
     return f"root_{digest}"
 
 

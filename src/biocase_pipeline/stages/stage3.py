@@ -32,6 +32,10 @@ XC_FILENAME_RE = re.compile(r"__xc__XC(\d+)\.(?:wav|mp3|flac|ogg)$", re.IGNORECA
 XC_URL_RE = re.compile(r"xeno-canto\.org/(\d+)", re.IGNORECASE)
 ESC50_FILENAME_RE = re.compile(r"__esc50__(\d+)-(\d+)-([A-Za-z])-(\d+)\.wav$", re.IGNORECASE)
 RW_FILENAME_RE = re.compile(r"__(rwtrain|rwtest)__(.+)\.(?:wav|mp3|flac|ogg)$", re.IGNORECASE)
+RW_TOKEN_RE = re.compile(
+    r"^(?:(ei\d+)_)?(?:sel[_]?(\d+)_?)?(?:(ch\d+(?:-\d+)?)_)?(\d{6})_(\d{6})_(\d+)\.(?:wav|mp3|flac|ogg)$",
+    re.IGNORECASE,
+)
 CC_LICENSE_RE = re.compile(r"(CC0(?:\s+1\.0)?|CC\s+BY(?:-[A-Z]{2})*(?:\s+\d\.\d)?)", re.IGNORECASE)
 URL_RE = re.compile(r"https?://[^\s<>\"']+")
 
@@ -56,6 +60,12 @@ SOURCE_METADATA_SCHEMA = pa.schema(
         ("source_recording_id", pa.string()),
         ("raw_source_tag", pa.string()),
         ("raw_filename_token", pa.string()),
+        ("raw_date_token", pa.string()),
+        ("raw_time_token", pa.string()),
+        ("raw_channel_token", pa.string()),
+        ("raw_tail_token", pa.string()),
+        ("raw_session_candidate_key", pa.string()),
+        ("cross_split_token_candidate", pa.bool_()),
         ("esc50_fold", pa.int64()),
         ("esc50_freesound_id", pa.string()),
         ("esc50_take", pa.string()),
@@ -71,6 +81,7 @@ SOURCE_METADATA_SCHEMA = pa.schema(
         ("has_embedded_tags", pa.bool_()),
         ("has_sidecar_metadata", pa.bool_()),
         ("license", pa.string()),
+        ("compilation_license", pa.string()),
         ("license_url", pa.string()),
         ("attribution", pa.string()),
         ("provenance_method", pa.string()),
@@ -87,6 +98,8 @@ SOURCE_RECORDINGS_SCHEMA = pa.schema(
         ("recording_id", pa.string()),
         ("recording_id_basis", pa.string()),
         ("parent_recording_id", pa.string()),
+        ("raw_session_candidate_key", pa.string()),
+        ("cross_split_token_candidate", pa.bool_()),
         ("instance_id", pa.string()),
         ("source_site", pa.string()),
         ("source_dataset", pa.string()),
@@ -110,6 +123,7 @@ LICENSE_ATTRIBUTION_SCHEMA = pa.schema(
         ("source_site", pa.string()),
         ("source_dataset", pa.string()),
         ("license", pa.string()),
+        ("compilation_license", pa.string()),
         ("license_url", pa.string()),
         ("attribution", pa.string()),
         ("formal_use_status", pa.string()),
@@ -158,29 +172,34 @@ def _extract_wav_info_tags(path: Path) -> dict[str, str]:
     return tags
 
 
-def _extract_embedded_tags(path: Path) -> dict[str, str]:
-    """Read embedded tags via mutagen plus RIFF LIST/INFO chunks."""
+def _extract_embedded_tags(path: Path) -> tuple[dict[str, str], str | None]:
+    """Read embedded tags via mutagen plus RIFF LIST/INFO chunks with exception isolation."""
     tags_out: dict[str, str] = {}
+    read_err: str | None = None
     try:
         mf = mutagen.File(path)
-    except Exception:
+    except Exception as exc:
         mf = None
+        read_err = f"mutagen_read_error:{exc}"
     if mf is not None and getattr(mf, "tags", None):
-        for key, val in mf.tags.items():
-            k_str = str(key)
-            if hasattr(val, "text"):
-                v_str = "; ".join(str(x) for x in val.text)
-            elif hasattr(val, "url"):
-                v_str = str(val.url)
-            elif isinstance(val, (list, tuple)):
-                v_str = "; ".join(str(x) for x in val)
-            else:
-                v_str = str(val)
-            if v_str.strip():
-                tags_out[k_str] = v_str.strip()
+        try:
+            for key, val in mf.tags.items():
+                k_str = str(key)
+                if hasattr(val, "text"):
+                    v_str = "; ".join(str(x) for x in val.text)
+                elif hasattr(val, "url"):
+                    v_str = str(val.url)
+                elif isinstance(val, (list, tuple)):
+                    v_str = "; ".join(str(x) for x in val)
+                else:
+                    v_str = str(val)
+                if v_str.strip():
+                    tags_out[k_str] = v_str.strip()
+        except Exception as exc:
+            read_err = f"mutagen_tag_iter_error:{exc}"
 
     tags_out.update(_extract_wav_info_tags(path))
-    return tags_out
+    return tags_out, read_err
 
 
 def _load_sidecar_index(files_df: pd.DataFrame, primary_root: Path) -> dict[str, dict[str, Any]]:
@@ -287,7 +306,7 @@ def _resolve_provenance_one(
     filename = str(row["filename"])
     folder_category = str(row["top_level_category"])
 
-    tags = _extract_embedded_tags(file_path)
+    tags, tag_read_err = _extract_embedded_tags(file_path)
     sidecar = _lookup_sidecar(sidecar_index, rel_path, filename)
     has_tags = bool(tags)
     has_sidecar = bool(sidecar)
@@ -301,7 +320,6 @@ def _resolve_provenance_one(
     esc_match = ESC50_FILENAME_RE.search(filename)
     rw_match = RW_FILENAME_RE.search(filename)
 
-    # Extract embedded metadata fields independently before reconciliation
     emb_label = tags.get("TIT2") or tags.get("RIFF_INFO:INAM") or None
     emb_recordist = tags.get("TPE1") or tags.get("RIFF_INFO:IART") or None
     emb_date = tags.get("RIFF_INFO:ICRD") or None
@@ -335,6 +353,11 @@ def _resolve_provenance_one(
     parent_recording_id: str | None = sidecar.get("parent_recording_id")
     raw_source_tag: str | None = None
     raw_filename_token: str | None = None
+    raw_date_token: str | None = None
+    raw_time_token: str | None = None
+    raw_channel_token: str | None = None
+    raw_tail_token: str | None = None
+    raw_session_candidate_key: str | None = None
     esc50_fold: int | None = None
     esc50_freesound_id: str | None = None
     esc50_take: str | None = None
@@ -348,6 +371,7 @@ def _resolve_provenance_one(
     vocalization_type: str | None = sidecar.get("vocalization_type") or None
     also_species: str | None = sidecar.get("also_species") or None
     license_str = sc_license or emb_license or "unknown"
+    compilation_license: str | None = sidecar.get("compilation_license")
     attribution: str | None = sidecar.get("attribution") or emb_tcop or emb_wcop or None
     provenance_method = "unresolved"
     provenance_confidence = 0.0
@@ -356,7 +380,9 @@ def _resolve_provenance_one(
     formal_use_evidence = "no_verified_license_or_owner_decision"
     conflict_flag = False
 
-    # Detect conflicts between sidecar and embedded tags
+    if tag_read_err:
+        evidence_detail_parts.append(tag_read_err)
+
     if _record_if_conflict("source_label", sc_label, emb_label, evidence_detail_parts):
         conflict_flag = True
     if _record_if_conflict("recordist", sc_recordist, emb_recordist, evidence_detail_parts):
@@ -447,22 +473,41 @@ def _resolve_provenance_one(
         evidence_detail_parts.append(
             f"filename_esc50_pattern:fold={esc50_fold},freesound_id={clip_id},take={esc50_take},class={esc50_class_id}"
         )
-        if not sc_license:
-            license_str = (
-                "CC BY-NC 3.0 (ESC-50 dataset compilation; individual Freesound clips may carry different licenses)"
-            )
+
+        # Keep compilation-level license separate from individual clip license; never overwrite embedded/sidecar license!
+        compilation_license = compilation_license or "CC BY-NC 3.0 (ESC-50 dataset compilation)"
+        if license_str == "unknown":
+            license_str = "unresolved_individual_freesound_clip_license"
         attribution = attribution or "Karol J. Piczak / ESC-50 contributors (https://github.com/karolpiczak/ESC-50)"
         if formal_use_status == "unknown":
             formal_use_status = "pending"
-            formal_use_evidence = (
-                "ESC-50 compilation is CC BY-NC 3.0 (compatible with non-commercial thesis use with attribution; "
-                "individual Freesound clip licenses vary)"
-            )
+            if sc_license or emb_license:
+                formal_use_evidence = (
+                    f"individual_clip_license={license_str}; compilation_license=CC BY-NC 3.0"
+                )
+            else:
+                formal_use_evidence = (
+                    "ESC-50 compilation is CC BY-NC 3.0 (non-commercial thesis compatible with attribution); "
+                    "individual Freesound clip license unverified in file"
+                )
 
     elif rw_match:
         ds_tag = rw_match.group(1).lower()
         raw_source_tag = ds_tag
         raw_filename_token = rw_match.group(2)
+
+        # Parse structured date/time/channel/tail tokens for downstream session/leakage investigation
+        tok_full = f"{raw_filename_token}{file_path.suffix}"
+        m_tok = RW_TOKEN_RE.match(tok_full)
+        if m_tok:
+            _ei, _sel, ch_tok, d_tok, t_tok, tail_tok = m_tok.groups()
+            raw_date_token = d_tok
+            raw_time_token = t_tok
+            raw_channel_token = ch_tok
+            raw_tail_token = tail_tok
+            raw_session_candidate_key = f"rw_date={d_tok};ch={ch_tok or 'none'};tail={tail_tok}"
+            evidence_detail_parts.append(f"raw_session_tokens:{raw_session_candidate_key};time={t_tok}")
+
         if source_site == "unknown":
             source_dataset = "unknown"
             provenance_method = "filename_raw_tag_unresolved_site"
@@ -516,6 +561,12 @@ def _resolve_provenance_one(
         "source_recording_id": source_recording_id,
         "raw_source_tag": raw_source_tag,
         "raw_filename_token": raw_filename_token,
+        "raw_date_token": raw_date_token,
+        "raw_time_token": raw_time_token,
+        "raw_channel_token": raw_channel_token,
+        "raw_tail_token": raw_tail_token,
+        "raw_session_candidate_key": raw_session_candidate_key,
+        "cross_split_token_candidate": False,
         "esc50_fold": esc50_fold,
         "esc50_freesound_id": esc50_freesound_id,
         "esc50_take": esc50_take,
@@ -531,6 +582,7 @@ def _resolve_provenance_one(
         "has_embedded_tags": has_tags,
         "has_sidecar_metadata": has_sidecar,
         "license": license_str,
+        "compilation_license": compilation_license,
         "license_url": license_url,
         "attribution": attribution,
         "provenance_method": provenance_method,
@@ -542,11 +594,37 @@ def _resolve_provenance_one(
     }
 
 
+def _annotate_cross_split_rw_candidates(meta_df: pd.DataFrame) -> pd.DataFrame:
+    """Flag raw_date_token / raw_session_candidate_key shared across rwtrain and rwtest without merging."""
+    if meta_df.empty:
+        return meta_df
+    rw_sub = meta_df[meta_df["raw_source_tag"].isin(["rwtrain", "rwtest"]) & meta_df["raw_date_token"].notna()]
+    if rw_sub.empty:
+        return meta_df
+
+    shared_keys: set[tuple[str, str]] = set()
+    for (fcat, dtok), grp in rw_sub.groupby(["folder_category", "raw_date_token"]):
+        tags = set(grp["raw_source_tag"].dropna())
+        if "rwtrain" in tags and "rwtest" in tags:
+            shared_keys.add((str(fcat), str(dtok)))
+
+    if shared_keys:
+        mask = meta_df.apply(
+            lambda r: (str(r["folder_category"]), str(r["raw_date_token"])) in shared_keys
+            if pd.notna(r["raw_date_token"]) and r["raw_source_tag"] in {"rwtrain", "rwtest"}
+            else False,
+            axis=1,
+        )
+        meta_df.loc[mask, "cross_split_token_candidate"] = True
+    return meta_df
+
+
 def _build_provenance_report(meta_df: pd.DataFrame) -> str:
     total = len(meta_df)
     resolved_site = int((meta_df["source_site"] != "unknown").sum()) if total else 0
     unresolved_site = total - resolved_site
     conflicts = int(meta_df["provenance_conflict_flag"].sum()) if total else 0
+    rw_cross = int(meta_df["cross_split_token_candidate"].sum()) if total else 0
 
     lines = [
         "# BioCASE Stage 3 Provenance, Metadata & Licensing Report",
@@ -555,6 +633,7 @@ def _build_provenance_report(meta_df: pd.DataFrame) -> str:
         f"- **Identified Download Site (`source_site != unknown`):** {resolved_site}",
         f"- **Unresolved Download Site (`source_site == unknown`):** {unresolved_site}",
         f"- **Provenance Conflicts Flagged:** {conflicts}",
+        f"- **Unverified `rwtrain`/`rwtest` Shared-Date Candidates:** {rw_cross}",
         "",
         "## Source Site Breakdown",
         "",
@@ -583,6 +662,25 @@ def _build_provenance_report(meta_df: pd.DataFrame) -> str:
         for (fcat, site), cnt in ct.items():
             lines.append(f"| `{fcat}` | `{site}` | {cnt} |")
 
+    if rw_cross:
+        lines.extend(
+            [
+                "",
+                "## Potential Cross-Split Date/Session Candidates (`rwtrain` vs `rwtest`)",
+                "",
+                "Note: Shared date-like tokens across `rwtrain` and `rwtest` are preserved as soft grouping evidence "
+                "for Stage 4/6 verification. Train and test tags are NOT merged and leakage is NOT assumed proven.",
+                "",
+                "| Folder Category | Raw Date Token | `rwtrain` Count | `rwtest` Count |",
+                "|---|---|---:|---:|",
+            ]
+        )
+        rw_sub = meta_df[meta_df["cross_split_token_candidate"]]
+        for (fcat, dtok), grp in rw_sub.groupby(["folder_category", "raw_date_token"]):
+            tr_c = int((grp["raw_source_tag"] == "rwtrain").sum())
+            te_c = int((grp["raw_source_tag"] == "rwtest").sum())
+            lines.append(f"| `{fcat}` | `{dtok}` | {tr_c} | {te_c} |")
+
     lines.append("")
     return "\n".join(lines)
 
@@ -602,14 +700,22 @@ def run_stage3(
     if verify_only:
         if not files_path.exists():
             raise FileNotFoundError("facts/files.parquet missing during Stage 3 verify-only.")
+        # Verify Stage 1 AND Stage 2 checksums and exact Stage 1->Stage 2 files_signature correspondence
+        verify_stage_checksums(output_resolved, "1", expected_fingerprints={"config_hash": config_hash})
         files_df = pd.read_parquet(files_path)
         files_sig = compute_files_signature(files_df)
+        verify_stage_checksums(
+            output_resolved, "2", expected_fingerprints={"config_hash": config_hash, "files_signature": files_sig}
+        )
         expected_fp = {"files_signature": files_sig, "config_hash": config_hash}
         verify_stage_checksums(output_resolved, "3", expected_fingerprints=expected_fp)
 
         expected_ids = set(
             files_df.loc[(files_df["is_audio"]) & (files_df["inventory_status"] == "inventoried"), "instance_id"]
         )
+        dec_df = pd.read_parquet(output_resolved / "facts/decode_results.parquet")
+        if set(dec_df["instance_id"]) != expected_ids:
+            raise AssertionError("Stage 2 decode_results instance_id set does not match Stage 1 audio files!")
 
         sm_df = verify_parquet_schema(output_resolved / "facts/source_metadata.parquet", SOURCE_METADATA_SCHEMA)
         rec_df = verify_parquet_schema(output_resolved / "facts/source_recordings.parquet", SOURCE_RECORDINGS_SCHEMA)
@@ -631,7 +737,7 @@ def run_stage3(
         if set(unres_df["instance_id"]) != expected_unresolved_ids:
             raise AssertionError("unresolved_provenance.parquet instance_id membership mismatch!")
 
-        LOGGER.info("Stage 3 verify-only passed (%d rows, schemas/checksums/coverage verified).", len(sm_df))
+        LOGGER.info("Stage 3 verify-only passed (%d rows, Stage 1->2->3 correspondence verified).", len(sm_df))
         return {"status": "verified", "rows": len(sm_df)}
 
     if not files_path.exists():
@@ -641,12 +747,19 @@ def run_stage3(
         raise FileNotFoundError("Stage 1 output facts/files.parquet not found. Run Stage 1 first.")
 
     if not dry_run:
-        if not is_stage_completed(output_resolved, "1", expected_fingerprints={"config_hash": config_hash}):
-            raise RuntimeError("Stage 1 dependency not satisfied or stale; run Stage 1 first.")
-        if not is_stage_completed(output_resolved, "2", expected_fingerprints={"config_hash": config_hash}):
-            raise RuntimeError("Stage 2 dependency not satisfied or stale; run Stage 2 first.")
+        # Verify Stage 1 checksums AND Stage 2 checksums + files_signature correspondence
+        verify_stage_checksums(output_resolved, "1", expected_fingerprints={"config_hash": config_hash})
 
     files_df = pd.read_parquet(files_path)
+    files_sig = compute_files_signature(files_df)
+
+    if not dry_run:
+        verify_stage_checksums(
+            output_resolved,
+            "2",
+            expected_fingerprints={"config_hash": config_hash, "files_signature": files_sig},
+        )
+
     audio_df = files_df[(files_df["is_audio"]) & (files_df["inventory_status"] == "inventoried")].copy()
     audio_df = audio_df.sort_values("relative_path").reset_index(drop=True)
 
@@ -654,7 +767,6 @@ def run_stage3(
         LOGGER.info("Stage 3 dry-run: %d audio files queued for provenance audit.", len(audio_df))
         return {"status": "dry_run_ok", "queued_audio_files": len(audio_df)}
 
-    files_sig = compute_files_signature(files_df)
     expected_fp = {"files_signature": files_sig, "config_hash": config_hash}
 
     if resume and is_stage_completed(
@@ -675,6 +787,7 @@ def run_stage3(
             LOGGER.info("Stage 3 inspected %d / %d files...", idx, len(audio_df))
 
     meta_df = pd.DataFrame(rows, columns=[f.name for f in SOURCE_METADATA_SCHEMA])
+    meta_df = _annotate_cross_split_rw_candidates(meta_df)
     if not meta_df["source_metadata_id"].is_unique:
         raise AssertionError("Duplicate source_metadata_id in Stage 3!")
 
@@ -695,6 +808,7 @@ def run_stage3(
         "resolved_source_site": int((meta_df["source_site"] != "unknown").sum()),
         "unresolved_source_site": int(len(unresolved_df)),
         "provenance_conflicts": int(meta_df["provenance_conflict_flag"].sum()),
+        "rw_cross_split_candidates": int(meta_df["cross_split_token_candidate"].sum()),
         "with_embedded_tags": int(meta_df["has_embedded_tags"].sum()),
         "with_sidecar_metadata": int(meta_df["has_sidecar_metadata"].sum()),
     }

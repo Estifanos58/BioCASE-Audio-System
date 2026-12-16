@@ -247,7 +247,7 @@ def run_stage1(
 ) -> dict[str, Any]:
     """Execute Stage 1: recursive inventory, byte hashing, and stable identifiers."""
     primary_resolved, output_resolved = validate_roots(config)
-    root_id = make_root_id(config.dataset_version, primary_resolved)
+    root_id = make_root_id(config.dataset_version, config.identity.root_id)
 
     if verify_only:
         verify_stage_checksums(

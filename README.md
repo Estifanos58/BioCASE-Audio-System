@@ -6,18 +6,20 @@ This repository implements **Stages 0–3** of the BioCASE Dataset v1 Preparatio
 
 ## Implemented Stages
 
-| Stage | Operation | Key Outputs (`D:\Thesis\biocase_dataset_v1`) |
+| Stage | Operation | Key Outputs (`../biocase_dataset_v1_r2`) |
 |---|---|---|
 | **0** | Run initialization, root validation, disk check, config snapshot | `run_metadata.json`, `config_snapshot.yaml`, `registered_roots.parquet`, `stage_status.json` |
-| **1** | Recursive inventory, SHA-256 `content_id`, deterministic `instance_id` | `facts/files.parquet`, `facts/folder_taxonomy.parquet`, `facts/file_hashes.parquet`, `reports/inventory_report.md` |
-| **2** | Streaming FFmpeg full decode, signal-health, stereo diagnostics, 16 kHz `soxr` VHQ duplicate-analysis hash | `facts/decode_results.parquet`, `facts/audio_measurements.parquet`, `facts/signal_health.parquet`, `facts/stereo_diagnostics.parquet`, `facts/duplicate_analysis_manifest.parquet`, `reports/decode_report.md` |
-| **3** | Download-site provenance, embedded ID3/tag extraction, license & formal-use evidence | `facts/source_metadata.parquet`, `facts/source_recordings.parquet`, `facts/license_attribution.parquet`, `facts/unresolved_provenance.parquet`, `reports/provenance_coverage_report.md` |
+| **1** | Recursive inventory, SHA-256 `content_id`, relocation-independent `instance_id` | `facts/files.parquet`, `facts/folder_taxonomy.parquet`, `facts/file_hashes.parquet`, `reports/inventory_report.md` |
+| **2** | Streaming FFmpeg full decode, per-channel signal-health, stereo diagnostics, 16 kHz `soxr` VHQ duplicate-analysis hash, `integrity_disposition` | `facts/decode_results.parquet`, `facts/audio_measurements.parquet`, `facts/signal_health.parquet`, `facts/stereo_diagnostics.parquet`, `facts/duplicate_analysis_manifest.parquet`, `reports/decode_report.md` |
+| **3** | Download-site provenance, embedded ID3/RIFF INFO/sidecar extraction, individual vs compilation license & `rwtrain`/`rwtest` candidate tokens | `facts/source_metadata.parquet`, `facts/source_recordings.parquet`, `facts/license_attribution.parquet`, `facts/unresolved_provenance.parquet`, `reports/provenance_coverage_report.md` |
 
 ## Configuration
 
 Active configuration: `configs/dataset_v1.yaml`
-- **Primary input root:** `D:/Thesis/BioCASE-Audio-System/dataset`
-- **Output root:** `D:/Thesis/biocase_dataset_v1`
+- **Primary input root:** `./dataset` (resolves relative to repository root; `D:/Thesis/BioCASE-Audio-System/dataset` on the active workstation; historical `report/_dataset_audit/` retains the prior `D:\Thesis\dataset` snapshot path unmodified)
+- **Output root:** `../biocase_dataset_v1_r2`
+- **Active keys (Stages 0–3):** `schema_version`, `dataset_version`, `paths.*`, `corpus.*`, `identity.*`, `processing.decoder.*`, `processing.resampler.engine/quality`, `processing.duplicate_analysis.*`
+- **Reserved keys (Stages 4–13):** `processing.resampler.target_rates_hz/passband_fraction_of_nyquist`, `processing.channels.*`, `processing.activity.*`, `birdnet.*`, `session_grouping.*`, `splits.*`, `labels.*`, `evaluation.*`, `augmentation.*`, `release.*`
 
 ## Prerequisites (Windows)
 

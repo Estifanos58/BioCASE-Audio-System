@@ -58,7 +58,9 @@ STAGE0_OUTPUTS = [
 
 def _get_tool_version(cmd: list[str]) -> str:
     try:
-        out = subprocess.check_output(cmd, stderr=subprocess.STDOUT, text=True, timeout=10)
+        out = subprocess.check_output(
+            cmd, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", timeout=10
+        )
         return out.splitlines()[0].strip() if out else "unknown"
     except Exception as exc:
         return f"unavailable ({exc})"
@@ -94,13 +96,17 @@ def collect_environment_versions() -> dict[str, str]:
 
 
 def validate_roots(config: DatasetConfig) -> tuple[Path, Path]:
-    """Validate primary_root and output_root without silent path switching."""
+    """Validate primary_root, output_root, and core corpus policies without silent path switching."""
     if config.paths.allowed_additional_roots:
         raise ValueError(
             "Dataset v1 allows only a single unified root; allowed_additional_roots must be empty."
         )
+    if config.corpus.folder_category_equals_download_site:
+        raise ValueError("Policy violation: folder_category_equals_download_site must be False.")
+    if config.corpus.infer_source_from_technical_metadata:
+        raise ValueError("Policy violation: infer_source_from_technical_metadata must be False.")
 
-    primary_raw = Path(config.paths.primary_root)
+    primary_raw = config.resolve_configured_path(config.paths.primary_root)
     if not primary_raw.exists():
         raise FileNotFoundError(
             f"Configured primary_root does not exist: '{primary_raw}'. "
@@ -113,8 +119,7 @@ def validate_roots(config: DatasetConfig) -> tuple[Path, Path]:
     if not any(primary_resolved.iterdir()):
         raise ValueError(f"Configured primary_root is empty: '{primary_resolved}'")
 
-    output_raw = Path(config.paths.output_root)
-    output_resolved = output_raw.resolve()
+    output_resolved = config.resolve_configured_path(config.paths.output_root)
 
     if is_subpath(output_resolved, primary_resolved):
         raise ValueError(
@@ -139,7 +144,7 @@ def run_stage0(
 ) -> dict[str, Any]:
     """Execute Stage 0: run initialization and root registration."""
     primary_resolved, output_resolved = validate_roots(config)
-    root_id = make_root_id(config.dataset_version, primary_resolved)
+    root_id = make_root_id(config.dataset_version, config.identity.root_id)
     config_hash = compute_config_hash(raw_config)
     expected_fp = {"root_id": root_id, "config_hash": config_hash}
 
@@ -167,6 +172,11 @@ def run_stage0(
     if "unavailable" in env_versions["ffmpeg"] or "unavailable" in env_versions["ffprobe"]:
         raise RuntimeError(
             f"FFmpeg and FFprobe are required: ffmpeg={env_versions['ffmpeg']}, ffprobe={env_versions['ffprobe']}"
+        )
+    pinned_dec = config.processing.decoder.version
+    if pinned_dec and pinned_dec not in env_versions["ffmpeg"]:
+        raise RuntimeError(
+            f"Pinned decoder version '{pinned_dec}' does not match installed '{env_versions['ffmpeg']}'."
         )
 
     if dry_run:

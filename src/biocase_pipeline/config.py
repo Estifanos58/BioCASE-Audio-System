@@ -44,6 +44,7 @@ class FormalUseConfig(BaseModel):
 class IdentityConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
 
+    root_id: str | None = None
     primary_file_key: str = "instance_id"
     content_identity: str = "content_id"
     decoded_audio_identity: str = "audio_content_id"
@@ -95,6 +96,7 @@ class DatasetConfig(BaseModel):
     formal_use: FormalUseConfig
     identity: IdentityConfig
     processing: ProcessingConfig = Field(default_factory=ProcessingConfig)
+    config_base_dir: str | None = Field(default=None, exclude=True)
 
     @field_validator("schema_version")
     @classmethod
@@ -102,6 +104,14 @@ class DatasetConfig(BaseModel):
         if value != "1.4":
             raise ValueError(f"Unsupported schema_version '{value}'; expected '1.4'.")
         return value
+
+    def resolve_configured_path(self, raw_path: str) -> Path:
+        """Resolve a configured path; relative paths resolve from config_base_dir (repo root) if set."""
+        p = Path(raw_path)
+        if p.is_absolute():
+            return p.resolve()
+        base = Path(self.config_base_dir) if self.config_base_dir else Path.cwd()
+        return (base / p).resolve()
 
 
 def compute_config_hash(raw_config: dict[str, Any]) -> str:
@@ -118,4 +128,7 @@ def load_config(config_path: Path) -> tuple[DatasetConfig, dict[str, Any]]:
         raw: dict[str, Any] = yaml.safe_load(fh)
     if not isinstance(raw, dict):
         raise ValueError(f"Config file must parse to a YAML mapping: {config_path}")
-    return DatasetConfig.model_validate(raw), raw
+    resolved_cfg = config_path.resolve()
+    base_dir = resolved_cfg.parent.parent if resolved_cfg.parent.name == "configs" else resolved_cfg.parent
+    cfg = DatasetConfig.model_validate({**raw, "config_base_dir": str(base_dir)})
+    return cfg, raw
