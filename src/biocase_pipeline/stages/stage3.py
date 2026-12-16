@@ -19,6 +19,7 @@ from biocase_pipeline.checkpoint import (
     is_stage_completed,
     mark_stage_completed,
     mark_stage_started,
+    verify_inventoried_files_integrity,
     verify_stage_checksums,
 )
 from biocase_pipeline.config import DatasetConfig
@@ -38,6 +39,8 @@ RW_TOKEN_RE = re.compile(
 )
 CC_LICENSE_RE = re.compile(r"(CC0(?:\s+1\.0)?|CC\s+BY(?:-[A-Z]{2})*(?:\s+\d\.\d)?)", re.IGNORECASE)
 URL_RE = re.compile(r"https?://[^\s<>\"']+")
+
+STAGE3_SIDECAR_EXTENSIONS = {".json", ".csv", ".tsv"}
 
 STAGE3_OUTPUTS = [
     "facts/source_metadata.parquet",
@@ -202,10 +205,32 @@ def _extract_embedded_tags(path: Path) -> tuple[dict[str, str], str | None]:
     return tags_out, read_err
 
 
+def _get_relevant_sidecars_df(files_df: pd.DataFrame) -> pd.DataFrame:
+    """Return inventoried sidecar rows consumed by Stage 3 (.json, .csv, .tsv)."""
+    if files_df.empty:
+        return files_df
+    ext_lower = files_df["extension"].astype(str).str.lower()
+    return files_df[
+        (files_df["file_type"] == "sidecar")
+        & (files_df["inventory_status"] == "inventoried")
+        & (ext_lower.isin(STAGE3_SIDECAR_EXTENSIONS))
+    ]
+
+
+def _verify_stage3_source_integrity(files_df: pd.DataFrame, primary_resolved: Path) -> None:
+    """Verify audio files and relevant sidecars still match Stage 1 recorded sizes and SHA-256 hashes."""
+    if files_df.empty:
+        return
+    audio_rows = files_df[(files_df["is_audio"]) & (files_df["inventory_status"] == "inventoried")]
+    sidecar_rows = _get_relevant_sidecars_df(files_df)
+    verify_inventoried_files_integrity(audio_rows, primary_resolved, label="Source audio file")
+    verify_inventoried_files_integrity(sidecar_rows, primary_resolved, label="Source sidecar file")
+
+
 def _load_sidecar_index(files_df: pd.DataFrame, primary_root: Path) -> dict[str, dict[str, Any]]:
     """Load per-file JSON sidecars and CSV/TSV/JSON manifests indexed by relative_path or filename."""
     index: dict[str, dict[str, Any]] = {}
-    sidecars = files_df[(files_df["file_type"] == "sidecar") & (files_df["inventory_status"] == "inventoried")]
+    sidecars = _get_relevant_sidecars_df(files_df)
     if sidecars.empty:
         return index
 
@@ -709,6 +734,7 @@ def run_stage3(
         )
         expected_fp = {"files_signature": files_sig, "config_hash": config_hash}
         verify_stage_checksums(output_resolved, "3", expected_fingerprints=expected_fp)
+        _verify_stage3_source_integrity(files_df, primary_resolved)
 
         expected_ids = set(
             files_df.loc[(files_df["is_audio"]) & (files_df["inventory_status"] == "inventoried"), "instance_id"]
@@ -759,6 +785,7 @@ def run_stage3(
             "2",
             expected_fingerprints={"config_hash": config_hash, "files_signature": files_sig},
         )
+        _verify_stage3_source_integrity(files_df, primary_resolved)
 
     audio_df = files_df[(files_df["is_audio"]) & (files_df["inventory_status"] == "inventoried")].copy()
     audio_df = audio_df.sort_values("relative_path").reset_index(drop=True)

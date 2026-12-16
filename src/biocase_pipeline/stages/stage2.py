@@ -27,6 +27,7 @@ from biocase_pipeline.checkpoint import (
     is_stage_completed,
     mark_stage_completed,
     mark_stage_started,
+    verify_inventoried_files_integrity,
     verify_stage_checksums,
 )
 from biocase_pipeline.config import DatasetConfig
@@ -889,7 +890,7 @@ def _decode_and_measure_one_impl(
         "antiphase_risk_flag": antiphase_risk,
         "dup_sample_rate_hz": dup_target_rate,
         "dup_channels": dup_channels,
-        "dup_resampler": f"soxr_{soxr.__version__}_{resampler_quality}",
+        "dup_resampler": f"soxr_{_get_soxr_version()}_{resampler_quality}",
         "dup_pcm_format": "f32le",
         "dup_samples": int(dup_samples_total),
         "dup_pcm_sha256": dup_hasher.hexdigest(),
@@ -963,11 +964,34 @@ def _failure_record(
         "antiphase_risk_flag": False,
         "dup_sample_rate_hz": dup_target_rate,
         "dup_channels": dup_channels,
-        "dup_resampler": f"soxr_{soxr.__version__}_{resampler_quality}",
+        "dup_resampler": f"soxr_{_get_soxr_version()}_{resampler_quality}",
         "dup_pcm_format": "f32le",
         "dup_samples": 0,
         "dup_pcm_sha256": "",
         "dup_status": "failed",
+    }
+
+
+def _get_soxr_version() -> str:
+    """Return installed soxr library version string."""
+    return str(getattr(soxr, "__version__", "unknown"))
+
+
+def _build_stage2_fingerprints(
+    files_sig: str,
+    config_hash: str,
+    ffmpeg_version: str,
+    dup_rate: int,
+    resampler_quality: str,
+) -> dict[str, Any]:
+    """Build deterministic Stage 2 fingerprint dictionary including decoder and soxr versions."""
+    return {
+        "files_signature": files_sig,
+        "config_hash": config_hash,
+        "decoder_version": ffmpeg_version,
+        "dup_sample_rate_hz": dup_rate,
+        "resampler_quality": resampler_quality,
+        "resampler_version": f"soxr_{_get_soxr_version()}",
     }
 
 
@@ -987,7 +1011,7 @@ def _build_decode_report(df: pd.DataFrame, ffmpeg_version: str, dup_rate: int, q
         "# BioCASE Stage 2 Full Decode & Signal-Health Report",
         "",
         f"- **Decoder:** `{ffmpeg_version}`",
-        f"- **Duplicate-Analysis Resampler:** `soxr {soxr.__version__} {quality} -> {dup_rate} Hz mono f32le`",
+        f"- **Duplicate-Analysis Resampler:** `soxr {_get_soxr_version()} {quality} -> {dup_rate} Hz mono f32le`",
         f"- **Total Audio Files Audited:** {total}",
         f"- **Decode OK:** {ok_cnt}",
         f"- **Model Eligible (`integrity_disposition=eligible`):** {elig_cnt}",
@@ -1041,26 +1065,19 @@ def run_stage2(
         verify_stage_checksums(output_resolved, "1", expected_fingerprints={"config_hash": config_hash})
         files_df = pd.read_parquet(files_path)
         files_sig = compute_files_signature(files_df)
-        expected_fp = {
-            "files_signature": files_sig,
-            "config_hash": config_hash,
-            "decoder_version": ffmpeg_version,
-            "dup_sample_rate_hz": dup_rate,
-            "resampler_quality": resampler_quality,
-        }
+        expected_fp = _build_stage2_fingerprints(
+            files_sig=files_sig,
+            config_hash=config_hash,
+            ffmpeg_version=ffmpeg_version,
+            dup_rate=dup_rate,
+            resampler_quality=resampler_quality,
+        )
         verify_stage_checksums(output_resolved, "2", expected_fingerprints=expected_fp)
         audio_rows = files_df[(files_df["is_audio"]) & (files_df["inventory_status"] == "inventoried")]
         expected_ids = set(audio_rows["instance_id"])
 
         # Verify source audio files still match Stage 1 content_id hashes
-        for _, arow in audio_rows.iterrows():
-            apath = primary_resolved / str(arow["relative_path"])
-            if not apath.exists():
-                raise FileNotFoundError(f"Source audio file missing: {apath}")
-            if os.lstat(apath).st_size != int(arow["size_bytes"]):
-                raise AssertionError(f"Source audio file size changed: {apath}")
-            if sha256_file(apath) != str(arow["content_id"]):
-                raise AssertionError(f"Source audio file SHA-256 changed: {apath}")
+        verify_inventoried_files_integrity(audio_rows, primary_resolved, label="Source audio file")
 
         dec_df = verify_parquet_schema(output_resolved / "facts/decode_results.parquet", DECODE_RESULTS_SCHEMA)
         meas_df = verify_parquet_schema(output_resolved / "facts/audio_measurements.parquet", AUDIO_MEASUREMENTS_SCHEMA)
@@ -1104,19 +1121,23 @@ def run_stage2(
         return {"status": "dry_run_ok", "queued_audio_files": len(audio_df)}
 
     files_sig = compute_files_signature(files_df)
-    expected_fp = {
-        "files_signature": files_sig,
-        "config_hash": config_hash,
-        "decoder_version": ffmpeg_version,
-        "dup_sample_rate_hz": dup_rate,
-        "resampler_quality": resampler_quality,
-    }
+    expected_fp = _build_stage2_fingerprints(
+        files_sig=files_sig,
+        config_hash=config_hash,
+        ffmpeg_version=ffmpeg_version,
+        dup_rate=dup_rate,
+        resampler_quality=resampler_quality,
+    )
 
     if resume and is_stage_completed(
         output_resolved, "2", expected_fingerprints=expected_fp, verify_checksums=True
     ):
+        verify_inventoried_files_integrity(audio_df, primary_resolved, label="Source audio file")
         dec_df = pd.read_parquet(output_resolved / "facts/decode_results.parquet")
-        LOGGER.info("Stage 2 already completed with matching fingerprints (%d rows); skipping.", len(dec_df))
+        LOGGER.info(
+            "Stage 2 already completed with matching fingerprints and verified source audio (%d rows); skipping.",
+            len(dec_df),
+        )
         return {"status": "skipped_completed", "audio_files": len(dec_df)}
 
     mark_stage_started(output_resolved, "2", run_id)
@@ -1158,10 +1179,13 @@ def run_stage2(
                 if actual_sha == expected_sha:
                     bdf = pd.read_parquet(batch_file)
                     if len(bdf) == len(sub) and bdf["instance_id"].tolist() == expected_batch_ids:
+                        verify_inventoried_files_integrity(sub, primary_resolved, label="Source audio file")
                         all_batches.append(bdf)
                         continue
                 else:
                     LOGGER.warning("Stage 2 batch %d checksum mismatch; re-decoding batch.", b_idx)
+            except (AssertionError, FileNotFoundError):
+                raise
             except Exception as exc:
                 LOGGER.warning("Stage 2 batch %d validation error (%s); re-decoding batch.", b_idx, exc)
 

@@ -58,3 +58,7 @@ Resume an interrupted run or verify outputs:
 python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --resume
 python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --verify-only
 ```
+
+Notes on integrity and fingerprinting:
+- Stage 2 checkpoints and completion fingerprints pin `config_hash`, `files_signature`, `code_fingerprint`, FFmpeg `decoder_version`, duplicate sample rate/quality, and installed `soxr` `resampler_version`; `--resume` also verifies source audio SHA-256 hashes against Stage 1 before skipping or reusing batch checkpoints.
+- Stage 3 verifies current source audio files and relevant sidecars (`.json`, `.csv`, `.tsv`) against Stage 1 SHA-256 hashes before provenance extraction, `--resume` skipping, or `--verify-only`.

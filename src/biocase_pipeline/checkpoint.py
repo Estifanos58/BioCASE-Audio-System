@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -61,6 +62,24 @@ def compute_files_signature(files_df: pd.DataFrame) -> str:
         line = f"{row['instance_id']}|{row['relative_path']}|{row['content_id']}|{int(row['size_bytes'])}\n"
         h.update(line.encode("utf-8"))
     return h.hexdigest()
+
+
+def verify_inventoried_files_integrity(
+    files_df: pd.DataFrame,
+    primary_root: Path,
+    label: str = "Source file",
+) -> None:
+    """Verify inventoried rows in files_df still exist on disk with matching byte size and SHA-256."""
+    for _, row in files_df.iterrows():
+        if row.get("inventory_status", "inventoried") != "inventoried":
+            continue
+        fpath = primary_root / str(row["relative_path"])
+        if not fpath.exists():
+            raise FileNotFoundError(f"{label} missing: {fpath}")
+        if os.lstat(fpath).st_size != int(row["size_bytes"]):
+            raise AssertionError(f"{label} size changed: {fpath}")
+        if sha256_file(fpath) != str(row["content_id"]):
+            raise AssertionError(f"{label} SHA-256 changed: {fpath}")
 
 
 def load_stage_status(output_root: Path) -> dict[str, Any]:

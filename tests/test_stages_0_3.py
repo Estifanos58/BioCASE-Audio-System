@@ -804,3 +804,132 @@ def test_cli_end_to_end_stages_0_to_3_and_verify_only(tmp_path: Path) -> None:
     assert res_run.exit_code == 0, res_run.output
     res_ver = runner.invoke(cli_main, ["run", "--profile", "local", "--config", str(cfg_path), "--verify-only"])
     assert res_ver.exit_code == 0, res_ver.output
+
+
+def test_stage2_resume_verifies_source_audio_sha256_before_skip_and_batch_reuse(tmp_path: Path) -> None:
+    import os
+    from biocase_pipeline.checkpoint import mark_stage_started
+
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+    f1 = ds_root / "background/a.wav"
+    f2 = ds_root / "background/b.wav"
+    _write_sine_wav(f1, sr=16000, dur_s=0.3, amp=0.2)
+    _write_sine_wav(f2, sr=16000, dur_s=0.3, amp=0.2)
+
+    cfg, raw, ch = _make_config(ds_root, out_root)
+    run_stage0(cfg, raw, run_id="r1")
+    run_stage1(cfg, run_id="r1", config_hash=ch)
+    run_stage2(cfg, run_id="r1", config_hash=ch, batch_size=1, max_workers=1)
+
+    orig_bytes = f1.read_bytes()
+    st_before = os.lstat(f1)
+
+    # Overwrite f1 with identical byte size and restored mtime
+    _write_sine_wav(f1, sr=16000, dur_s=0.3, amp=0.8)
+    os.utime(f1, ns=(st_before.st_atime_ns, st_before.st_mtime_ns))
+    assert os.lstat(f1).st_size == st_before.st_size
+    assert os.lstat(f1).st_mtime_ns == st_before.st_mtime_ns
+
+    # Completed Stage 2 --resume must verify source audio hashes instead of trusting output checksums alone
+    with pytest.raises(AssertionError, match="Source audio file SHA-256 changed"):
+        run_stage2(cfg, run_id="r2", config_hash=ch, resume=True, batch_size=1, max_workers=1)
+
+    # Interrupted Stage 2 --resume must also verify source audio hashes before reusing batch checkpoints
+    mark_stage_started(out_root, "2", "r_interrupted")
+    with pytest.raises(AssertionError, match="Source audio file SHA-256 changed"):
+        run_stage2(cfg, run_id="r3", config_hash=ch, resume=True, batch_size=1, max_workers=1)
+
+    # Restoring original bytes allows --resume to complete cleanly
+    f1.write_bytes(orig_bytes)
+    os.utime(f1, ns=(st_before.st_atime_ns, st_before.st_mtime_ns))
+    res = run_stage2(cfg, run_id="r4", config_hash=ch, resume=True, batch_size=1, max_workers=1)
+    assert res["status"] == "completed"
+    assert res["decode_ok"] == 2
+
+
+def test_stage3_verifies_audio_and_sidecar_integrity_against_stage1(tmp_path: Path) -> None:
+    import os
+
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+    f_audio = ds_root / "others/other_birds_001.wav"
+    f_sidecar = ds_root / "others/other_birds_001.wav.json"
+
+    _write_wav_with_riff_info(f_audio, {b"INAM": "Common Bulbul", b"IART": "Alice"})
+    sidecar_a = json.dumps(
+        {"relative_path": "others/other_birds_001.wav", "source_site": "macaulay_library"}
+    )
+    sidecar_b = json.dumps(
+        {"relative_path": "others/other_birds_001.wav", "source_site": "xenocanto_mirror"}
+    )
+    assert len(sidecar_a.encode("utf-8")) == len(sidecar_b.encode("utf-8"))
+    f_sidecar.write_text(sidecar_a, encoding="utf-8")
+
+    cfg, raw, ch = _make_config(ds_root, out_root)
+    run_stage0(cfg, raw, run_id="r1")
+    run_stage1(cfg, run_id="r1", config_hash=ch)
+    run_stage2(cfg, run_id="r1", config_hash=ch, batch_size=5, max_workers=1)
+
+    orig_audio = f_audio.read_bytes()
+    st_audio = os.lstat(f_audio)
+    st_sidecar = os.lstat(f_sidecar)
+
+    # 1. Modify audio file after Stage 1 -> Stage 3 must detect before extracting provenance
+    _write_wav_with_riff_info(f_audio, {b"INAM": "VillageWeaver", b"IART": "Alice"})
+    os.utime(f_audio, ns=(st_audio.st_atime_ns, st_audio.st_mtime_ns))
+    with pytest.raises(AssertionError, match="Source audio file SHA-256 changed"):
+        run_stage3(cfg, run_id="r1", config_hash=ch)
+    assert not (out_root / "facts/source_metadata.parquet").exists()
+
+    # Restore audio, then modify sidecar with identical length & restored mtime -> Stage 3 must detect
+    f_audio.write_bytes(orig_audio)
+    os.utime(f_audio, ns=(st_audio.st_atime_ns, st_audio.st_mtime_ns))
+    f_sidecar.write_text(sidecar_b, encoding="utf-8")
+    os.utime(f_sidecar, ns=(st_sidecar.st_atime_ns, st_sidecar.st_mtime_ns))
+    with pytest.raises(AssertionError, match="Source sidecar file SHA-256 changed"):
+        run_stage3(cfg, run_id="r1", config_hash=ch)
+    assert not (out_root / "facts/source_metadata.parquet").exists()
+
+    # Restore sidecar -> Stage 3 succeeds; subsequent sidecar tamper breaks both --resume and --verify-only
+    f_sidecar.write_text(sidecar_a, encoding="utf-8")
+    os.utime(f_sidecar, ns=(st_sidecar.st_atime_ns, st_sidecar.st_mtime_ns))
+    assert run_stage3(cfg, run_id="r1", config_hash=ch)["status"] == "completed"
+
+    f_sidecar.write_text(sidecar_b, encoding="utf-8")
+    os.utime(f_sidecar, ns=(st_sidecar.st_atime_ns, st_sidecar.st_mtime_ns))
+    with pytest.raises(AssertionError, match="Source sidecar file SHA-256 changed"):
+        run_stage3(cfg, run_id="r2", config_hash=ch, resume=True)
+    with pytest.raises(AssertionError, match="Source sidecar file SHA-256 changed"):
+        run_stage3(cfg, run_id="r2", config_hash=ch, verify_only=True)
+
+
+def test_stage2_soxr_version_in_fingerprint_invalidates_stale_results(tmp_path: Path) -> None:
+    import soxr
+
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+    _write_sine_wav(ds_root / "background/a.wav", sr=44100, dur_s=0.3)
+
+    cfg, raw, ch = _make_config(ds_root, out_root, dup_sr=16000)
+    run_stage0(cfg, raw, run_id="r1")
+    run_stage1(cfg, run_id="r1", config_hash=ch)
+    run_stage2(cfg, run_id="r1", config_hash=ch, batch_size=5, max_workers=1)
+
+    status_data = json.loads((out_root / "stage_status.json").read_text(encoding="utf-8"))
+    assert status_data["stages"]["2"]["fingerprints"]["resampler_version"] == f"soxr_{soxr.__version__}"
+
+    ckpt_meta = json.loads((out_root / "derived/_checkpoints/stage2/checkpoint_meta.json").read_text(encoding="utf-8"))
+    assert ckpt_meta["resampler_version"] == f"soxr_{soxr.__version__}"
+
+    with mock.patch("biocase_pipeline.stages.stage2.soxr.__version__", "9.9.9"):
+        with pytest.raises(AssertionError, match="resampler_version"):
+            run_stage2(cfg, run_id="r1", config_hash=ch, verify_only=True)
+
+        res_resume = run_stage2(cfg, run_id="r2", config_hash=ch, resume=True, batch_size=5, max_workers=1)
+        assert res_resume["status"] == "completed"
+
+        status_updated = json.loads((out_root / "stage_status.json").read_text(encoding="utf-8"))
+        assert status_updated["stages"]["2"]["fingerprints"]["resampler_version"] == "soxr_9.9.9"
+        dup_df = pd.read_parquet(out_root / "facts/duplicate_analysis_manifest.parquet")
+        assert dup_df.iloc[0]["dup_resampler"] == "soxr_9.9.9_VHQ"

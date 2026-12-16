@@ -232,7 +232,7 @@ Decode every supported audio file fully with a pinned FFmpeg build. Record succe
 
 Measure silence/near-silence, zero runs, clipping, peak/RMS, DC offset, noise floor, dynamic range, effective bandwidth and suspicious repeated blocks. For stereo, record channel correlation, dead/imbalanced channels and anti-phase/cancellation risk before choosing a downmix rule.
 
-Generate a temporary duplicate-analysis representation directly from original decoded audio: 16 kHz mono float PCM using the pinned decoder and configured `soxr` resampler. Use the same representation for every folder/source. Store its hash and parameters. This is not the canonical model audio.
+Generate a temporary duplicate-analysis representation directly from original decoded audio: 16 kHz mono float PCM using the pinned decoder and configured `soxr` resampler. Use the same representation for every folder/source. Store its hash, parameters, and installed `soxr` version in Stage 2 fingerprints so library upgrades invalidate stale outputs, and verify source audio SHA-256 hashes against Stage 1 before `--resume` skips or reuses batch checkpoints. This is not the canonical model audio.
 
 Do not remove invalid files. Mark `integrity_disposition` (`eligible`, `hold_uncertain_integrity`, `ineligible_truncated_or_corrupt`), `model_eligible`, and `ineligibility_reason`; files with `uncertain` truncation/warning status must be held (`model_eligible=false`) rather than silently treated as eligible. Retain a recovery attempt only if the recovered file passes the same validation criteria.
 
@@ -240,6 +240,7 @@ Outputs: `decode_results.parquet`, `audio_measurements.parquet`, `signal_health.
 
 ### Stage 3 — Download-site provenance, metadata and licensing
 
+- Verify current source audio files and relevant sidecars (`.json`, `.csv`, `.tsv`) still match Stage 1 SHA-256 hashes before extracting provenance, skipping on `--resume`, or passing `--verify-only`.
 - Read original URLs, IDs, titles, creators/recordists, location/date, source species/event labels, license/attribution, sidecars, embedded tags and download manifests.
 - Identify each actual website/source collection from file-level evidence. Preserve `source_site`, `source_dataset`, `source_recording_id`, `source_page_url`, `source_file_url`, `source_label`, `recordist`, `recording_date`, `locality`, `license`, `compilation_license`, `license_url`, `attribution`, `provenance_method`, `provenance_confidence`, `provenance_conflict_flag`, `raw_session_candidate_key`, `cross_split_token_candidate`, and `formal_use_status`. Never overwrite an individual recording license with a compilation-level license, and never assume cross-split leakage is proven from raw filename tokens alone.
 - Keep folder/category and source-site fields independent. One source may feed multiple categories; one category may contain multiple sources.
