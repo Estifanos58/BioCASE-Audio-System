@@ -2,8 +2,8 @@
 
 **Version:** 1.4  
 **Date:** 15 December 2026  
-**Input root:** `D:\Thesis\dataset`  
-**Output root:** `D:\Thesis\biocase_dataset_v1`  
+**Input root:** `./dataset` (configured in `configs/dataset_v1.yaml`; resolves to `D:\Thesis\BioCASE-Audio-System\dataset` on the active workstation)  
+**Output root:** `../biocase_dataset_v1_r2`  
 **Companion research plan:** `MASTER_PLAN_v1.4.md`  
 **Release target:** BioCASE Dataset v1
 
@@ -11,7 +11,7 @@
 
 ## 1. Purpose and boundaries
 
-Build one reproducible, bounded-memory pipeline that inventories and prepares the complete unified BioCASE corpus for model development. The active input is the single root `D:\Thesis\dataset`, which contains the current audio collection arranged into species/sound-category folders.
+Build one reproducible, bounded-memory pipeline that inventories and prepares the complete unified BioCASE corpus for model development. The active input is the single configured root `./dataset` (resolving to `D:\Thesis\BioCASE-Audio-System\dataset` on the active workstation; historical snapshots in `report/_dataset_audit/` record the earlier `D:\Thesis\dataset` location unmodified), which contains the current audio collection arranged into species/sound-category folders.
 
 The pipeline must preserve source files, discover the actual download-site provenance of individual recordings, validate audio integrity, identify duplicate/related recordings, preserve recording-level label uncertainty, freeze leakage-aware groups and splits, produce canonical audio and evaluation indexes, measure source/class shortcuts, and publish a versioned dataset release.
 
@@ -66,7 +66,7 @@ Every verified source record carries `formal_use_status`: `permitted`, `pending`
 
 ### 3.1 Active input root
 
-`D:\Thesis\dataset` is the one active root. Its current folders are source-provided species/sound categories. Keep the relative folder path and original label as immutable facts. Never rename or reorganize the source tree during pipeline execution.
+`./dataset` (`D:\Thesis\BioCASE-Audio-System\dataset`) is the one active root. Its current folders are source-provided species/sound categories. Keep the relative folder path and original label as immutable facts. Never rename or reorganize the source tree during pipeline execution.
 
 ### 3.2 Audit snapshot
 
@@ -205,7 +205,7 @@ If a fixed teacher requires longer input than the original clip, any padding is 
 
 ### Stage 0 — Run initialization and root registration
 
-- Validate that `primary_root` resolves to `D:\Thesis\dataset` or an explicitly approved equivalent.
+- Validate that `primary_root` resolves to the configured unified dataset root (`./dataset`, or an explicitly approved equivalent) and derive a relocation-independent `root_id`.
 - Register exactly one active input root with a stable `root_id`.
 - Confirm the output root is outside the input root; reject nested output paths.
 - Check available disk space, config schema/version, package versions and safe-resume state.
@@ -232,16 +232,17 @@ Decode every supported audio file fully with a pinned FFmpeg build. Record succe
 
 Measure silence/near-silence, zero runs, clipping, peak/RMS, DC offset, noise floor, dynamic range, effective bandwidth and suspicious repeated blocks. For stereo, record channel correlation, dead/imbalanced channels and anti-phase/cancellation risk before choosing a downmix rule.
 
-Generate a temporary duplicate-analysis representation directly from original decoded audio: 16 kHz mono float PCM using the pinned decoder and configured `soxr` resampler. Use the same representation for every folder/source. Store its hash and parameters. This is not the canonical model audio.
+Generate a temporary duplicate-analysis representation directly from original decoded audio: 16 kHz mono float PCM using the pinned decoder and configured `soxr` resampler. Use the same representation for every folder/source. Store its hash, parameters, and installed `soxr` version in Stage 2 fingerprints so library upgrades invalidate stale outputs, and verify source audio SHA-256 hashes against Stage 1 before `--resume` skips or reuses batch checkpoints. This is not the canonical model audio.
 
-Do not remove invalid files. Mark model eligibility and reason; retain a recovery attempt only if the recovered file passes the same validation criteria.
+Do not remove invalid files. Mark `integrity_disposition` (`eligible`, `hold_uncertain_integrity`, `ineligible_truncated_or_corrupt`), `model_eligible`, and `ineligibility_reason`; files with `uncertain` truncation/warning status must be held (`model_eligible=false`) rather than silently treated as eligible. Retain a recovery attempt only if the recovered file passes the same validation criteria.
 
 Outputs: `decode_results.parquet`, `audio_measurements.parquet`, `signal_health.parquet`, `stereo_diagnostics.parquet`, `duplicate_analysis_manifest.parquet`, `decode_report.md`.
 
 ### Stage 3 — Download-site provenance, metadata and licensing
 
+- Verify current source audio files and relevant sidecars (`.json`, `.csv`, `.tsv`) still match Stage 1 SHA-256 hashes before extracting provenance, skipping on `--resume`, or passing `--verify-only`.
 - Read original URLs, IDs, titles, creators/recordists, location/date, source species/event labels, license/attribution, sidecars, embedded tags and download manifests.
-- Identify each actual website/source collection from file-level evidence. Preserve `source_site`, `source_dataset`, `source_recording_id`, `source_page_url`, `source_file_url`, `source_label`, `recordist`, `recording_date`, `locality`, `license`, `attribution`, `provenance_method`, `provenance_confidence` and `formal_use_status`.
+- Identify each actual website/source collection from file-level evidence. Preserve `source_site`, `source_dataset`, `source_recording_id`, `source_page_url`, `source_file_url`, `source_label`, `recordist`, `recording_date`, `locality`, `license`, `compilation_license`, `license_url`, `attribution`, `provenance_method`, `provenance_confidence`, `provenance_conflict_flag`, `raw_session_candidate_key`, `cross_split_token_candidate`, and `formal_use_status`. Never overwrite an individual recording license with a compilation-level license, and never assume cross-split leakage is proven from raw filename tokens alone.
 - Keep folder/category and source-site fields independent. One source may feed multiple categories; one category may contain multiple sources.
 - Use source-specific filename/ID parsers only after source identification. If source ID patterns conflict, preserve the raw value and flag the conflict rather than choosing one silently.
 - Resolve source usage terms and attribution where possible. Store a citation/link to source terms and the evidence for formal-use status. Unknown/pending/not-permitted data remains outside formal splits.
