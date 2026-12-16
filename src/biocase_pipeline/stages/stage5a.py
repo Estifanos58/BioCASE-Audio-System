@@ -32,8 +32,12 @@ STAGE5A_OUTPUTS = [
     "reports/label_contract_report.md",
 ]
 
-# Official ESC-50 class IDs (0..49); 9=crow and 14=chirping_birds are avian classes
-ESC50_BIRD_CLASSES = {9, 14}
+# Official ESC-50 class IDs (0..49):
+# Specific non-target bird taxa (1=rooster, 6=hen, 9=crow) qualify as exclusive non-target birds.
+# Generic mixed wild birds (14=chirping_birds) remain uncertain (state='unknown', never negative).
+ESC50_SPECIFIC_BIRD_CLASSES = {1, 6, 9}
+ESC50_GENERIC_UNCERTAIN_BIRD_CLASSES = {14}
+ESC50_BIRD_CLASSES = ESC50_SPECIFIC_BIRD_CLASSES | ESC50_GENERIC_UNCERTAIN_BIRD_CLASSES
 ESC50_CLASS_NAMES = {
     0: "dog", 1: "rooster", 2: "pig", 3: "cow", 4: "frog",
     5: "cat", 6: "hen", 7: "insects", 8: "sheep", 9: "crow",
@@ -344,7 +348,27 @@ def run_stage5a(
         has_meaningful_src = _is_meaningful_species_label(s_label)
         if esc_cid is not None:
             cls_name = ESC50_CLASS_NAMES.get(esc_cid, f"esc50_class_{esc_cid}")
-            if esc_cid in ESC50_BIRD_CLASSES:
+            if esc_cid in ESC50_GENERIC_UNCERTAIN_BIRD_CLASSES:
+                # Generic/mixed wild birds (14=chirping_birds) MUST stay unknown unless proven target-free
+                aux_nature = "generic_mixed_avian_uncertain" if not src_all_targets else "target_present"
+                if not src_all_targets:
+                    ev_id = make_evidence_id(iid, "esc50_class", f"{esc_cid}:{cls_name}")
+                    ev_rows.append(
+                        {
+                            "evidence_id": ev_id,
+                            "instance_id": iid,
+                            "target_id": "all_targets",
+                            "auxiliary_category": f"esc50_generic_avian:{cls_name}",
+                            "raw_label": cls_name,
+                            "evidence_source": "esc50_taxonomy",
+                            "proposed_state": "unknown",
+                            "label_scope": "recording",
+                            "label_strength": "unresolved",
+                            "confidence": 0.0,
+                            "rule_version": rule_ver,
+                        }
+                    )
+            elif esc_cid in ESC50_SPECIFIC_BIRD_CLASSES:
                 aux_nature = "known_non_target_bird_or_avian" if not src_all_targets else "target_present"
                 if not src_all_targets:
                     ev_id = make_evidence_id(iid, "esc50_class", f"{esc_cid}:{cls_name}")

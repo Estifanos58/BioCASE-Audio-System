@@ -308,12 +308,13 @@ def run_stage7(
         LOGGER.info("Stage 7 already completed with matching fingerprint; skipping (--resume).")
         return {"status": "skipped_resume", "rows": len(manifest_df)}
 
+    audio_df = files_df[(files_df["is_audio"]) & (files_df["inventory_status"] == "inventoried")].copy()
     dec_df = pd.read_parquet(output_resolved / "facts/decode_results.parquet")
     meas_df = pd.read_parquet(output_resolved / "facts/audio_measurements.parquet")
     dup_df = pd.read_parquet(output_resolved / "facts/duplicate_analysis_manifest.parquet")
 
     merged = (
-        files_df[["instance_id", "relative_path"]]
+        audio_df[["instance_id", "relative_path"]]
         .merge(dec_df[["instance_id", "decode_status"]], on="instance_id", how="left")
         .merge(
             meas_df[["instance_id", "native_sample_rate_hz", "channels", "decoded_duration_s"]],

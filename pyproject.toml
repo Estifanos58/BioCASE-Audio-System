@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "biocase-pipeline"
 version = "0.1.0"
-description = "BioCASE Dataset v1 Preparation Pipeline (Stages 0-3)"
+description = "BioCASE Dataset v1 Preparation Pipeline (Stages 0-13)"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -18,7 +18,9 @@ dependencies = [
     "pydantic>=2.6.0",
     "PyYAML>=6.0.1",
     "rich>=13.7.0",
+    "scikit-learn>=1.4.0",
     "scipy>=1.12.0",
+    "soundfile>=0.12.0",
     "soxr>=0.3.7",
 ]
 

@@ -256,6 +256,16 @@ class SplitsConfig(BaseModel):
     component_guard: ComponentGuardConfig = Field(default_factory=ComponentGuardConfig)
 
 
+class SilverWindowPolicyConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    enabled: bool = True
+    positive_min_confidence: float = 0.50
+    require_unpadded_model_evidence: bool = True
+    allow_rwandan_external_support: bool = False
+    exclude_locked_test_from_silver_loss: bool = True
+
+
 class LabelsConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -270,6 +280,7 @@ class LabelsConfig(BaseModel):
     weak_negative_ap_negative_set: str = "permitted_recording_bag_rows_only_unknowns_excluded"
     window_positive_from_recording_label_or_activity: bool = False
     unknown_is_not_negative: bool = True
+    silver_window_policy: SilverWindowPolicyConfig = Field(default_factory=SilverWindowPolicyConfig)
     folder_to_target_map: dict[str, str] = Field(
         default_factory=lambda: {
             "red_billed_quelea": "red_billed_quelea",
@@ -288,6 +299,24 @@ class EvaluationConfig(BaseModel):
     teacher_context_window_s: float | None = 5.0
     activity_tiers_are_secondary_only: bool = True
     compare_full_and_common_eligible_sets_for_window_lengths: bool = True
+
+
+class AugmentationConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    split_aware_only: bool = True
+    training_sources_only: bool = True
+    materialize_pools_by_default: bool = False
+    save_config_and_seed: bool = True
+    random_seed: int | None = None
+    class_independent_sampling: bool = True
+    gain_db_range: list[float] = Field(default_factory=lambda: [-6.0, 6.0])
+    time_shift_ms_range: list[int] = Field(default_factory=lambda: [-250, 250])
+    snr_db_range: list[float] = Field(default_factory=lambda: [0.0, 20.0])
+    noise_mix_probability: float = 0.5
+    spec_augment_enabled: bool = True
+    synthetic_mixture_eval_label_basis: str = "synthetic_constructed"
+    synthetic_foreground_purity_default: str = "unverified"
 
 
 class ReleaseConfig(BaseModel):
@@ -318,6 +347,7 @@ class DatasetConfig(BaseModel):
     splits: SplitsConfig = Field(default_factory=SplitsConfig)
     labels: LabelsConfig = Field(default_factory=LabelsConfig)
     evaluation: EvaluationConfig = Field(default_factory=EvaluationConfig)
+    augmentation: AugmentationConfig = Field(default_factory=AugmentationConfig)
     release: ReleaseConfig = Field(default_factory=ReleaseConfig)
     config_base_dir: str | None = Field(default=None, exclude=True)
 

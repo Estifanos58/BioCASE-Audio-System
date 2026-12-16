@@ -16,7 +16,7 @@ from biocase_pipeline import __version__
 from biocase_pipeline.ids import sha256_file
 from biocase_pipeline.io_utils import atomic_write_json
 
-VALID_STAGE_KEYS = ("0", "1", "2", "3", "4", "5a", "6", "7", "5b", "8", "9", "10")
+VALID_STAGE_KEYS = ("0", "1", "2", "3", "4", "5a", "6", "7", "5b", "8", "9", "10", "11", "12", "13")
 
 
 def utc_now_iso() -> str:

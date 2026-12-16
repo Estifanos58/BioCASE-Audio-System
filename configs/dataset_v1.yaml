@@ -153,6 +153,12 @@ labels:
   weak_negative_ap_negative_set: "permitted_recording_bag_rows_only_unknowns_excluded"
   window_positive_from_recording_label_or_activity: false
   unknown_is_not_negative: true
+  silver_window_policy:
+    enabled: true
+    positive_min_confidence: 0.50
+    require_unpadded_model_evidence: true
+    allow_rwandan_external_support: false
+    exclude_locked_test_from_silver_loss: true
 
 evaluation:
   primary_index: "fixed_hop"
@@ -174,6 +180,14 @@ augmentation:
   training_sources_only: true
   materialize_pools_by_default: false
   save_config_and_seed: true
+  class_independent_sampling: true
+  gain_db_range: [-6.0, 6.0]
+  time_shift_ms_range: [-250, 250]
+  snr_db_range: [0.0, 20.0]
+  noise_mix_probability: 0.5
+  spec_augment_enabled: true
+  synthetic_mixture_eval_label_basis: "synthetic_constructed"
+  synthetic_foreground_purity_default: "unverified"
 
 release:
   schema_document_required_before_code: true

@@ -82,6 +82,7 @@ def _write_approved_config(
     train_frac: float | None = 0.6,
     val_frac: float | None = 0.2,
     test_frac: float | None = 0.2,
+    dev_folds: int | None = 3,
     seed: int | None = 42,
 ) -> tuple[Any, dict[str, Any], str, Path]:
     import yaml
@@ -121,7 +122,7 @@ def _write_approved_config(
             "train_fraction": train_frac,
             "validation_fraction": val_frac,
             "locked_test_fraction": test_frac,
-            "development_fold_count": 3,
+            "development_fold_count": dev_folds,
             "random_seed": seed,
             "component_guard": {
                 "max_fraction_of_any_target_class": max_comp_frac,
@@ -260,7 +261,9 @@ def test_stage5a_multilabel_conflicts_unknowns_and_esc50_supergroups(tmp_path: P
     _write_chirp_wav(ds_root / "red_billed_quelea/quelea__xc__XC100.wav", dur_s=2.0, f0=2200.0)
     _write_chirp_wav(ds_root / "common_bulbul/bulbul__xc__XC101.wav", dur_s=2.0, f0=2600.0)
     _write_chirp_wav(ds_root / "background/background__esc50__1-100210-B-36.wav", dur_s=2.0, f0=450.0)  # vacuum cleaner (env)
-    _write_chirp_wav(ds_root / "background/background__esc50__1-101296-A-9.wav", dur_s=2.0, f0=1400.0)  # crow (ESC-50 bird!)
+    _write_chirp_wav(ds_root / "background/background__esc50__1-101296-A-9.wav", dur_s=2.0, f0=1400.0)  # crow (specific non-target bird)
+    _write_chirp_wav(ds_root / "background/background__esc50__1-100038-A-1.wav", dur_s=2.0, f0=1550.0)  # rooster (specific non-target bird)
+    _write_chirp_wav(ds_root / "background/background__esc50__1-100039-A-14.wav", dur_s=2.0, f0=1750.0)  # chirping_birds (GENERIC mixed avian -> MUST stay unknown!)
     _write_chirp_wav(ds_root / "other_birds/other__xc__XC102.wav", dur_s=2.0, f0=3100.0)
 
     prov_csv = tmp_path / "prov5a.csv"
@@ -272,6 +275,8 @@ def test_stage5a_multilabel_conflicts_unknowns_and_esc50_supergroups(tmp_path: P
             {"relative_path": "common_bulbul/bulbul__xc__XC101.wav", "formal_use_status": "permitted", "source_label": "Quelea quelea"},
             {"relative_path": "background/background__esc50__1-100210-B-36.wav", "formal_use_status": "permitted"},
             {"relative_path": "background/background__esc50__1-101296-A-9.wav", "formal_use_status": "permitted"},
+            {"relative_path": "background/background__esc50__1-100038-A-1.wav", "formal_use_status": "permitted"},
+            {"relative_path": "background/background__esc50__1-100039-A-14.wav", "formal_use_status": "permitted"},
             {"relative_path": "other_birds/other__xc__XC102.wav", "formal_use_status": "permitted", "source_label": "Passer domesticus"},
         ]
     ).to_csv(prov_csv, index=False)
@@ -309,9 +314,17 @@ def test_stage5a_multilabel_conflicts_unknowns_and_esc50_supergroups(tmp_path: P
     assert state_map[(iid["bulbul__xc__XC101.wav"], "red_billed_quelea")].state == "unknown"
     assert iid["bulbul__xc__XC101.wav"] in set(rev_df["entity_id"])
 
-    # Check ESC-50 bird class 9 separated from non-bird class 36
+    # Check ESC-50 specific bird classes (crow=9, rooster=1) vs non-bird (36) vs generic chirping_birds (14)
     assert cmap_df.loc[iid["background__esc50__1-100210-B-36.wav"], "auxiliary_nature"] == "known_non_bird_environmental"
     assert cmap_df.loc[iid["background__esc50__1-101296-A-9.wav"], "auxiliary_nature"] == "known_non_target_bird_or_avian"
+    assert cmap_df.loc[iid["background__esc50__1-100038-A-1.wav"], "auxiliary_nature"] == "known_non_target_bird_or_avian"
+    assert state_map[(iid["background__esc50__1-100038-A-1.wav"], "red_billed_quelea")].state == "0"
+    assert state_map[(iid["background__esc50__1-100038-A-1.wav"], "red_billed_quelea")].weak_negative_eligible == True  # noqa: E712
+    assert cmap_df.loc[iid["background__esc50__1-100039-A-14.wav"], "auxiliary_nature"] == "generic_mixed_avian_uncertain"
+    for tid in ("red_billed_quelea", "village_weaver", "common_bulbul"):
+        cb_row = state_map[(iid["background__esc50__1-100039-A-14.wav"], tid)]
+        assert cb_row.state == "unknown"
+        assert cb_row.weak_negative_eligible == False  # noqa: E712
 
 
 def test_stage6_freeze_gate_component_guard_and_indivisible_splits(tmp_path: Path) -> None:
@@ -344,6 +357,20 @@ def test_stage6_freeze_gate_component_guard_and_indivisible_splits(tmp_path: Pat
     run_stage5a(cfg_bad, run_id="r6", config_hash=ch_bad)
     with pytest.raises(RuntimeError, match="expected 'owner_approved'"):
         run_stage6(cfg_bad, run_id="r6", config_hash=ch_bad)
+
+    # 1b. Missing development_fold_count MUST also block Stage 6 freeze
+    out_nofold = tmp_path / "out_nofold"
+    cfg_nf, raw_nf, ch_nf, _ = _write_approved_config(
+        tmp_path, ds_root, out_nofold, provenance_csv=prov_csv, config_status="owner_approved", dev_folds=None
+    )
+    run_stage0(cfg_nf, raw_nf, run_id="r6nf")
+    run_stage1(cfg_nf, run_id="r6nf", config_hash=ch_nf)
+    run_stage2(cfg_nf, run_id="r6nf", config_hash=ch_nf, max_workers=1)
+    run_stage3(cfg_nf, run_id="r6nf", config_hash=ch_nf)
+    run_stage4(cfg_nf, run_id="r6nf", config_hash=ch_nf)
+    run_stage5a(cfg_nf, run_id="r6nf", config_hash=ch_nf)
+    with pytest.raises(RuntimeError, match="development_fold_count"):
+        run_stage6(cfg_nf, run_id="r6nf", config_hash=ch_nf)
 
     # 2. Approved config passes Stage 6 and excludes formal_use_status != 'permitted'
     out_ok = tmp_path / "out_ok"
@@ -572,6 +599,22 @@ def test_stages_7_to_10_multi_layer_consistency_concordance_and_real_birdnet(tmp
     assert (idx_df["is_padded"] == False).all()  # noqa: E712
     assert pd.isna(wtl_df["label_weight"]).all()
 
+    # ---- Verify Stage 10 Layer 4 Silver Pseudo-Window Labels ----
+    swl_df = pd.read_parquet(out_root / "policy/silver_window_labels.parquet")
+    assert not swl_df.empty
+    assert (swl_df["is_verified_ground_truth"] == False).all()  # noqa: E712
+    assert (swl_df["may_use_for_natural_window_eval"] == False).all()  # noqa: E712
+    assert (swl_df.loc[swl_df["split_role"] == "locked_test", "silver_loss_mask"] == 0).all()
+    # Padded short clip (XC701_short) must NOT promote to silver_state == '1' under require_unpadded_model_evidence=True
+    short_swl = swl_df[(swl_df["instance_id"] == iid_by_name["bulbul__xc__XC701_short.wav"]) & (swl_df["target_id"] == "common_bulbul")]
+    assert (short_swl["silver_state"] == "unknown").all()
+    # Weaver bag=1 with BirdNET non-detection + Rwandan disagreement stays 'unknown', NEVER '0' or '1'
+    weaver_swl = swl_df[(swl_df["instance_id"] == iid_by_name["weaver__xc__XC703_unloc.wav"]) & (swl_df["target_id"] == "village_weaver")]
+    assert (weaver_swl["silver_state"] == "unknown").all()
+    # Clean quelea windows with unpadded BirdNET 0.91 support promote to silver_state == '1' without mutating window_state
+    q_swl = swl_df[(swl_df["instance_id"] == iid_by_name["quelea__xc__XC702_loc.wav"]) & (swl_df["target_id"] == "red_billed_quelea")]
+    assert (q_swl["silver_state"] == "1").any()
+
     # Run --verify-only via CLI for Stages 6..10
     runner = CliRunner()
     for st in ("6", "7", "5b", "8", "9", "10"):
@@ -585,7 +628,7 @@ def test_cli_full_owner_approved_end_to_end(tmp_path: Path) -> None:
     rows = []
     for k in range(3):
         p = ds_root / f"common_bulbul/bulbul__xc__XC80{k}.wav"
-        _write_chirp_wav(p, dur_s=3.2, f0=2200.0 + 300.0 * k)
+        _write_chirp_wav(p, dur_s=3.2, f0=2200.0 + 300.0 * k, quiet_prefix_s=0.4)
         rows.append({"relative_path": f"common_bulbul/bulbul__xc__XC80{k}.wav", "formal_use_status": "permitted", "source_recording_id": f"XC80{k}"})
     prov_csv = tmp_path / "prov_cli.csv"
     pd.DataFrame(rows).to_csv(prov_csv, index=False)
@@ -597,6 +640,8 @@ def test_cli_full_owner_approved_end_to_end(tmp_path: Path) -> None:
     res_ver = runner.invoke(cli_main, ["run", "--profile", "local", "--config", str(cfg_path), "--verify-only"])
     assert res_ver.exit_code == 0, res_ver.output
     assert (out_root / "policy/evaluation_window_index.parquet").exists()
+    assert (out_root / "release/release_validation.json").exists()
+    assert (out_root / "release/checksums.sha256").exists()
 
 
 def test_stage6_component_guard_blocks_oversized_group(tmp_path: Path) -> None:

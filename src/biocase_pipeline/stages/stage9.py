@@ -102,8 +102,9 @@ def run_stage9(
         LOGGER.info("Stage 9 already completed with matching fingerprint; skipping (--resume).")
         return {"status": "skipped_resume", "rows": len(neg_df)}
 
+    audio_df = files_df[(files_df["is_audio"]) & (files_df["inventory_status"] == "inventoried")].copy()
     if dry_run:
-        return {"status": "dry_run", "instances": len(files_df)}
+        return {"status": "dry_run", "instances": len(audio_df)}
 
     mark_stage_started(output_resolved, "9", run_id)
 
@@ -141,10 +142,11 @@ def run_stage9(
         for r in lbl_rec.itertuples(index=False)
     }
 
+    audio_iids = sorted(audio_df["instance_id"].astype(str).tolist())
     target_ids = list(config.labels.target_ids)
     # Compute hard_group representative duration and member count per (split_role, hard_group_id)
     hg_durs: dict[tuple[str, str], list[float]] = defaultdict(list)
-    for iid in sorted(files_df["instance_id"].astype(str).tolist()):
+    for iid in audio_iids:
         sa = sa_by_iid[iid]
         hg_durs[(str(sa["split_role"]), str(sa["hard_group_id"]))].append(max(0.0, dur_by_iid.get(iid, 0.0)))
 
@@ -152,7 +154,7 @@ def run_stage9(
     hg_count = {k: max(1, len(v)) for k, v in hg_durs.items()}
 
     rows: list[dict[str, Any]] = []
-    for iid in sorted(files_df["instance_id"].astype(str).tolist()):
+    for iid in audio_iids:
         sa = sa_by_iid[iid]
         cm = cmap_by_iid[iid]
         hg_id = str(sa["hard_group_id"])

@@ -29,6 +29,7 @@ STAGE10_OUTPUTS = [
     "policy/window_eligibility.parquet",
     "policy/evaluation_window_index.parquet",
     "policy/window_target_labels.parquet",
+    "policy/silver_window_labels.parquet",
     "reports/window_coverage_report.md",
 ]
 
@@ -79,6 +80,9 @@ EVALUATION_WINDOW_INDEX_SCHEMA = pa.schema(
         ("window_state_village_weaver", pa.string()),
         ("window_state_common_bulbul", pa.string()),
         ("window_truth_basis", pa.string()),
+        ("silver_state_red_billed_quelea", pa.string()),
+        ("silver_state_village_weaver", pa.string()),
+        ("silver_state_common_bulbul", pa.string()),
         ("birdnet_max_conf_red_billed_quelea", pa.float64()),
         ("birdnet_max_conf_village_weaver", pa.float64()),
         ("birdnet_max_conf_common_bulbul", pa.float64()),
@@ -110,6 +114,30 @@ WINDOW_TARGET_LABELS_SCHEMA = pa.schema(
         ("loss_mask", pa.int64()),
         ("eval_label_basis", pa.string()),
         ("notes", pa.string()),
+    ]
+)
+
+SILVER_WINDOW_LABELS_SCHEMA = pa.schema(
+    [
+        ("silver_label_id", pa.string()),
+        ("window_id", pa.string()),
+        ("instance_id", pa.string()),
+        ("target_id", pa.string()),
+        ("split_role", pa.string()),
+        ("formal_use_status", pa.string()),
+        ("is_teacher_only_view", pa.bool_()),
+        ("bag_state", pa.string()),
+        ("verified_window_state", pa.string()),
+        ("silver_state", pa.string()),
+        ("silver_confidence", pa.float64()),
+        ("silver_evidence_source", pa.string()),
+        ("silver_label_basis", pa.string()),
+        ("concordance_state", pa.string()),
+        ("rwandan_exposure", pa.string()),
+        ("activity_peak_tier", pa.string()),
+        ("silver_loss_mask", pa.int64()),
+        ("is_verified_ground_truth", pa.bool_()),
+        ("may_use_for_natural_window_eval", pa.bool_()),
     ]
 )
 
@@ -201,11 +229,15 @@ def run_stage10(
         wtl_df = verify_parquet_schema(
             output_resolved / "policy/window_target_labels.parquet", WINDOW_TARGET_LABELS_SCHEMA
         )
+        swl_df = verify_parquet_schema(
+            output_resolved / "policy/silver_window_labels.parquet", SILVER_WINDOW_LABELS_SCHEMA
+        )
         return {
             "status": "verified",
             "eligibility_rows": len(el_df),
             "windows": len(idx_df),
             "window_target_labels": len(wtl_df),
+            "silver_window_labels": len(swl_df),
         }
 
     for req in ("6", "7", "5b", "8", "9"):
@@ -233,10 +265,11 @@ def run_stage10(
         LOGGER.info("Stage 10 already completed with matching fingerprint; skipping (--resume).")
         return {"status": "skipped_resume", "windows": len(idx_df)}
 
+    audio_df = files_df[(files_df["is_audio"]) & (files_df["inventory_status"] == "inventoried")].copy()
     if dry_run:
         return {
             "status": "dry_run",
-            "instances": len(files_df),
+            "instances": len(audio_df),
             "candidate_window_lengths_s": list(ev_cfg.candidate_window_lengths_s),
         }
 
@@ -251,7 +284,7 @@ def run_stage10(
     conc_df = pd.read_parquet(output_resolved / "facts/model_concordance.parquet")
     act_df = pd.read_parquet(output_resolved / "facts/activity_intervals.parquet")
 
-    loc_anns = _load_localized_annotations(config.paths.localized_annotations_manifest, files_df)
+    loc_anns = _load_localized_annotations(config.paths.localized_annotations_manifest, audio_df)
 
     rid_by_iid = {str(r.instance_id): str(r.recording_id) for r in sm_df.itertuples(index=False)}
     sa_by_iid = {str(r["instance_id"]): r for r in sa_df.to_dict(orient="records")}
@@ -275,13 +308,15 @@ def run_stage10(
         for r in neg_df.itertuples(index=False)
     }
 
+    conc_by_pair: dict[tuple[str, str], str] = {}
     rw_exposure_by_iid: dict[str, str] = {}
     for r in conc_df.itertuples(index=False):
         rw_exposure_by_iid[str(r.instance_id)] = str(r.rwandan_exposure)
+        conc_by_pair[(str(r.instance_id), str(r.target_id))] = str(r.concordance_state)
 
     # Index model evidence by instance -> list of intervals
     bn_ev_by_iid: dict[str, list[tuple[float, float, str, float, bool]]] = defaultdict(list)
-    rw_ev_by_iid: dict[str, list[tuple[float, float, str, float]]] = defaultdict(list)
+    rw_ev_by_iid: dict[str, list[tuple[float, float, str, float, bool]]] = defaultdict(list)
     bn_model_name = config.birdnet.model
     rw_model_name = config.rwandan_model.model
     for r in mev_df.itertuples(index=False):
@@ -292,7 +327,7 @@ def run_stage10(
             )
         elif mname == rw_model_name:
             rw_ev_by_iid[str(r.instance_id)].append(
-                (float(r.start_s), float(r.end_s), str(r.target_id), float(r.confidence))
+                (float(r.start_s), float(r.end_s), str(r.target_id), float(r.confidence), bool(r.teacher_padded_evidence_only))
             )
 
     # Index Stage 8 activity intervals by instance
@@ -316,8 +351,11 @@ def run_stage10(
     elig_rows: list[dict[str, Any]] = []
     win_rows: list[dict[str, Any]] = []
     wtl_rows: list[dict[str, Any]] = []
+    swl_rows: list[dict[str, Any]] = []
+    silv_cfg = config.labels.silver_window_policy
 
-    for iid in sorted(files_df["instance_id"].astype(str).tolist()):
+    audio_iids = sorted(audio_df["instance_id"].astype(str).tolist())
+    for iid in audio_iids:
         sa = sa_by_iid[iid]
         rid = rid_by_iid[iid]
         split_role = str(sa["split_role"])
@@ -389,18 +427,24 @@ def run_stage10(
 
                     # Overlapping BirdNET silver evidence (kept strictly separate from truth)
                     bn_max = {"red_billed_quelea": 0.0, "village_weaver": 0.0, "common_bulbul": 0.0}
+                    bn_unpad_max = {"red_billed_quelea": 0.0, "village_weaver": 0.0, "common_bulbul": 0.0}
                     bn_pad_flags: list[bool] = []
                     for ev_s, ev_e, tid, conf, pad_only in bn_list:
                         if min(w_end, ev_e) - max(w_start, ev_s) > 1e-6:
                             if tid in bn_max and conf > bn_max[tid]:
                                 bn_max[tid] = conf
+                            if tid in bn_unpad_max and (not pad_only) and conf > bn_unpad_max[tid]:
+                                bn_unpad_max[tid] = conf
                             bn_pad_flags.append(pad_only)
 
                     rw_max = {"red_billed_quelea": 0.0, "village_weaver": 0.0, "common_bulbul": 0.0}
-                    for ev_s, ev_e, tid, conf in rw_list:
+                    rw_unpad_max = {"red_billed_quelea": 0.0, "village_weaver": 0.0, "common_bulbul": 0.0}
+                    for ev_s, ev_e, tid, conf, pad_only in rw_list:
                         if min(w_end, ev_e) - max(w_start, ev_s) > 1e-6:
                             if tid in rw_max and conf > rw_max[tid]:
                                 rw_max[tid] = conf
+                            if tid in rw_unpad_max and (not pad_only) and conf > rw_unpad_max[tid]:
+                                rw_unpad_max[tid] = conf
 
                     # Overlapping Stage 8 secondary activity tier
                     overlap_sec = 0.0
@@ -415,6 +459,89 @@ def run_stage10(
                                 best_rank = rk
                                 best_tier = a_tier
                     act_frac = min(1.0, overlap_sec / max(1e-6, wl))
+
+                    # Derive Layer 4 Silver Pseudo-Window Label per target strictly within Master Plan safety constraints
+                    silv_states: dict[str, str] = {}
+                    for tid, ws_st, wb, bag_st, cneg in (
+                        ("red_billed_quelea", ws_q, wb_q, bag_q, cneg_q),
+                        ("village_weaver", ws_w, wb_w, bag_w, cneg_w),
+                        ("common_bulbul", ws_b, wb_b, bag_b, cneg_b),
+                    ):
+                        conc_st = conc_by_pair.get((iid, tid), "unknown")
+                        use_bn = bn_unpad_max[tid] if silv_cfg.require_unpadded_model_evidence else bn_max[tid]
+                        use_rw = (
+                            (rw_unpad_max[tid] if silv_cfg.require_unpadded_model_evidence else rw_max[tid])
+                            if (silv_cfg.allow_rwandan_external_support and rw_exp == "external_to_rwandan_training")
+                            else 0.0
+                        )
+                        silv_conf = max(use_bn, use_rw)
+                        silv_src = "none"
+                        silv_mask = 0
+                        if not silv_cfg.enabled:
+                            silv_st = "unknown"
+                            silv_basis = "silver_layer_disabled"
+                        elif bag_st == "1":
+                            # Never promote if padded-only when require_unpadded_model_evidence=True, or if cross-model external disagreement
+                            has_disagreement = conc_st.startswith("disagreement_")
+                            if use_bn >= float(silv_cfg.positive_min_confidence) and not has_disagreement:
+                                silv_st = "1"
+                                silv_src = bn_model_name if use_rw < float(silv_cfg.positive_min_confidence) else f"{bn_model_name}+{rw_model_name}"
+                                silv_basis = "silver_unpadded_model_localized_in_bag_pos"
+                                if (split_role == "train" or not silv_cfg.exclude_locked_test_from_silver_loss) and split_role not in {"locked_test", "excluded"} and formal_status == "permitted" and not is_teacher:
+                                    silv_mask = 1
+                            elif use_rw >= float(silv_cfg.positive_min_confidence) and not has_disagreement:
+                                silv_st = "1"
+                                silv_src = rw_model_name
+                                silv_basis = "silver_unpadded_external_rwandan_in_bag_pos"
+                                if split_role == "train" and formal_status == "permitted" and not is_teacher:
+                                    silv_mask = 1
+                            elif bn_max[tid] >= float(silv_cfg.positive_min_confidence) and bn_unpad_max[tid] < float(silv_cfg.positive_min_confidence):
+                                silv_st = "unknown"
+                                silv_basis = "padded_teacher_evidence_excluded_from_silver_window"
+                            elif has_disagreement:
+                                silv_st = "unknown"
+                                silv_basis = f"cross_model_disagreement_kept_unknown:{conc_st}"
+                            else:
+                                # Non-detection inside bag=1 NEVER creates a confirmed negative '0'!
+                                silv_st = "unknown"
+                                silv_basis = "bag_pos_model_nondetection_kept_unknown"
+                        elif bag_st == "0":
+                            if cneg:
+                                silv_st = "0"
+                                silv_src = "stage5a_weak_neg_stage9_clean"
+                                silv_basis = "weak_bag_negative_clean_unverified_window"
+                                silv_mask = 0
+                            else:
+                                silv_st = "unknown"
+                                silv_basis = "quarantined_or_incomplete_negative_kept_unknown"
+                        else:
+                            silv_st = "unknown"
+                            silv_basis = "bag_unknown_never_pseudo_labeled"
+
+                        silv_states[tid] = silv_st
+                        swl_rows.append(
+                            {
+                                "silver_label_id": make_target_label_id(wid, tid, "silver_window"),
+                                "window_id": wid,
+                                "instance_id": iid,
+                                "target_id": tid,
+                                "split_role": split_role,
+                                "formal_use_status": formal_status,
+                                "is_teacher_only_view": bool(is_teacher),
+                                "bag_state": bag_st,
+                                "verified_window_state": ws_st,
+                                "silver_state": silv_st,
+                                "silver_confidence": float(silv_conf),
+                                "silver_evidence_source": silv_src,
+                                "silver_label_basis": silv_basis,
+                                "concordance_state": conc_st,
+                                "rwandan_exposure": rw_exp,
+                                "activity_peak_tier": best_tier,
+                                "silver_loss_mask": int(silv_mask),
+                                "is_verified_ground_truth": False,
+                                "may_use_for_natural_window_eval": False,
+                            }
+                        )
 
                     win_rows.append(
                         {
@@ -448,6 +575,9 @@ def run_stage10(
                             "window_state_village_weaver": ws_w,
                             "window_state_common_bulbul": ws_b,
                             "window_truth_basis": truth_basis,
+                            "silver_state_red_billed_quelea": silv_states["red_billed_quelea"],
+                            "silver_state_village_weaver": silv_states["village_weaver"],
+                            "silver_state_common_bulbul": silv_states["common_bulbul"],
                             "birdnet_max_conf_red_billed_quelea": bn_max["red_billed_quelea"],
                             "birdnet_max_conf_village_weaver": bn_max["village_weaver"],
                             "birdnet_max_conf_common_bulbul": bn_max["common_bulbul"],
@@ -516,6 +646,9 @@ def run_stage10(
     wtl_df = pd.DataFrame(wtl_rows, columns=[f.name for f in WINDOW_TARGET_LABELS_SCHEMA])
     if len(wtl_df) > 0:
         wtl_df = wtl_df.sort_values(["entity_id", "target_id"]).reset_index(drop=True)
+    swl_df = pd.DataFrame(swl_rows, columns=[f.name for f in SILVER_WINDOW_LABELS_SCHEMA])
+    if len(swl_df) > 0:
+        swl_df = swl_df.sort_values(["window_id", "target_id"]).reset_index(drop=True)
 
     write_parquet(el_df, output_resolved / "policy/window_eligibility.parquet", schema=WINDOW_ELIGIBILITY_SCHEMA)
     write_parquet(
@@ -524,12 +657,15 @@ def run_stage10(
     write_parquet(
         wtl_df, output_resolved / "policy/window_target_labels.parquet", schema=WINDOW_TARGET_LABELS_SCHEMA
     )
+    write_parquet(
+        swl_df, output_resolved / "policy/silver_window_labels.parquet", schema=SILVER_WINDOW_LABELS_SCHEMA
+    )
 
     rep_lines = [
         "# BioCASE Stage 10 Fixed-Hop Window Eligibility & Coverage Report",
         "",
         f"- **No-Padding Rule:** Student windows require `canonical_32k_duration_s >= window_length_s` (no zero-padding/tiling).",
-        f"- **Common-Eligible Instances Across All Student Lengths ({student_lengths}):** {int(el_df[el_df['common_eligible_all_student_lengths']].groupby('instance_id').ngroups) if len(el_df) else 0} / {len(files_df)}",
+        f"- **Common-Eligible Instances Across All Student Lengths ({student_lengths}):** {int(el_df[el_df['common_eligible_all_student_lengths']].groupby('instance_id').ngroups) if len(el_df) else 0} / {len(audio_iids)}",
         f"- **Total Generated Windows (Student + Teacher Views):** {len(idx_df)}",
         f"- **Localized Human Window Truths (`loss_mask=1`):** {int((wtl_df['loss_mask'] == 1).sum()) if len(wtl_df) else 0}",
         f"- **Unlocalized Recording Positives Kept `window_state='unknown'`:** {int(((wtl_df['bag_state'] == '1') & (wtl_df['state'] == 'unknown')).sum()) if len(wtl_df) else 0}",
@@ -547,6 +683,8 @@ def run_stage10(
         "eligibility_rows": len(el_df),
         "windows": len(idx_df),
         "window_target_labels": len(wtl_df),
+        "silver_window_labels": len(swl_df),
+        "silver_positive_train_rows": int((swl_df["silver_loss_mask"] == 1).sum()) if len(swl_df) else 0,
         "common_eligible_instances": int(
             el_df[el_df["common_eligible_all_student_lengths"]].groupby("instance_id").ngroups
         )

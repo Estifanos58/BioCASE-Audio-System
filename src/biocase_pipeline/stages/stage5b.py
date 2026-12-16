@@ -400,10 +400,11 @@ def run_stage5b(
             "contamination_candidates": len(cont_df),
         }
 
+    audio_df = files_df[(files_df["is_audio"]) & (files_df["inventory_status"] == "inventoried")].copy()
     if dry_run:
         return {
             "status": "dry_run",
-            "instances": len(files_df),
+            "instances": len(audio_df),
             "birdnet_enabled": bool(bn_cfg.enabled_only_if_model_contract_verified),
             "rwandan_enabled": bool(rw_cfg.enabled),
         }
@@ -417,7 +418,7 @@ def run_stage5b(
     lbl_df = pd.read_parquet(output_resolved / "policy/target_labels.parquet")
 
     merged = (
-        files_df[["instance_id", "relative_path"]]
+        audio_df[["instance_id", "relative_path"]]
         .merge(sm_df[["instance_id", "recording_id", "source_dataset"]], on="instance_id", how="left")
         .merge(dec_df[["instance_id", "decode_status"]], on="instance_id", how="left")
         .merge(meas_df[["instance_id", "native_sample_rate_hz", "channels"]], on="instance_id", how="left")
@@ -870,7 +871,7 @@ def run_stage5b(
     # Build cross-model concordance and target contamination tables
     conc_rows: list[dict[str, Any]] = []
     cont_rows: list[dict[str, Any]] = []
-    for iid in sorted(files_df["instance_id"].astype(str).tolist()):
+    for iid in sorted(audio_df["instance_id"].astype(str).tolist()):
         for t in target_ids:
             bag_state, weak_neg_elig = weak_map.get((iid, t), ("unknown", False))
             bn = bn_stats[(iid, t)]

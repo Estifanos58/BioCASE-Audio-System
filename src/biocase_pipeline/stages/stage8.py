@@ -300,9 +300,10 @@ def run_stage8(
         LOGGER.info("Stage 8 already completed with matching fingerprint; skipping (--resume).")
         return {"status": "skipped_resume", "summaries": len(sum_df)}
 
+    audio_df = files_df[(files_df["is_audio"]) & (files_df["inventory_status"] == "inventoried")].copy()
     can_df = pd.read_parquet(output_resolved / "facts/canonical_audio_manifest.parquet")
     if dry_run:
-        return {"status": "dry_run", "instances": len(files_df)}
+        return {"status": "dry_run", "instances": len(audio_df)}
 
     mark_stage_started(output_resolved, "8", run_id)
 
@@ -317,7 +318,7 @@ def run_stage8(
     interval_rows: list[dict[str, Any]] = []
     summary_rows: list[dict[str, Any]] = []
 
-    for iid in sorted(files_df["instance_id"].astype(str).tolist()):
+    for iid in sorted(audio_df["instance_id"].astype(str).tolist()):
         can_rec = best_can_by_iid.get(iid)
         if can_rec is None:
             summary_rows.append(

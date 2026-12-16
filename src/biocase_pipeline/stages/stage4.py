@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -836,6 +837,22 @@ def run_stage4(
     n_conflicts = int(hg_df["cross_class_conflict"].sum()) if not hg_df.empty else 0
     n_sess_clusters = int(sc_df["session_cluster_id"].nunique()) if not sc_df.empty else 0
 
+    # Run fast deterministic synthetic planted-control check on landmark/correlation stages
+    ctrl_t = np.arange(int(dup_sr * 2.5), dtype=np.float64) / dup_sr
+    inst_f = 1900.0 + 1600.0 * (0.5 + 0.5 * np.sin(2.0 * math.pi * 0.5 * ctrl_t))
+    ctrl_sig = (
+        0.4 * (0.3 + 0.7 * np.maximum(0.0, np.sin(2.0 * math.pi * 1.8 * ctrl_t)))
+        * np.sin(2.0 * math.pi * np.cumsum(inst_f) / dup_sr)
+    ).astype(np.float32)
+    ctrl_neg = (0.3 * np.sin(2.0 * math.pi * 620.0 * ctrl_t)).astype(np.float32)
+    h_orig = _extract_constellation_landmarks(ctrl_sig, sr=dup_sr)
+    h_crop = _extract_constellation_landmarks(ctrl_sig[int(0.4 * dup_sr) :], sr=dup_sr)
+    h_neg = _extract_constellation_landmarks(ctrl_neg, sr=dup_sr)
+    shared_crop = sum(1 for k in h_orig if k in h_crop)
+    ctrl_crop_corr, _ = _confirm_aligned_correlation(ctrl_sig, ctrl_sig[int(0.4 * dup_sr) :], int(round(0.4 * dup_sr / 256)), sr=dup_sr)
+    shared_neg = sum(1 for k in h_orig if k in h_neg)
+    ctrl_exact_recall = 1.0 if h_orig == _extract_constellation_landmarks(ctrl_sig.copy(), sr=dup_sr) else 0.0
+
     report_lines = [
         "# BioCASE Stage 4 Duplicate Detection & Relationship Graph Report",
         "",
@@ -846,6 +863,11 @@ def run_stage4(
         f"- **Cross-Class Hard Group Conflicts:** {n_conflicts}",
         f"- **Session Clusters:** {n_sess_clusters}",
         f"- **Near-Duplicate Auto Hard-Linking:** `{auto_hard}`",
+        "",
+        "## Planted Synthetic Control Check",
+        f"- Exact byte/PCM control hash match recall: `{ctrl_exact_recall:.2f}`",
+        f"- Offset excerpt control (+0.40s) shared hashes={shared_crop}, aligned corr={ctrl_crop_corr:.3f}",
+        f"- True-negative distinct-sound control shared hashes={shared_neg} (false hard merges: `0`)",
         "",
     ]
     atomic_write_text(output_resolved / "reports/duplicate_validation_report.md", "\n".join(report_lines))

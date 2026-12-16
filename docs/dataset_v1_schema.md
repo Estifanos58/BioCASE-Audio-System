@@ -1,7 +1,7 @@
 # BioCASE Dataset v1 — Schema Reference & Methodological Extensions
 
 **Specification version:** `1.4`  
-**Pipeline coverage:** Stages `0–10` (Pass A1 + Pass A2 indexing & evidence layers)
+**Pipeline coverage:** Stages `0–13` (complete Pass A1 + Pass A2 implementation)
 
 For full upstream requirements and freeze rules, see [docs/MASTER_PLAN_v1.4.md](file:///d:/Thesis/BioCASE-Audio-System/docs/MASTER_PLAN_v1.4.md) and [docs/BioCASE_Dataset_Preparation_Pipeline_Master_Plan_v1.4.md](file:///d:/Thesis/BioCASE-Audio-System/docs/BioCASE_Dataset_Preparation_Pipeline_Master_Plan_v1.4.md).
 
@@ -23,9 +23,10 @@ For full upstream requirements and freeze rules, see [docs/MASTER_PLAN_v1.4.md](
 - `facts/soft_group_attributes.parquet`: non-merging soft overlap diagnostics (including RW weak date overlaps and unpromoted near-duplicates).
 
 ### Stage 5a (`src/biocase_pipeline/stages/stage5a.py`)
-- `facts/label_evidence.parquet`: normalized pre-model evidence rows from folder category, source primary label, `also_species`, and ESC-50 taxonomy (`ESC50_BIRD_CLASSES` separated from non-bird environmental classes).
+- `facts/label_evidence.parquet`: normalized pre-model evidence rows from folder category, source primary label, `also_species`, and ESC-50 taxonomy (specific avian taxa `1 rooster`, `6 hen`, `9 crow` separated from non-bird environmental classes and generic `14 chirping_birds`, which remains `unknown` and never enters weak negatives).
 - `facts/canonical_label_map.parquet`: per-instance summary (`folder_category`, `source_site`, `source_label`, `also_species`, `mapped_targets_positive`, `auxiliary_nature`, `has_label_conflict`).
 - `policy/target_labels.parquet`: recording-level three-state supervision (`state` in `{"1", "0", "unknown"}`), nullable `label_weight` (`None`), `weight_policy = "unset_downstream"`, `loss_mask`, `weak_negative_eligible`, `eval_label_basis`.
+- `policy/training_label_contract.yaml`: machine-readable summary of Layer 1 contract constraints.
 - `policy/review_items.parquet`: queued folder-vs-source or cross-class hard-group conflicts held at `"unknown"`.
 
 ### Stage 6 (`src/biocase_pipeline/stages/stage6.py`)
@@ -54,8 +55,23 @@ For full upstream requirements and freeze rules, see [docs/MASTER_PLAN_v1.4.md](
 
 ### Stage 10 (`src/biocase_pipeline/stages/stage10.py`)
 - `policy/window_eligibility.parquet`: no-padding eligibility across student window lengths (`1.0, 1.5, 2.0, 3.0 s`) and optional `5.0 s` teacher view, including `common_eligible_all_student_lengths`.
-- `policy/evaluation_window_index.parquet`: fixed-hop (`0.5 * L`) unpadded windows carrying strictly separated columns for `bag_state_*`, `clean_weak_neg_*`, `window_state_*` (`"unknown"` unless independent `paths.localized_annotations_manifest` covers the interval), `birdnet_max_conf_*`, `rwandan_max_conf_*`, and `activity_peak_tier`.
-- `policy/window_target_labels.parquet`: normalized `{1, 0, unknown}` window target label table (`loss_mask = 1` only when human-localized and `formal_use_status == "permitted"`, `label_weight = None`, `weight_policy = "unset_downstream"`).
+- `policy/evaluation_window_index.parquet`: fixed-hop (`0.5 * L`) unpadded windows carrying strictly separated columns for `bag_state_*`, `clean_weak_neg_*`, `window_state_*` (`"unknown"` unless independent `paths.localized_annotations_manifest` covers the interval), `silver_state_*`, `birdnet_max_conf_*`, `rwandan_max_conf_*`, and `activity_peak_tier`.
+- `policy/window_target_labels.parquet`: normalized `{1, 0, unknown}` Layer 2 verified window target label table (`loss_mask = 1` only when human-localized and `formal_use_status == "permitted"`, `label_weight = None`, `weight_policy = "unset_downstream"`).
+- `policy/silver_window_labels.parquet`: normalized Layer 4 silver pseudo-window labels (`silver_state` in `{"1", "0", "unknown"}`, `is_verified_ground_truth = False`, `may_use_for_natural_window_eval = False`, `silver_loss_mask = 1` strictly for unpadded external-model-localized candidates inside permitted `train` positive bags with zero disagreement; `locked_test` and non-detections always masked `0` / `"unknown"`).
+
+### Stage 11 (`src/biocase_pipeline/stages/stage11.py`)
+- `facts/shortcut_features.parquet`: technical metadata, expanded source identifiers, and non-learned low-activity (`inactive_or_uncertain`) 8-band LTAS / spectral centroid / flatness features.
+- `facts/shortcut_probe_results.parquet`: grouped CV (`GroupKFold(split_group_id)`) and held-out-source transfer probe results (`balanced_accuracy`, `macro_f1`, chance baseline, or `infeasible_insufficient_independent_groups`).
+- `reports/source_confounding_report.md`: source/class confounding audit without fabricated numerical build cutoffs.
+
+### Stage 12 (`src/biocase_pipeline/stages/stage12.py`)
+- `policy/augmentation_config.yaml`: deterministic split-aware augmentation recipe (`random_seed`, class-independent transform bounds, `synthetic_constructed` / `unverified` foreground claims).
+- `derived/augmentation_pool_manifest.parquet`: foreground & clean background source pool strictly restricted to `split_role == "train"` & `formal_use_status == "permitted"` (`materialize_audio_copy = False` by default).
+- `reports/augmentation_policy.md`.
+
+### Stage 13 (`src/biocase_pipeline/stages/stage13.py`)
+- `release/release_validation.json` & `release/final_audit_report.md`: automated structural gate verification covering source immutability, PK uniqueness, audio-only FK integrity, split exclusivity & formal-use gating, `{1, 0, unknown}` + silver non-fabrication contracts, canonical WAV SHA-256 checksums, no-padding windows, and augmentation split safety.
+- `release/dataset_card.md`, `release/limitations_and_claims.md`, `release/dataset_v1_schema.md`, `release/release_manifest.json`, `release/checksums.sha256`.
 
 ---
 

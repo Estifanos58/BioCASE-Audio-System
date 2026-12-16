@@ -286,6 +286,8 @@ def run_stage6(
             blockers.append(f"split fractions sum to {frac_sum:.6f}, expected 1.0")
     if sp.random_seed is None:
         blockers.append("splits.random_seed must be set (non-null)")
+    if sp.development_fold_count is None or int(sp.development_fold_count) < 2:
+        blockers.append("splits.development_fold_count must be set and >= 2 before freeze")
     if infeasible_eligible_groups:
         blockers.append(
             f"grouping_infeasible: {len(infeasible_eligible_groups)} oversized component(s) violate component_guard"
@@ -363,14 +365,16 @@ def run_stage6(
             sg_role[sg_id] = best_role
             role_counts[best_role] += m_cnt
 
-    # Assign development folds for train + validation groups
-    k_folds = int(sp.development_fold_count) if sp.development_fold_count else 0
+    # Assign target-stratified grouped development folds for train + validation groups
+    k_folds = int(sp.development_fold_count)
     sg_fold: dict[str, int] = {}
-    if k_folds > 0:
-        dev_groups = [sg for sg, r in sorted(sg_role.items()) if r in {"train", "validation"}]
-        rng.shuffle(dev_groups)
-        for i, sg in enumerate(dev_groups):
-            sg_fold[sg] = i % k_folds
+    fold_cursor = 0
+    for key in sorted(strata.keys()):
+        dev_in_stratum = [sg for sg in strata[key] if sg_role.get(sg) in {"train", "validation"}]
+        rng.shuffle(dev_in_stratum)
+        for sg in dev_in_stratum:
+            sg_fold[sg] = fold_cursor % k_folds
+            fold_cursor += 1
 
     # Detect soft / RW cross-split candidate edges crossing train/val and locked_test
     cross_cand_rows: list[dict[str, Any]] = []

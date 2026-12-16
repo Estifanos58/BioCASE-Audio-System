@@ -24,9 +24,12 @@ from biocase_pipeline.stages.stage7 import run_stage7
 from biocase_pipeline.stages.stage8 import run_stage8
 from biocase_pipeline.stages.stage9 import run_stage9
 from biocase_pipeline.stages.stage10 import run_stage10
+from biocase_pipeline.stages.stage11 import run_stage11
+from biocase_pipeline.stages.stage12 import run_stage12
+from biocase_pipeline.stages.stage13 import run_stage13
 
 PREFREEZE_STAGES = ("0", "1", "2", "3", "4", "5a")
-POSTFREEZE_STAGES = ("6", "7", "5b", "8", "9", "10")
+POSTFREEZE_STAGES = ("6", "7", "5b", "8", "9", "10", "11", "12", "13")
 IMPLEMENTED_STAGES = (*PREFREEZE_STAGES, *POSTFREEZE_STAGES)
 
 
@@ -53,14 +56,14 @@ def main() -> None:
 
 
 @main.command("run")
-@click.option("--profile", type=click.Choice(["local"]), default="local", show_default=True)
+@click.option("--profile", type=click.Choice(["local", "kaggle-evidence"]), default="local", show_default=True)
 @click.option("--config", "config_path", type=click.Path(path_type=Path), required=True)
 @click.option(
     "--stage",
     "stage_key",
     type=str,
     default=None,
-    help="Run a specific stage (0, 1, 2, 3, 4, 5a, 6, 7, 5b, 8, 9, or 10). Omit to run pipeline pass.",
+    help="Run a specific stage (0, 1, 2, 3, 4, 5a, 6, 7, 5b, 8, 9, 10, 11, 12, or 13). Omit to run pipeline pass.",
 )
 @click.option(
     "--pass",
@@ -85,10 +88,14 @@ def run_cmd(
     batch_size: int,
     workers: int,
 ) -> None:
-    """Execute BioCASE Dataset Preparation Stages 0-10."""
+    """Execute BioCASE Dataset Preparation Stages 0-13."""
     cfg, raw_cfg = load_config(config_path)
 
-    if stage_key is not None:
+    if profile == "kaggle-evidence":
+        if stage_key is not None and stage_key != "5b":
+            raise click.UsageError("Profile 'kaggle-evidence' may only execute Stage '5b' against frozen manifests.")
+        stages_to_run = ["5b"]
+    elif stage_key is not None:
         if stage_key == "5":
             raise click.UsageError("Stage '5' is ambiguous/invalid; use '5a' or '5b'.")
         if stage_key not in IMPLEMENTED_STAGES:
@@ -195,6 +202,18 @@ def run_cmd(
             )
         elif st == "10":
             res = run_stage10(
+                cfg, run_id=run_id, config_hash=config_hash, dry_run=dry_run, resume=resume, verify_only=verify_only
+            )
+        elif st == "11":
+            res = run_stage11(
+                cfg, run_id=run_id, config_hash=config_hash, dry_run=dry_run, resume=resume, verify_only=verify_only
+            )
+        elif st == "12":
+            res = run_stage12(
+                cfg, run_id=run_id, config_hash=config_hash, dry_run=dry_run, resume=resume, verify_only=verify_only
+            )
+        elif st == "13":
+            res = run_stage13(
                 cfg, run_id=run_id, config_hash=config_hash, dry_run=dry_run, resume=resume, verify_only=verify_only
             )
         else:
