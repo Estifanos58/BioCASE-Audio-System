@@ -2,7 +2,7 @@
 
 **Version:** 1.4  
 **Date:** 15 December 2026  
-**Input root:** `D:\Thesis\dataset`  
+**Input root:** `D:\Thesis\BioCASE-Audio-System\dataset`  
 **Output root:** `D:\Thesis\biocase_dataset_v1`  
 **Companion research plan:** `MASTER_PLAN_v1.4.md`  
 **Release target:** BioCASE Dataset v1
@@ -11,7 +11,7 @@
 
 ## 1. Purpose and boundaries
 
-Build one reproducible, bounded-memory pipeline that inventories and prepares the complete unified BioCASE corpus for model development. The active input is the single root `D:\Thesis\dataset`, which contains the current audio collection arranged into species/sound-category folders.
+Build one reproducible, bounded-memory pipeline that inventories and prepares the complete unified BioCASE corpus for model development. The active input is the single root `D:\Thesis\BioCASE-Audio-System\dataset`, which contains the current audio collection arranged into species/sound-category folders.
 
 The pipeline must preserve source files, discover the actual download-site provenance of individual recordings, validate audio integrity, identify duplicate/related recordings, preserve recording-level label uncertainty, freeze leakage-aware groups and splits, produce canonical audio and evaluation indexes, measure source/class shortcuts, and publish a versioned dataset release.
 
@@ -66,7 +66,7 @@ Every verified source record carries `formal_use_status`: `permitted`, `pending`
 
 ### 3.1 Active input root
 
-`D:\Thesis\dataset` is the one active root. Its current folders are source-provided species/sound categories. Keep the relative folder path and original label as immutable facts. Never rename or reorganize the source tree during pipeline execution.
+`D:\Thesis\BioCASE-Audio-System\dataset` is the one active root. Its current folders are source-provided species/sound categories. Keep the relative folder path and original label as immutable facts. Never rename or reorganize the source tree during pipeline execution.
 
 ### 3.2 Audit snapshot
 
@@ -205,7 +205,7 @@ If a fixed teacher requires longer input than the original clip, any padding is 
 
 ### Stage 0 — Run initialization and root registration
 
-- Validate that `primary_root` resolves to `D:\Thesis\dataset` or an explicitly approved equivalent.
+- Validate that `primary_root` resolves to `D:\Thesis\BioCASE-Audio-System\dataset` or an explicitly approved equivalent.
 - Register exactly one active input root with a stable `root_id`.
 - Confirm the output root is outside the input root; reject nested output paths.
 - Check available disk space, config schema/version, package versions and safe-resume state.

@@ -1,7 +1,7 @@
 # BioCASE Dataset v1 — Schema and Configuration Approval Brief
 
 **Specification version:** 1.4  
-**Input:** `D:\Thesis\dataset` (one unified corpus)  
+**Input:** `D:\Thesis\BioCASE-Audio-System\dataset` (one unified corpus)  
 **Release target:** `BioCASE Dataset v1`
 
 ## Purpose
@@ -34,7 +34,7 @@ All child tables must declare foreign keys. Use explicit types, units, nullabili
 
 ## Configuration requirements
 
-- One active input root only: `D:/Thesis/dataset`.
+- One active input root only: `D:/Thesis/BioCASE-Audio-System/dataset`.
 - Output path must be outside the input root.
 - Formal split eligibility: `formal_use_status=permitted` only.
 - Label weights: null; `weight_policy=unset_downstream`.

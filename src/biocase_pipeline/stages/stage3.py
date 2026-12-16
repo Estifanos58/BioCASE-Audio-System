@@ -71,6 +71,7 @@ SOURCE_METADATA_SCHEMA = pa.schema(
         ("has_embedded_tags", pa.bool_()),
         ("has_sidecar_metadata", pa.bool_()),
         ("license", pa.string()),
+        ("license_url", pa.string()),
         ("attribution", pa.string()),
         ("provenance_method", pa.string()),
         ("provenance_confidence", pa.float64()),
@@ -109,6 +110,7 @@ LICENSE_ATTRIBUTION_SCHEMA = pa.schema(
         ("source_site", pa.string()),
         ("source_dataset", pa.string()),
         ("license", pa.string()),
+        ("license_url", pa.string()),
         ("attribution", pa.string()),
         ("formal_use_status", pa.string()),
         ("formal_use_evidence", pa.string()),
@@ -196,7 +198,6 @@ def _load_sidecar_index(files_df: pd.DataFrame, primary_root: Path) -> dict[str,
             if ext == ".json":
                 payload = json.loads(spath.read_text(encoding="utf-8"))
                 if isinstance(payload, dict):
-                    # Check if this is a per-file sidecar (e.g. foo.wav.json or foo.json)
                     stem_key = rel[:-5] if rel.endswith(".json") else rel
                     index[stem_key] = payload
                     if "relative_path" in payload:
@@ -259,12 +260,27 @@ def _lookup_sidecar(
     )
 
 
+def _record_if_conflict(
+    field_name: str,
+    val_a: str | None,
+    val_b: str | None,
+    evidence_parts: list[str],
+) -> bool:
+    """Return True and log evidence if two non-empty metadata values disagree."""
+    if not val_a or not val_b:
+        return False
+    if val_a.strip().lower() != val_b.strip().lower():
+        evidence_parts.append(f"conflict:{field_name}({val_a!r}!={val_b!r})")
+        return True
+    return False
+
+
 def _resolve_provenance_one(
     row: pd.Series,
     file_path: Path,
     sidecar_index: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
-    """Identify source provenance from file-level and sidecar evidence only."""
+    """Identify source provenance from file-level and sidecar evidence without hiding conflicts."""
     instance_id = str(row["instance_id"])
     content_id = str(row["content_id"])
     rel_path = str(row["relative_path"])
@@ -285,9 +301,37 @@ def _resolve_provenance_one(
     esc_match = ESC50_FILENAME_RE.search(filename)
     rw_match = RW_FILENAME_RE.search(filename)
 
-    source_site = str(sidecar.get("source_site") or "unknown")
-    source_dataset = str(sidecar.get("source_dataset") or "unknown")
-    source_recording_id: str | None = sidecar.get("source_recording_id")
+    # Extract embedded metadata fields independently before reconciliation
+    emb_label = tags.get("TIT2") or tags.get("RIFF_INFO:INAM") or None
+    emb_recordist = tags.get("TPE1") or tags.get("RIFF_INFO:IART") or None
+    emb_date = tags.get("RIFF_INFO:ICRD") or None
+    emb_tcop = tags.get("TCOP") or tags.get("RIFF_INFO:ICOP") or None
+    emb_wcop = tags.get("WCOP") or None
+
+    license_url: str | None = sidecar.get("license_url")
+    if emb_wcop:
+        if URL_RE.search(emb_wcop):
+            license_url = license_url or emb_wcop
+        elif not emb_tcop:
+            emb_tcop = emb_wcop
+
+    emb_license: str | None = None
+    for cand in (emb_tcop or "", emb_wcop or "", comm_str):
+        m_cc = CC_LICENSE_RE.search(cand)
+        if m_cc:
+            emb_license = m_cc.group(1)
+            break
+
+    sc_site = str(sidecar.get("source_site") or "") or None
+    sc_dataset = str(sidecar.get("source_dataset") or "") or None
+    sc_rec_id = str(sidecar.get("source_recording_id") or "") or None
+    sc_label = str(sidecar.get("source_label") or "") or None
+    sc_recordist = str(sidecar.get("recordist") or "") or None
+    sc_license = str(sidecar.get("license") or "") or None
+
+    source_site = sc_site or "unknown"
+    source_dataset = sc_dataset or "unknown"
+    source_recording_id: str | None = sc_rec_id
     parent_recording_id: str | None = sidecar.get("parent_recording_id")
     raw_source_tag: str | None = None
     raw_filename_token: str | None = None
@@ -297,14 +341,14 @@ def _resolve_provenance_one(
     esc50_class_id: int | None = None
     source_page_url: str | None = sidecar.get("source_page_url")
     source_file_url: str | None = sidecar.get("source_file_url")
-    source_label: str | None = sidecar.get("source_label") or tags.get("TIT2") or tags.get("RIFF_INFO:INAM") or None
-    recordist: str | None = sidecar.get("recordist") or tags.get("TPE1") or tags.get("RIFF_INFO:IART") or None
-    recording_date: str | None = sidecar.get("recording_date") or tags.get("RIFF_INFO:ICRD") or None
+    source_label: str | None = sc_label or emb_label
+    recordist: str | None = sc_recordist or emb_recordist
+    recording_date: str | None = sidecar.get("recording_date") or emb_date
     locality: str | None = sidecar.get("locality") or None
     vocalization_type: str | None = sidecar.get("vocalization_type") or None
     also_species: str | None = sidecar.get("also_species") or None
-    license_str = str(sidecar.get("license") or "unknown")
-    attribution: str | None = sidecar.get("attribution") or tags.get("WCOP") or tags.get("RIFF_INFO:ICOP") or None
+    license_str = sc_license or emb_license or "unknown"
+    attribution: str | None = sidecar.get("attribution") or emb_tcop or emb_wcop or None
     provenance_method = "unresolved"
     provenance_confidence = 0.0
     evidence_detail_parts: list[str] = []
@@ -312,27 +356,40 @@ def _resolve_provenance_one(
     formal_use_evidence = "no_verified_license_or_owner_decision"
     conflict_flag = False
 
+    # Detect conflicts between sidecar and embedded tags
+    if _record_if_conflict("source_label", sc_label, emb_label, evidence_detail_parts):
+        conflict_flag = True
+    if _record_if_conflict("recordist", sc_recordist, emb_recordist, evidence_detail_parts):
+        conflict_flag = True
+    if _record_if_conflict("license", sc_license, emb_license, evidence_detail_parts):
+        conflict_flag = True
+
     if has_sidecar:
         evidence_detail_parts.append("sidecar_manifest")
-        if source_site != "unknown":
+        if sc_site and sc_site != "unknown":
             provenance_method = "sidecar_manifest"
             provenance_confidence = 0.95
 
     if xc_fn_match or xc_url_match or talb == "xeno-canto":
-        source_site = "xeno-canto"
-        source_dataset = "xeno-canto"
-        fn_id = xc_fn_match.group(1) if xc_fn_match else None
-        tag_id = xc_url_match.group(1) if xc_url_match else None
-
-        if fn_id and tag_id and fn_id != tag_id:
+        if _record_if_conflict("source_site", sc_site, "xeno-canto", evidence_detail_parts):
             conflict_flag = True
-            source_recording_id = f"XC{fn_id}"
-            evidence_detail_parts.append(f"conflict_xc_id:fn=XC{fn_id},tag=XC{tag_id}")
         else:
-            xc_num = fn_id or tag_id
-            if xc_num:
-                source_recording_id = f"XC{xc_num}"
-                source_page_url = f"https://xeno-canto.org/{xc_num}"
+            source_site = "xeno-canto"
+            source_dataset = "xeno-canto"
+
+        fn_id = f"XC{xc_fn_match.group(1)}" if xc_fn_match else None
+        tag_id = f"XC{xc_url_match.group(1)}" if xc_url_match else None
+
+        if _record_if_conflict("source_recording_id", fn_id, tag_id, evidence_detail_parts):
+            conflict_flag = True
+        if _record_if_conflict("source_recording_id", sc_rec_id, fn_id or tag_id, evidence_detail_parts):
+            conflict_flag = True
+
+        xc_id = fn_id or tag_id or sc_rec_id
+        if xc_id:
+            source_recording_id = xc_id
+            if xc_id.upper().startswith("XC"):
+                source_page_url = source_page_url or f"https://xeno-canto.org/{xc_id[2:]}"
 
         if fn_id and (tag_id or talb == "xeno-canto"):
             provenance_method = "embedded_id3_and_filename_id"
@@ -355,19 +412,14 @@ def _resolve_provenance_one(
             also_species = also_species or parsed["also_species"]
 
         if license_str == "unknown":
-            # Check if CC license appears in tags/comments
-            tag_blob = " ".join(tags.values())
-            cc_match = CC_LICENSE_RE.search(tag_blob)
-            if cc_match:
-                license_str = cc_match.group(1)
-                formal_use_status = "pending"
-                formal_use_evidence = f"license_tag_detected:{license_str}"
-            else:
-                license_str = "unresolved_requires_xeno_canto_api_or_page_check"
-                formal_use_status = "unknown"
-                formal_use_evidence = (
-                    "xeno-canto per-recording CC license not embedded in file; requires API/page verification"
-                )
+            license_str = "unresolved_requires_xeno_canto_api_or_page_check"
+            formal_use_status = "unknown"
+            formal_use_evidence = (
+                "xeno-canto per-recording CC license not embedded in file; requires API/page verification"
+            )
+        elif emb_license and not sc_license:
+            formal_use_status = "pending"
+            formal_use_evidence = f"embedded_license_detected:{emb_license}"
 
     elif esc_match:
         fold_s, clip_id, take_s, class_s = esc_match.groups()
@@ -376,24 +428,36 @@ def _resolve_provenance_one(
         esc50_take = take_s.upper()
         esc50_class_id = int(class_s)
 
-        source_site = "github_karolpiczak_esc50"
-        source_dataset = "ESC-50"
-        source_recording_id = f"{fold_s}-{clip_id}-{take_s}-{class_s}"
-        parent_recording_id = f"freesound:{clip_id}"
-        source_page_url = f"https://freesound.org/s/{clip_id}/"
+        if _record_if_conflict("source_site", sc_site, "github_karolpiczak_esc50", evidence_detail_parts):
+            conflict_flag = True
+        else:
+            source_site = "github_karolpiczak_esc50"
+            source_dataset = "ESC-50"
+
+        esc_rec_id = f"{fold_s}-{clip_id}-{take_s}-{class_s}"
+        if _record_if_conflict("source_recording_id", sc_rec_id, esc_rec_id, evidence_detail_parts):
+            conflict_flag = True
+        else:
+            source_recording_id = esc_rec_id
+
+        parent_recording_id = parent_recording_id or f"freesound:{clip_id}"
+        source_page_url = source_page_url or f"https://freesound.org/s/{clip_id}/"
         provenance_method = "filename_source_tag_and_official_esc50_pattern"
-        provenance_confidence = 0.95
+        provenance_confidence = 0.95 if not conflict_flag else 0.60
         evidence_detail_parts.append(
             f"filename_esc50_pattern:fold={esc50_fold},freesound_id={clip_id},take={esc50_take},class={esc50_class_id}"
         )
-        license_str = (
-            "CC BY-NC 4.0 (ESC-50 dataset compilation; individual Freesound clips carry CC0/CC BY/CC BY-NC)"
-        )
-        attribution = "Karol J. Piczak / ESC-50 contributors (https://github.com/karolpiczak/ESC-50)"
-        formal_use_status = "pending"
-        formal_use_evidence = (
-            "ESC-50 compilation is CC BY-NC 4.0 (compatible with non-commercial thesis use with attribution)"
-        )
+        if not sc_license:
+            license_str = (
+                "CC BY-NC 3.0 (ESC-50 dataset compilation; individual Freesound clips may carry different licenses)"
+            )
+        attribution = attribution or "Karol J. Piczak / ESC-50 contributors (https://github.com/karolpiczak/ESC-50)"
+        if formal_use_status == "unknown":
+            formal_use_status = "pending"
+            formal_use_evidence = (
+                "ESC-50 compilation is CC BY-NC 3.0 (compatible with non-commercial thesis use with attribution; "
+                "individual Freesound clip licenses vary)"
+            )
 
     elif rw_match:
         ds_tag = rw_match.group(1).lower()
@@ -402,34 +466,41 @@ def _resolve_provenance_one(
         if source_site == "unknown":
             source_dataset = "unknown"
             provenance_method = "filename_raw_tag_unresolved_site"
-            provenance_confidence = 0.25
-            evidence_detail_parts.append(f"raw_filename_tag={ds_tag};no_embedded_tags_or_url")
-            license_str = "unknown"
-            formal_use_status = "unknown"
-            formal_use_evidence = (
-                f"raw filename tag '{ds_tag}' is not a verified source site or dataset; provenance unresolved"
-            )
+            provenance_confidence = 0.25 if not has_tags else 0.35
+            if has_tags:
+                evidence_detail_parts.append(f"raw_filename_tag={ds_tag};embedded_tags_present_without_verified_site")
+            else:
+                evidence_detail_parts.append(f"raw_filename_tag={ds_tag};no_embedded_tags_detected")
+            if emb_license:
+                license_str = emb_license
+                formal_use_evidence = f"raw_filename_tag={ds_tag};embedded_license={emb_license}"
+            else:
+                formal_use_evidence = (
+                    f"raw filename tag '{ds_tag}' is not a verified source site or dataset; provenance unresolved"
+                )
 
     else:
-        # Check embedded tags/WAV INFO for any URL or license even without filename pattern
         tag_blob = " ".join(tags.values())
         url_match = URL_RE.search(tag_blob)
-        cc_match = CC_LICENSE_RE.search(tag_blob)
         if url_match:
             source_page_url = source_page_url or url_match.group(0)
             evidence_detail_parts.append(f"embedded_url:{source_page_url}")
-        if cc_match and license_str == "unknown":
-            license_str = cc_match.group(1)
-            evidence_detail_parts.append(f"embedded_license:{license_str}")
-        if has_tags:
+        if emb_license:
+            evidence_detail_parts.append(f"embedded_license:{emb_license}")
+        if has_tags and source_site == "unknown":
             evidence_detail_parts.append("embedded_tags_present_without_verified_site")
             provenance_method = "embedded_tags_unresolved_site"
             provenance_confidence = 0.20
-        elif not has_sidecar:
+        elif not has_sidecar and source_site == "unknown":
             provenance_method = "unresolved"
             provenance_confidence = 0.0
-            evidence_detail_parts.append("no_source_tag_in_filename_and_no_embedded_tags")
+            evidence_detail_parts.append("no_source_tag_in_filename_and_no_embedded_tags_detected")
             formal_use_evidence = "no source provenance or license evidence in file"
+
+    if emb_wcop:
+        evidence_detail_parts.append(f"WCOP={emb_wcop}")
+    if emb_tcop:
+        evidence_detail_parts.append(f"TCOP={emb_tcop}")
 
     recording_id, rec_basis = make_recording_id(source_site, source_recording_id, content_id)
 
@@ -460,6 +531,7 @@ def _resolve_provenance_one(
         "has_embedded_tags": has_tags,
         "has_sidecar_metadata": has_sidecar,
         "license": license_str,
+        "license_url": license_url,
         "attribution": attribution,
         "provenance_method": provenance_method,
         "provenance_confidence": float(provenance_confidence),
@@ -474,6 +546,7 @@ def _build_provenance_report(meta_df: pd.DataFrame) -> str:
     total = len(meta_df)
     resolved_site = int((meta_df["source_site"] != "unknown").sum()) if total else 0
     unresolved_site = total - resolved_site
+    conflicts = int(meta_df["provenance_conflict_flag"].sum()) if total else 0
 
     lines = [
         "# BioCASE Stage 3 Provenance, Metadata & Licensing Report",
@@ -481,6 +554,7 @@ def _build_provenance_report(meta_df: pd.DataFrame) -> str:
         f"- **Total Audio Instances Audited:** {total}",
         f"- **Identified Download Site (`source_site != unknown`):** {resolved_site}",
         f"- **Unresolved Download Site (`source_site == unknown`):** {unresolved_site}",
+        f"- **Provenance Conflicts Flagged:** {conflicts}",
         "",
         "## Source Site Breakdown",
         "",
@@ -526,10 +600,13 @@ def run_stage3(
     files_path = output_resolved / "facts/files.parquet"
 
     if verify_only:
-        verify_stage_checksums(output_resolved, "3")
         if not files_path.exists():
             raise FileNotFoundError("facts/files.parquet missing during Stage 3 verify-only.")
         files_df = pd.read_parquet(files_path)
+        files_sig = compute_files_signature(files_df)
+        expected_fp = {"files_signature": files_sig, "config_hash": config_hash}
+        verify_stage_checksums(output_resolved, "3", expected_fingerprints=expected_fp)
+
         expected_ids = set(
             files_df.loc[(files_df["is_audio"]) & (files_df["inventory_status"] == "inventoried"), "instance_id"]
         )
@@ -543,10 +620,16 @@ def run_stage3(
             raise AssertionError("source_metadata.parquet PK is not unique!")
         if not lic_df["source_metadata_id"].is_unique:
             raise AssertionError("license_attribution.parquet PK is not unique!")
-        if set(sm_df["instance_id"]) != expected_ids or set(rec_df["instance_id"]) != expected_ids:
+        if (
+            set(sm_df["instance_id"]) != expected_ids
+            or set(rec_df["instance_id"]) != expected_ids
+            or set(lic_df["instance_id"]) != expected_ids
+        ):
             raise AssertionError("Stage 3 instance_id set does not match Stage 1 audio files!")
-        if len(unres_df) != int((sm_df["source_site"] == "unknown").sum()):
-            raise AssertionError("unresolved_provenance.parquet row count mismatch!")
+
+        expected_unresolved_ids = set(sm_df.loc[sm_df["source_site"] == "unknown", "instance_id"])
+        if set(unres_df["instance_id"]) != expected_unresolved_ids:
+            raise AssertionError("unresolved_provenance.parquet instance_id membership mismatch!")
 
         LOGGER.info("Stage 3 verify-only passed (%d rows, schemas/checksums/coverage verified).", len(sm_df))
         return {"status": "verified", "rows": len(sm_df)}
@@ -558,10 +641,10 @@ def run_stage3(
         raise FileNotFoundError("Stage 1 output facts/files.parquet not found. Run Stage 1 first.")
 
     if not dry_run:
-        if not is_stage_completed(output_resolved, "1"):
-            raise RuntimeError("Stage 1 dependency not satisfied; run Stage 1 first.")
-        if not is_stage_completed(output_resolved, "2"):
-            raise RuntimeError("Stage 2 dependency not satisfied; run Stage 2 first.")
+        if not is_stage_completed(output_resolved, "1", expected_fingerprints={"config_hash": config_hash}):
+            raise RuntimeError("Stage 1 dependency not satisfied or stale; run Stage 1 first.")
+        if not is_stage_completed(output_resolved, "2", expected_fingerprints={"config_hash": config_hash}):
+            raise RuntimeError("Stage 2 dependency not satisfied or stale; run Stage 2 first.")
 
     files_df = pd.read_parquet(files_path)
     audio_df = files_df[(files_df["is_audio"]) & (files_df["inventory_status"] == "inventoried")].copy()
@@ -611,6 +694,7 @@ def run_stage3(
         "total_audio_instances": int(len(meta_df)),
         "resolved_source_site": int((meta_df["source_site"] != "unknown").sum()),
         "unresolved_source_site": int(len(unresolved_df)),
+        "provenance_conflicts": int(meta_df["provenance_conflict_flag"].sum()),
         "with_embedded_tags": int(meta_df["has_embedded_tags"].sum()),
         "with_sidecar_metadata": int(meta_df["has_sidecar_metadata"].sum()),
     }

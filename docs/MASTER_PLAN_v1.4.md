@@ -36,7 +36,7 @@ The audio model produces per-window presence scores for the three targets. A sep
 
 The active corpus is one unified dataset rooted at:
 
-`D:\Thesis\dataset`
+`D:\Thesis\BioCASE-Audio-System\dataset`
 
 All currently collected audio is organized within this root into folders representing the species or sound category assigned by the original download source. The folders are the organization of one corpus; they are not separate active datasets that should be processed or split independently.
 

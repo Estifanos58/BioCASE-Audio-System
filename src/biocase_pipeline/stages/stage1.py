@@ -250,7 +250,11 @@ def run_stage1(
     root_id = make_root_id(config.dataset_version, primary_resolved)
 
     if verify_only:
-        verify_stage_checksums(output_resolved, "1")
+        verify_stage_checksums(
+            output_resolved,
+            "1",
+            expected_fingerprints={"root_id": root_id, "config_hash": config_hash},
+        )
         files_df = verify_parquet_schema(output_resolved / "facts/files.parquet", FILES_SCHEMA)
         folder_df = verify_parquet_schema(output_resolved / "facts/folder_taxonomy.parquet", FOLDER_TAXONOMY_SCHEMA)
         hashes_df = verify_parquet_schema(output_resolved / "facts/file_hashes.parquet", FILE_HASHES_SCHEMA)
@@ -301,9 +305,11 @@ def run_stage1(
             "skipped_links": len(skipped_links),
         }
 
-    # Validate Stage 0 dependency
-    if not is_stage_completed(output_resolved, "0", expected_fingerprints={"root_id": root_id}):
-        raise RuntimeError("Stage 0 dependency not satisfied; run Stage 0 first.")
+    # Validate Stage 0 dependency (must match current root_id and config_hash)
+    if not is_stage_completed(
+        output_resolved, "0", expected_fingerprints={"root_id": root_id, "config_hash": config_hash}
+    ):
+        raise RuntimeError("Stage 0 dependency not satisfied or stale; run Stage 0 first.")
 
     discovered_files, skipped_links = _walk_root(
         primary_resolved, config.paths.traverse_external_symlinks
@@ -319,8 +325,19 @@ def run_stage1(
         output_resolved, "1", expected_fingerprints=expected_fp, verify_checksums=True
     ):
         files_df = pd.read_parquet(output_resolved / "facts/files.parquet")
-        LOGGER.info("Stage 1 already completed with matching fingerprints (%d files); skipping.", len(files_df))
-        return {"status": "skipped_completed", "total_files": len(files_df)}
+        # Verify actual byte content hashes (catches modified content with restored mtime)
+        content_ok = True
+        for _, frow in files_df.iterrows():
+            if frow["inventory_status"] != "inventoried":
+                continue
+            fpath = primary_resolved / str(frow["relative_path"])
+            if not fpath.exists() or sha256_file(fpath) != str(frow["content_id"]):
+                content_ok = False
+                LOGGER.warning("Stage 1 resume detected changed file content despite matching stat: %s", fpath)
+                break
+        if content_ok:
+            LOGGER.info("Stage 1 already completed with matching content hashes (%d files); skipping.", len(files_df))
+            return {"status": "skipped_completed", "total_files": len(files_df)}
 
     mark_stage_started(output_resolved, "1", run_id)
     LOGGER.info("Stage 1 walking complete: %d files discovered. Computing SHA-256 hashes...", len(discovered_files))

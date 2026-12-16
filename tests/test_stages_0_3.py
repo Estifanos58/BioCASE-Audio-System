@@ -361,3 +361,231 @@ def test_stage3_provenance_esc50_grouping_wav_info_sidecar_and_rw_raw(tmp_path: 
     # Sidecar extraction
     assert by_fn.loc["other_birds_002.wav", "source_site"] == "macaulay_library"
     assert by_fn.loc["other_birds_002.wav", "has_sidecar_metadata"] == True  # noqa: E712
+
+
+def _encode_mp3_with_ffmpeg(wav_path: Path, mp3_path: Path) -> None:
+    import subprocess
+
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-i", str(wav_path), "-codec:a", "libmp3lame", "-b:a", "128k", str(mp3_path)],
+        check=True,
+        timeout=30,
+    )
+
+
+def test_stage1_resume_detects_changed_content_with_restored_mtime(tmp_path: Path) -> None:
+    import os
+
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+    f1 = ds_root / "background/a.wav"
+    _write_sine_wav(f1, sr=16000, dur_s=0.3, amp=0.2)
+
+    cfg, raw, ch = _make_config(ds_root, out_root)
+    run_stage0(cfg, raw, run_id="r1")
+    run_stage1(cfg, run_id="r1", config_hash=ch)
+    orig_cid = pd.read_parquet(out_root / "facts/files.parquet").iloc[0]["content_id"]
+    st_before = os.lstat(f1)
+
+    # Overwrite with identical byte length and restore exact mtime/atime
+    _write_sine_wav(f1, sr=16000, dur_s=0.3, amp=0.8)
+    os.utime(f1, ns=(st_before.st_atime_ns, st_before.st_mtime_ns))
+    assert os.lstat(f1).st_size == st_before.st_size
+    assert os.lstat(f1).st_mtime_ns == st_before.st_mtime_ns
+
+    res = run_stage1(cfg, run_id="r2", config_hash=ch, resume=True)
+    assert res["status"] == "completed"
+    new_cid = pd.read_parquet(out_root / "facts/files.parquet").iloc[0]["content_id"]
+    assert new_cid != orig_cid
+
+
+def test_code_fingerprint_invalidates_resume_and_verify(tmp_path: Path) -> None:
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+    _write_sine_wav(ds_root / "background/a.wav")
+    cfg, raw, ch = _make_config(ds_root, out_root)
+    run_stage0(cfg, raw, run_id="r1")
+    run_stage1(cfg, run_id="r1", config_hash=ch)
+
+    with mock.patch("biocase_pipeline.checkpoint.get_code_fingerprint", return_value="deadbeef:0000"):
+        with pytest.raises(AssertionError, match="code_fingerprint mismatch"):
+            run_stage1(cfg, run_id="r1", config_hash=ch, verify_only=True)
+        res = run_stage0(cfg, raw, run_id="r2", resume=True)
+        assert res["status"] == "completed"
+
+
+def test_stage2_corrupted_batch_checkpoint_redecoded(tmp_path: Path) -> None:
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+    _write_sine_wav(ds_root / "background/a.wav", sr=16000)
+    _write_sine_wav(ds_root / "background/b.wav", sr=16000)
+
+    cfg, raw, ch = _make_config(ds_root, out_root)
+    run_stage0(cfg, raw, run_id="r1")
+    run_stage1(cfg, run_id="r1", config_hash=ch)
+    run_stage2(cfg, run_id="r1", config_hash=ch, batch_size=1, max_workers=1)
+
+    # Corrupt batch 0 parquet without updating its .sha256
+    b0 = out_root / "derived/_checkpoints/stage2/batch_0000.parquet"
+    b0.write_bytes(b"CORRUPTED_PARQUET_BYTES")
+    # Also mark stage 2 in_progress so resume enters batch loop
+    from biocase_pipeline.checkpoint import mark_stage_started
+
+    mark_stage_started(out_root, "2", "r_interrupted")
+    res = run_stage2(cfg, run_id="r2", config_hash=ch, resume=True, batch_size=1, max_workers=1)
+    assert res["status"] == "completed"
+    assert res["decode_ok"] == 2
+
+
+def test_stage2_truncation_wav_mp3_trailing_junk_and_large_stderr(tmp_path: Path) -> None:
+    # 1. WAV truncated to 50% and 95%
+    wav_full = tmp_path / "full.wav"
+    _write_sine_wav(wav_full, sr=16000, dur_s=2.0, channels=1)
+    wav_bytes = wav_full.read_bytes()
+
+    wav_50 = tmp_path / "wav_50.wav"
+    wav_50.write_bytes(wav_bytes[: len(wav_bytes) // 2])
+    r_w50 = _decode_and_measure_one("w50", wav_50, "ffmpeg-test")
+    assert r_w50["container_integrity"] == "wav_chunk_truncated"
+    assert r_w50["truncation_status"] == "truncated"
+    assert r_w50["truncation_suspected"] is True
+
+    wav_95 = tmp_path / "wav_95.wav"
+    wav_95.write_bytes(wav_bytes[: int(len(wav_bytes) * 0.95)])
+    r_w95 = _decode_and_measure_one("w95", wav_95, "ffmpeg-test")
+    assert r_w95["container_integrity"] == "wav_chunk_truncated"
+    assert r_w95["truncation_status"] == "truncated"
+    assert r_w95["truncation_suspected"] is True
+
+    # 2. MP3 truncated to 50% and 90%, plus complete MP3 with trailing junk
+    mp3_full = tmp_path / "full.mp3"
+    _encode_mp3_with_ffmpeg(wav_full, mp3_full)
+    mp3_bytes = mp3_full.read_bytes()
+
+    mp3_50 = tmp_path / "mp3_50.mp3"
+    mp3_50.write_bytes(mp3_bytes[: len(mp3_bytes) // 2])
+    r_m50 = _decode_and_measure_one("m50", mp3_50, "ffmpeg-test")
+    assert r_m50["truncation_suspected"] is True
+
+    mp3_90 = tmp_path / "mp3_90.mp3"
+    mp3_90.write_bytes(mp3_bytes[: int(len(mp3_bytes) * 0.90)])
+    r_m90 = _decode_and_measure_one("m90", mp3_90, "ffmpeg-test")
+    assert r_m90["truncation_suspected"] is True
+
+    mp3_junk = tmp_path / "mp3_junk.mp3"
+    mp3_junk.write_bytes(mp3_bytes + (b"\x00\xAB" * 1000))
+    r_junk = _decode_and_measure_one("mjunk", mp3_junk, "ffmpeg-test")
+    assert r_junk["truncation_suspected"] is False
+    assert r_junk["model_eligible"] is True
+
+    # 3. Large stderr (>64 KB) must not deadlock
+    fake_probe = {
+        "container_format": "wav",
+        "codec_name": "pcm_s16le",
+        "codec_long_name": "PCM",
+        "native_sample_rate_hz": 16000,
+        "channels": 1,
+        "channel_layout": "mono",
+        "bit_depth": 16,
+        "sample_fmt": "s16",
+        "bit_rate_bps": 256000,
+        "header_duration_s": 0.1,
+    }
+    pcm_payload = np.zeros(1600, dtype="<f4").tobytes()
+    big_stderr = b"Estimating duration from bitrate, this may be inaccurate\n" * 2500  # >140 KB
+
+    with mock.patch("biocase_pipeline.stages.stage2._probe_audio", return_value=fake_probe):
+        with mock.patch("biocase_pipeline.stages.stage2.subprocess.Popen") as mock_popen:
+            class _BigStderrProc:
+                def __init__(self) -> None:
+                    self._out_done = False
+                    self._err_pos = 0
+                    self.stdout = mock.MagicMock()
+                    self.stderr = mock.MagicMock()
+
+                    def _read_out(_n: int) -> bytes:
+                        if self._out_done:
+                            return b""
+                        self._out_done = True
+                        return pcm_payload
+
+                    def _read_err(n: int) -> bytes:
+                        if self._err_pos >= len(big_stderr):
+                            return b""
+                        chunk = big_stderr[self._err_pos : self._err_pos + n]
+                        self._err_pos += len(chunk)
+                        return chunk
+
+                    self.stdout.read = _read_out
+                    self.stderr.read = _read_err
+
+                def poll(self) -> int:
+                    return 0
+
+                def wait(self, timeout: float | None = None) -> int:
+                    return 0
+
+            mock_popen.return_value = _BigStderrProc()
+            r_big = _decode_and_measure_one("big_err", wav_full, "ffmpeg-test", decode_timeout_s=5.0)
+            assert r_big["decode_status"] == "ok"
+            assert r_big["truncation_suspected"] is False
+
+
+def test_stage3_esc50_cc_by_nc_3_wcop_tcop_rw_tags_and_conflicts(tmp_path: Path) -> None:
+    from mutagen.id3 import ID3, TCOP, TIT2, TPE1, WCOP
+
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+
+    # ESC-50
+    f_esc = ds_root / "background/background__esc50__2-101296-A-19.wav"
+    _write_sine_wav(f_esc, sr=44100)
+
+    # MP3 with WCOP URL + TCOP CC BY 4.0
+    f_wav_tmp = tmp_path / "tmp_xc.wav"
+    _write_sine_wav(f_wav_tmp, sr=32000)
+    f_xc_mp3 = ds_root / "common_bulbul/bulbul__xc__XC777777.mp3"
+    f_xc_mp3.parent.mkdir(parents=True, exist_ok=True)
+    _encode_mp3_with_ffmpeg(f_wav_tmp, f_xc_mp3)
+    id3 = ID3()
+    id3.add(TIT2(encoding=3, text=["Common Bulbul"]))
+    id3.add(TPE1(encoding=3, text=["Alice"]))
+    id3.add(WCOP(url="https://creativecommons.org/licenses/by/4.0/"))
+    id3.add(TCOP(encoding=3, text=["2025 Alice (CC BY 4.0)"]))
+    id3.save(f_xc_mp3)
+
+    # rwtrain WAV that actually HAS embedded RIFF INFO tags + conflicting sidecar
+    f_rw = ds_root / "red_billed_quelea/quelea__rwtrain__clip_99.wav"
+    _write_wav_with_riff_info(f_rw, {b"INAM": "Red-billed Quelea", b"IART": "Bob"})
+    (ds_root / "red_billed_quelea/quelea__rwtrain__clip_99.wav.json").write_text(
+        json.dumps({"relative_path": "red_billed_quelea/quelea__rwtrain__clip_99.wav", "recordist": "Mallory"}),
+        encoding="utf-8",
+    )
+
+    cfg, raw, ch = _make_config(ds_root, out_root)
+    run_stage0(cfg, raw, run_id="r1")
+    run_stage1(cfg, run_id="r1", config_hash=ch)
+    run_stage2(cfg, run_id="r1", config_hash=ch, batch_size=10, max_workers=2)
+    run_stage3(cfg, run_id="r1", config_hash=ch)
+    assert run_stage3(cfg, run_id="r1", config_hash=ch, verify_only=True)["status"] == "verified"
+
+    sm = pd.read_parquet(out_root / "facts/source_metadata.parquet")
+    by_fn = sm.assign(fn=sm["instance_id"].map(
+        pd.read_parquet(out_root / "facts/files.parquet").set_index("instance_id")["filename"]
+    )).set_index("fn")
+
+    # ESC-50 CC BY-NC 3.0
+    assert "CC BY-NC 3.0" in by_fn.loc["background__esc50__2-101296-A-19.wav", "license"]
+
+    # WCOP URL + TCOP
+    xc_row = by_fn.loc["bulbul__xc__XC777777.mp3"]
+    assert xc_row["license_url"] == "https://creativecommons.org/licenses/by/4.0/"
+    assert "CC BY 4.0" in xc_row["license"]
+    assert "2025 Alice" in xc_row["attribution"]
+
+    # rwtrain with embedded tags & conflict
+    rw_row = by_fn.loc["quelea__rwtrain__clip_99.wav"]
+    assert "no_embedded_tags_detected" not in rw_row["evidence_detail"]
+    assert "embedded_tags_present_without_verified_site" in rw_row["evidence_detail"]
+    assert rw_row["provenance_conflict_flag"] == True  # noqa: E712
+    assert "conflict:recordist" in rw_row["evidence_detail"]

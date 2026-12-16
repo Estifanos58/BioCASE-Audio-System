@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,34 @@ VALID_STAGE_KEYS = ("0", "1", "2", "3")
 def utc_now_iso() -> str:
     """Return current UTC timestamp in ISO-8601 format."""
     return datetime.now(timezone.utc).isoformat()
+
+
+def get_code_fingerprint() -> str:
+    """Compute a deterministic code fingerprint combining Git HEAD (if available) and source SHA-256."""
+    pkg_dir = Path(__file__).resolve().parent
+    h = hashlib.sha256()
+    for py_file in sorted(pkg_dir.rglob("*.py"), key=lambda p: p.relative_to(pkg_dir).as_posix()):
+        rel = py_file.relative_to(pkg_dir).as_posix()
+        h.update(rel.encode("utf-8"))
+        h.update(b"\x00")
+        h.update(py_file.read_bytes())
+        h.update(b"\x00")
+    src_digest = h.hexdigest()[:16]
+
+    repo_root = pkg_dir.parent.parent
+    git_sha = "nogit"
+    if (repo_root / ".git").exists():
+        try:
+            git_sha = subprocess.check_output(
+                ["git", "rev-parse", "--short=12", "HEAD"],
+                cwd=str(repo_root),
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=5,
+            ).strip()
+        except Exception:
+            git_sha = "nogit"
+    return f"{git_sha}:{src_digest}"
 
 
 def compute_files_signature(files_df: pd.DataFrame) -> str:
@@ -55,6 +84,7 @@ def mark_stage_started(output_root: Path, stage: str, run_id: str) -> None:
         "status": "in_progress",
         "run_id": run_id,
         "code_version": __version__,
+        "code_fingerprint": get_code_fingerprint(),
         "started_at_utc": utc_now_iso(),
         "completed_at_utc": None,
         "outputs": [],
@@ -87,6 +117,7 @@ def mark_stage_completed(
         "status": "completed",
         "run_id": run_id,
         "code_version": __version__,
+        "code_fingerprint": get_code_fingerprint(),
         "started_at_utc": prev.get("started_at_utc", utc_now_iso()),
         "completed_at_utc": utc_now_iso(),
         "outputs": outputs,
@@ -97,12 +128,31 @@ def mark_stage_completed(
     save_stage_status(output_root, data)
 
 
-def verify_stage_checksums(output_root: Path, stage: str) -> None:
-    """Verify that all recorded outputs exist and match their stored SHA-256 checksums."""
+def verify_stage_checksums(
+    output_root: Path,
+    stage: str,
+    expected_fingerprints: dict[str, Any] | None = None,
+    check_code_fingerprint: bool = True,
+) -> None:
+    """Verify recorded outputs exist, match SHA-256 checksums, and match current fingerprints."""
     data = load_stage_status(output_root)
     entry = data.get("stages", {}).get(stage)
     if not entry or entry.get("status") != "completed":
         raise RuntimeError(f"Stage {stage} is not marked completed in stage_status.json.")
+
+    if check_code_fingerprint and entry.get("code_fingerprint") != get_code_fingerprint():
+        raise AssertionError(
+            f"Stage {stage} code_fingerprint mismatch: stored={entry.get('code_fingerprint')}, "
+            f"current={get_code_fingerprint()}"
+        )
+
+    if expected_fingerprints is not None:
+        stored_fp = entry.get("fingerprints", {})
+        for key, val in expected_fingerprints.items():
+            if stored_fp.get(key) != val:
+                raise AssertionError(
+                    f"Stage {stage} fingerprint mismatch for '{key}': stored={stored_fp.get(key)}, expected={val}"
+                )
 
     outputs = entry.get("outputs", [])
     if not outputs:
@@ -132,12 +182,14 @@ def is_stage_completed(
     expected_fingerprints: dict[str, Any] | None = None,
     verify_checksums: bool = False,
 ) -> bool:
-    """Return True iff stage is completed, outputs exist, code_version & fingerprints match."""
+    """Return True iff stage is completed, outputs exist, code_fingerprint & fingerprints match."""
     data = load_stage_status(output_root)
     entry = data.get("stages", {}).get(stage)
     if not entry or entry.get("status") != "completed":
         return False
     if entry.get("code_version") != __version__:
+        return False
+    if entry.get("code_fingerprint") != get_code_fingerprint():
         return False
 
     outputs = entry.get("outputs", [])
@@ -152,7 +204,7 @@ def is_stage_completed(
 
     if verify_checksums:
         try:
-            verify_stage_checksums(output_root, stage)
+            verify_stage_checksums(output_root, stage, expected_fingerprints=expected_fingerprints)
         except Exception:
             return False
 

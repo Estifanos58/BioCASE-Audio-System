@@ -16,6 +16,7 @@ import yaml
 
 from biocase_pipeline import __version__
 from biocase_pipeline.checkpoint import (
+    get_code_fingerprint,
     is_stage_completed,
     mark_stage_completed,
     mark_stage_started,
@@ -143,7 +144,7 @@ def run_stage0(
     expected_fp = {"root_id": root_id, "config_hash": config_hash}
 
     if verify_only:
-        verify_stage_checksums(output_resolved, "0")
+        verify_stage_checksums(output_resolved, "0", expected_fingerprints=expected_fp)
         roots_df = verify_parquet_schema(output_resolved / "registered_roots.parquet", REGISTERED_ROOTS_SCHEMA)
         if len(roots_df) != 1:
             raise AssertionError(f"registered_roots.parquet must have exactly 1 row, found {len(roots_df)}.")
@@ -207,6 +208,7 @@ def run_stage0(
         "schema_version": config.schema_version,
         "config_status": config.config_status,
         "config_hash": config_hash,
+        "code_fingerprint": get_code_fingerprint(),
         "root_id": root_id,
         "primary_root": str(primary_resolved),
         "output_root": str(output_resolved),
