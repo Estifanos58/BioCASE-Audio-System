@@ -96,6 +96,8 @@ SHORTCUT_PROBE_RESULTS_SCHEMA = pa.schema(
         ("balanced_accuracy", pa.float64()),
         ("macro_f1", pa.float64()),
         ("chance_baseline_balanced_acc", pa.float64()),
+        ("locked_test_excluded", pa.bool_()),
+        ("n_locked_test_excluded", pa.int64()),
         ("notes", pa.string()),
     ]
 )
@@ -504,8 +506,12 @@ def run_stage11(
     feat_df = pd.DataFrame(feat_rows, columns=[f.name for f in SHORTCUT_FEATURES_SCHEMA])
     write_parquet(feat_df, output_resolved / "facts/shortcut_features.parquet", schema=SHORTCUT_FEATURES_SCHEMA)
 
-    # Evaluate shortcut probes on permitted formal-split instances (no universal pass/fail cutoff per Master Plan)
-    formal_df = feat_df[feat_df["formal_use_status"] == "permitted"].copy()
+    # Evaluate exploratory shortcut probes strictly on permitted train/validation splits (NEVER locked_test!)
+    n_locked_excl = int((feat_df["split_role"] == "locked_test").sum())
+    formal_df = feat_df[
+        (feat_df["formal_use_status"] == "permitted")
+        & (feat_df["split_role"].isin(["train", "validation"]))
+    ].copy()
     probe_rows = [
         _eval_grouped_cv(formal_df, TECH_CATEGORICAL_COLS, TECH_NUMERIC_COLS, "tech_metadata_logistic"),
         _eval_grouped_cv(formal_df, EXPANDED_CATEGORICAL_COLS, TECH_NUMERIC_COLS, "expanded_metadata_logistic"),
@@ -514,6 +520,9 @@ def run_stage11(
     probe_rows.append(_eval_grouped_cv(low_df, [], LTAS_COLS, "low_activity_ltas_logistic"))
     probe_rows.extend(_eval_heldout_source(formal_df, TECH_CATEGORICAL_COLS, TECH_NUMERIC_COLS, "tech_metadata_heldout_source"))
     probe_rows.extend(_eval_heldout_source(low_df, [], LTAS_COLS, "low_activity_ltas_heldout_source"))
+    for pr in probe_rows:
+        pr["locked_test_excluded"] = True
+        pr["n_locked_test_excluded"] = n_locked_excl
 
     res_df = pd.DataFrame(probe_rows, columns=[f.name for f in SHORTCUT_PROBE_RESULTS_SCHEMA])
     write_parquet(res_df, output_resolved / "facts/shortcut_probe_results.parquet", schema=SHORTCUT_PROBE_RESULTS_SCHEMA)
@@ -528,7 +537,7 @@ def run_stage11(
     rep_lines = [
         "# BioCASE Stage 11 Source-Confounding & Shortcut Diagnostics Report",
         "",
-        "- Probes use `LogisticRegression` under `GroupKFold(split_group_id)` on `formal_use_status == 'permitted'` instances.",
+        f"- Probes use `LogisticRegression` under `GroupKFold(split_group_id)` strictly on `formal_use_status == 'permitted'` AND `split_role in {{'train', 'validation'}}` (`locked_test` excluded: {n_locked_excl} instances).",
         "- Low-activity probes compute LTAS strictly outside non-learned Stage 8 `activity_intervals`.",
         "- High probe score warns of source/recording-chain confounding; no arbitrary numeric build gate is enforced.",
         "",

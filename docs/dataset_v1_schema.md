@@ -40,10 +40,10 @@ For full upstream requirements and freeze rules, see [docs/MASTER_PLAN_v1.4.md](
 - `reports/resampler_validation.md`: synthetic tone passband/alias-attenuation verification results.
 
 ### Stage 5b (`src/biocase_pipeline/stages/stage5b.py`)
-- `facts/model_evidence.parquet`: window-level detections (`confidence >= min_confidence_flag_threshold`), timestamps (`start_s`, `end_s`), explicit `is_padded` and `teacher_padded_evidence_only` flags, `model_exposure`, and `contamination_flag`.
-- `facts/model_screen_summary.parquet`: per-`(instance_id, model_name)` screen completeness (`ok`, `skipped_below_min_segment`, `skipped_*`), unpadded vs padded window counts, peak target & raw class predictions.
-- `facts/model_concordance.parquet`: per-`(instance_id, target_id)` comparison across Stage 5a weak bag state, BirdNET v2.4.0, and optional Rwandan FarmMonitoring v9 (`both_models_support_target`, `disagreement_birdnet_only`, `disagreement_rwandan_only`, `unsupported_weak_positive_*`, `rwandan_exposure_blocked_rwtrain`, `rwandan_exposure_caution_rwtest`).
-- `facts/target_contamination_candidates.parquet`: non-positive recordings flagged with external model target detections (`birdnet` by default; Rwandan only if explicitly opted in).
+- `facts/model_evidence.parquet`: window-level detections (`confidence >= min_confidence_flag_threshold`), timestamps (`start_s`, `end_s`), explicit `is_padded` and `teacher_padded_evidence_only` flags, `model_exposure`, and `contamination_flag`. BirdNET exposure is recorded honestly as `verified_external_disjoint` (explicit `known_disjoint_sources`), `possible_public_training_archive_overlap` (e.g., Xeno-canto, Macaulay Library, iNaturalist, Freesound, ESC-50), or `unknown_exposure` (unestablished local/farm sources), never hardcoded `"external_pretrained"`.
+- `facts/model_screen_summary.parquet`: per-`(instance_id, model_name)` screen completeness (`ok`, `skipped_below_min_segment`, `skipped_*`), `model_exposure`, unpadded vs padded window counts, peak target & raw class predictions.
+- `facts/model_concordance.parquet`: per-`(instance_id, target_id)` comparison across Stage 5a weak bag state, BirdNET v2.4.0 (`birdnet_exposure`), and optional Rwandan FarmMonitoring v9 (`both_models_support_target`, `disagreement_birdnet_only`, `disagreement_rwandan_only`, `unsupported_weak_positive_*`, `rwandan_exposure_blocked_rwtrain`, `rwandan_exposure_caution_rwtest`).
+- `facts/target_contamination_candidates.parquet`: non-positive recordings flagged with external model target detections (`birdnet` with `birdnet_exposure`; Rwandan only if explicitly opted in).
 
 ### Stage 8 (`src/biocase_pipeline/stages/stage8.py`)
 - `facts/activity_intervals.parquet`: merged non-learned 1–8 kHz bandpass energy intervals (`low`, `medium`, `high`) above per-recording 20th-percentile valid-frame noise floor.
@@ -55,13 +55,13 @@ For full upstream requirements and freeze rules, see [docs/MASTER_PLAN_v1.4.md](
 
 ### Stage 10 (`src/biocase_pipeline/stages/stage10.py`)
 - `policy/window_eligibility.parquet`: no-padding eligibility across student window lengths (`1.0, 1.5, 2.0, 3.0 s`) and optional `5.0 s` teacher view, including `common_eligible_all_student_lengths`.
-- `policy/evaluation_window_index.parquet`: fixed-hop (`0.5 * L`) unpadded windows carrying strictly separated columns for `bag_state_*`, `clean_weak_neg_*`, `window_state_*` (`"unknown"` unless independent `paths.localized_annotations_manifest` covers the interval), `silver_state_*`, `birdnet_max_conf_*`, `rwandan_max_conf_*`, and `activity_peak_tier`.
+- `policy/evaluation_window_index.parquet`: fixed-hop (`0.5 * L`) unpadded windows carrying strictly separated columns for `bag_state_*`, `clean_weak_neg_*`, `window_state_*` (`"unknown"` unless independent `paths.localized_annotations_manifest` covers the interval), `silver_state_*`, `birdnet_exposure`, `birdnet_max_conf_*`, `rwandan_max_conf_*`, and `activity_peak_tier`.
 - `policy/window_target_labels.parquet`: normalized `{1, 0, unknown}` Layer 2 verified window target label table (`loss_mask = 1` only when human-localized and `formal_use_status == "permitted"`, `label_weight = None`, `weight_policy = "unset_downstream"`).
-- `policy/silver_window_labels.parquet`: normalized Layer 4 silver pseudo-window labels (`silver_state` in `{"1", "0", "unknown"}`, `is_verified_ground_truth = False`, `may_use_for_natural_window_eval = False`, `silver_loss_mask = 1` strictly for unpadded external-model-localized candidates inside permitted `train` positive bags with zero disagreement; `locked_test` and non-detections always masked `0` / `"unknown"`).
+- `policy/silver_window_labels.parquet`: normalized Layer 4 silver pseudo-window labels (`silver_state` in `{"1", "0", "unknown"}`, `clean_weak_neg_eligible`, `birdnet_exposure`, `is_verified_ground_truth = False`, `may_use_for_natural_window_eval = False`, `silver_loss_mask = 1` strictly for unpadded external-model-localized candidates inside permitted `train` positive bags with allowed disjoint exposure and zero disagreement; `unknown_exposure`, `possible_public_training_archive_overlap` loss masks, `locked_test`, non-detections, and unlocalized weak-negative `bag_state == "0"` windows stay `"unknown"` / masked `0`).
 
 ### Stage 11 (`src/biocase_pipeline/stages/stage11.py`)
 - `facts/shortcut_features.parquet`: technical metadata, expanded source identifiers, and non-learned low-activity (`inactive_or_uncertain`) 8-band LTAS / spectral centroid / flatness features.
-- `facts/shortcut_probe_results.parquet`: grouped CV (`GroupKFold(split_group_id)`) and held-out-source transfer probe results (`balanced_accuracy`, `macro_f1`, chance baseline, or `infeasible_insufficient_independent_groups`).
+- `facts/shortcut_probe_results.parquet`: grouped CV (`GroupKFold(split_group_id)`) and held-out-source transfer probe results evaluated strictly on `formal_use_status == "permitted"` AND `split_role in {"train", "validation"}` (`locked_test_excluded = True`, `n_locked_test_excluded`), reporting `balanced_accuracy`, `macro_f1`, chance baseline, or `infeasible_insufficient_independent_groups`.
 - `reports/source_confounding_report.md`: source/class confounding audit without fabricated numerical build cutoffs.
 
 ### Stage 12 (`src/biocase_pipeline/stages/stage12.py`)
@@ -70,8 +70,12 @@ For full upstream requirements and freeze rules, see [docs/MASTER_PLAN_v1.4.md](
 - `reports/augmentation_policy.md`.
 
 ### Stage 13 (`src/biocase_pipeline/stages/stage13.py`)
-- `release/release_validation.json` & `release/final_audit_report.md`: automated structural gate verification covering source immutability, PK uniqueness, audio-only FK integrity, split exclusivity & formal-use gating, `{1, 0, unknown}` + silver non-fabrication contracts, canonical WAV SHA-256 checksums, no-padding windows, and augmentation split safety.
+- `release/release_validation.json` & `release/final_audit_report.md`: automated structural gate verification covering source immutability, PK uniqueness, FK integrity across all Stages 1–12 tables (strictly excluding non-audio files from audio-only tables), split exclusivity & Stage 11 `locked_test` isolation, `{1, 0, unknown}` + `evidence_ids` lineage + exposure-gated silver non-fabrication contracts (including forbidding unlocalized `bag_state == "0"` -> `silver_state == "0"`), canonical WAV SHA-256 checksums, no-padding windows, and augmentation split safety.
 - `release/dataset_card.md`, `release/limitations_and_claims.md`, `release/dataset_v1_schema.md`, `release/release_manifest.json`, `release/checksums.sha256`.
+
+### Provisional Research-Only Workflow (`--profile provisional-research`, `src/biocase_pipeline/stages/provisional.py`)
+- Executes pre-freeze Stages `0–5a` and writes exploratory `provisional/provisional_split_groups.parquet`, `provisional/provisional_split_assignments.parquet`, `provisional/provisional_research_summary.json`, and `provisional/provisional_research_report.md` (`provisional_research_only = True`, `formal_release_eligible = False`).
+- Strictly preserves unresolved Stage 3 `formal_use_status` values without alteration and never bypasses Stage 6 formal freeze or creates `policy/split_assignments.parquet` / `release/`.
 
 ---
 

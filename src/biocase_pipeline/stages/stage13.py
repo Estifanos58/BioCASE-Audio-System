@@ -104,25 +104,36 @@ def run_stage13(
 
     mark_stage_started(output_resolved, "13", run_id)
 
-    # Load all core Parquet tables
+    # Load all generated Parquet tables across Stages 1-12
+    fh_df = pd.read_parquet(output_resolved / "facts/file_hashes.parquet")
+    ft_df = pd.read_parquet(output_resolved / "facts/folder_taxonomy.parquet")
     dec_df = pd.read_parquet(output_resolved / "facts/decode_results.parquet")
     meas_df = pd.read_parquet(output_resolved / "facts/audio_measurements.parquet")
     sh_df = pd.read_parquet(output_resolved / "facts/signal_health.parquet")
     st_df = pd.read_parquet(output_resolved / "facts/stereo_diagnostics.parquet")
     dup_df = pd.read_parquet(output_resolved / "facts/duplicate_analysis_manifest.parquet")
     sm_df = pd.read_parquet(output_resolved / "facts/source_metadata.parquet")
+    sr_df = pd.read_parquet(output_resolved / "facts/source_recordings.parquet")
+    la_df = pd.read_parquet(output_resolved / "facts/license_attribution.parquet")
+    up_df = pd.read_parquet(output_resolved / "facts/unresolved_provenance.parquet")
+    de_df = pd.read_parquet(output_resolved / "facts/duplicate_exact.parquet")
+    dc_df = pd.read_parquet(output_resolved / "facts/duplicate_candidates.parquet")
     gl_df = pd.read_parquet(output_resolved / "facts/group_links.parquet")
     hg_df = pd.read_parquet(output_resolved / "facts/hard_groups.parquet")
     sc_df = pd.read_parquet(output_resolved / "facts/session_clusters.parquet")
+    sga_df = pd.read_parquet(output_resolved / "facts/soft_group_attributes.parquet")
     ev_df = pd.read_parquet(output_resolved / "facts/label_evidence.parquet")
     cmap_df = pd.read_parquet(output_resolved / "facts/canonical_label_map.parquet")
     tl_df = pd.read_parquet(output_resolved / "policy/target_labels.parquet")
+    rev_df = pd.read_parquet(output_resolved / "policy/review_items.parquet")
     sg_df = pd.read_parquet(output_resolved / "policy/split_groups.parquet")
     sa_df = pd.read_parquet(output_resolved / "policy/split_assignments.parquet")
+    cs_df = pd.read_parquet(output_resolved / "facts/cross_split_candidates.parquet")
     can_df = pd.read_parquet(output_resolved / "facts/canonical_audio_manifest.parquet")
     mev_df = pd.read_parquet(output_resolved / "facts/model_evidence.parquet")
     scr_df = pd.read_parquet(output_resolved / "facts/model_screen_summary.parquet")
     conc_df = pd.read_parquet(output_resolved / "facts/model_concordance.parquet")
+    cont_df = pd.read_parquet(output_resolved / "facts/target_contamination_candidates.parquet")
     act_int_df = pd.read_parquet(output_resolved / "facts/activity_intervals.parquet")
     act_sum_df = pd.read_parquet(output_resolved / "facts/activity_summary.parquet")
     neg_df = pd.read_parquet(output_resolved / "policy/negative_strata.parquet")
@@ -151,14 +162,22 @@ def run_stage13(
         _check_unique(sh_df, "instance_id", "signal_health"),
         _check_unique(st_df, "instance_id", "stereo_diagnostics"),
         _check_unique(dup_df, "instance_id", "duplicate_analysis_manifest"),
+        _check_unique(ft_df, "folder_path", "folder_taxonomy"),
         _check_unique(sm_df, "source_metadata_id", "source_metadata"),
         _check_unique(sm_df, "instance_id", "source_metadata"),
+        _check_unique(sr_df, "recording_id", "source_recordings"),
+        _check_unique(la_df, "instance_id", "license_attribution"),
+        _check_unique(de_df, "link_id", "duplicate_exact"),
+        _check_unique(dc_df, "link_id", "duplicate_candidates"),
         _check_unique(gl_df, "link_id", "group_links"),
+        _check_unique(cs_df, "link_id", "cross_split_candidates"),
         _check_unique(hg_df, "instance_id", "hard_groups"),
         _check_unique(sc_df, "instance_id", "session_clusters"),
+        _check_unique(sga_df, "instance_id", "soft_group_attributes"),
         _check_unique(ev_df, "evidence_id", "label_evidence"),
         _check_unique(cmap_df, "instance_id", "canonical_label_map"),
         _check_unique(tl_df, "target_label_id", "target_labels"),
+        _check_unique(rev_df, "review_item_id", "review_items"),
         _check_unique(sg_df, "split_group_id", "split_groups"),
         _check_unique(sa_df, "instance_id", "split_assignments"),
         _check_unique(can_df, "derivative_id", "canonical_audio_manifest"),
@@ -177,21 +196,38 @@ def run_stage13(
         "detail": "; ".join(msg for ok, msg in pk_checks if not ok) if not pk_ok else f"All {len(pk_checks)} PK checks passed.",
     }
 
-    # Gate 3: Foreign keys & zero non-audio contamination in audio-only child tables
+    # Gate 3: Foreign keys & zero non-audio contamination across ALL Stage 1-12 tables
+    all_iids = set(files_df["instance_id"].astype(str))
     audio_iids = set(audio_df["instance_id"].astype(str))
     non_audio_iids = set(files_df.loc[~files_df["is_audio"], "instance_id"].astype(str))
     fk_tables = [
+        ("decode_results", dec_df),
+        ("audio_measurements", meas_df),
+        ("signal_health", sh_df),
+        ("stereo_diagnostics", st_df),
+        ("duplicate_analysis_manifest", dup_df),
         ("source_metadata", sm_df),
+        ("license_attribution", la_df),
         ("hard_groups", hg_df),
         ("session_clusters", sc_df),
+        ("soft_group_attributes", sga_df),
+        ("label_evidence", ev_df),
         ("canonical_label_map", cmap_df),
         ("split_assignments", sa_df),
         ("canonical_audio_manifest", can_df),
+        ("model_evidence", mev_df),
+        ("model_screen_summary", scr_df),
+        ("model_concordance", conc_df),
+        ("target_contamination_candidates", cont_df),
+        ("activity_intervals", act_int_df),
         ("activity_summary", act_sum_df),
         ("negative_strata", neg_df),
         ("window_eligibility", el_df),
         ("evaluation_window_index", idx_df),
+        ("window_target_labels", wtl_df),
+        ("silver_window_labels", swl_df),
         ("shortcut_features", shrt_df),
+        ("augmentation_pool_manifest", pool_df),
     ]
     fk_errors: list[str] = []
     for tname, df_t in fk_tables:
@@ -202,14 +238,54 @@ def run_stage13(
             fk_errors.append(f"{tname} has unknown instance_id")
         if col_vals & non_audio_iids:
             fk_errors.append(f"{tname} contains non-audio instance_id")
-    if not set(sa_df["split_group_id"].astype(str)).issubset(set(sg_df["split_group_id"].astype(str))):
+
+    if not ft_df.empty and not set(ft_df["folder_path"].astype(str)).issubset(set(files_df["folder_path"].astype(str))):
+        fk_errors.append("folder_taxonomy.folder_path missing in files")
+
+    for tname, df_all in [("file_hashes", fh_df), ("unresolved_provenance", up_df)]:
+        if not df_all.empty and not set(df_all["instance_id"].astype(str)).issubset(all_iids):
+            fk_errors.append(f"{tname}.instance_id missing in files")
+
+    for tname, df_pair in [
+        ("duplicate_exact", de_df),
+        ("duplicate_candidates", dc_df),
+        ("group_links", gl_df),
+        ("cross_split_candidates", cs_df),
+    ]:
+        if not df_pair.empty:
+            if not set(df_pair["left_instance_id"].astype(str)).issubset(audio_iids):
+                fk_errors.append(f"{tname}.left_instance_id invalid")
+            if not set(df_pair["right_instance_id"].astype(str)).issubset(audio_iids):
+                fk_errors.append(f"{tname}.right_instance_id invalid")
+
+    if not sm_df.empty and not set(sm_df["recording_id"].astype(str)).issubset(set(sr_df["recording_id"].astype(str))):
+        fk_errors.append("source_metadata.recording_id missing in source_recordings")
+    if not tl_df.empty:
+        rec_tl = tl_df[tl_df["label_scope"] == "recording"]
+        if not set(rec_tl["entity_id"].astype(str)).issubset(audio_iids):
+            fk_errors.append("target_labels(recording).entity_id invalid")
+    if not rev_df.empty and not set(rev_df["entity_id"].astype(str)).issubset(all_iids | set(sg_df["split_group_id"].astype(str))):
+        fk_errors.append("review_items.entity_id missing in files/split_groups")
+
+    sg_ids = set(sg_df["split_group_id"].astype(str))
+    win_ids = set(idx_df["window_id"].astype(str))
+    if not set(sa_df["split_group_id"].astype(str)).issubset(sg_ids):
         fk_errors.append("split_assignments.split_group_id missing in split_groups")
+    if not idx_df.empty and not set(idx_df["split_group_id"].astype(str)).issubset(sg_ids):
+        fk_errors.append("evaluation_window_index.split_group_id missing in split_groups")
+    if not pool_df.empty and not set(pool_df["split_group_id"].astype(str)).issubset(sg_ids):
+        fk_errors.append("augmentation_pool_manifest.split_group_id missing in split_groups")
+    if not wtl_df.empty and not set(wtl_df["entity_id"].astype(str)).issubset(win_ids):
+        fk_errors.append("window_target_labels.entity_id missing in evaluation_window_index.window_id")
+    if not swl_df.empty and not set(swl_df["window_id"].astype(str)).issubset(win_ids):
+        fk_errors.append("silver_window_labels.window_id missing in evaluation_window_index.window_id")
+
     gates["foreign_keys_and_audio_only"] = {
         "passed": len(fk_errors) == 0,
-        "detail": "; ".join(fk_errors) if fk_errors else f"All {len(fk_tables)} child tables match audio instance_ids cleanly.",
+        "detail": "; ".join(fk_errors) if fk_errors else f"All {len(fk_tables) + 10} FK/table checks passed cleanly.",
     }
 
-    # Gate 4: Split exclusivity & formal_use_status enforcement
+    # Gate 4: Split exclusivity, formal_use_status, and Stage 11 locked_test isolation
     formal_sa = sa_df[sa_df["split_role"].isin(config.splits.roles)]
     split_errors: list[str] = []
     if not formal_sa.empty:
@@ -221,16 +297,37 @@ def run_stage13(
             split_errors.append("hard_group_id crosses formal split roles")
         if (formal_sa.groupby("session_cluster_id")["split_role"].nunique() > 1).any():
             split_errors.append("session_cluster_id crosses formal split roles")
+    if probe_df.empty or "locked_test_excluded" not in probe_df.columns or not bool(probe_df["locked_test_excluded"].all()):
+        split_errors.append("Stage 11 shortcut_probe_results missing locked_test_excluded=True verification")
     gates["split_exclusivity_and_formal_use"] = {
         "passed": len(split_errors) == 0,
-        "detail": "; ".join(split_errors) if split_errors else f"Zero leakage across {len(formal_sa)} permitted split assignments.",
+        "detail": "; ".join(split_errors) if split_errors else f"Zero leakage across {len(formal_sa)} permitted split assignments and Stage 11 locked_test excluded.",
     }
 
-    # Gate 5: Three-state label contract + silver non-fabrication contract
+    # Gate 5: Three-state label contract, evidence lineage & silver non-fabrication contract
     lbl_errors: list[str] = []
     allowed_states = {"1", "0", "unknown"}
     if not set(tl_df["state"].astype(str)).issubset(allowed_states):
         lbl_errors.append("target_labels contains invalid state")
+    if not wtl_df.empty and not set(wtl_df["state"].astype(str)).issubset(allowed_states):
+        lbl_errors.append("window_target_labels contains invalid state")
+    if not swl_df.empty and not set(swl_df["silver_state"].astype(str)).issubset(allowed_states):
+        lbl_errors.append("silver_window_labels contains invalid silver_state")
+
+    ev_id_set = set(ev_df["evidence_id"].astype(str))
+    missing_ev_refs = 0
+    for ev_str in tl_df["evidence_ids"].dropna().astype(str):
+        for eid in [part.strip() for part in ev_str.split(";") if part.strip()]:
+            if eid not in ev_id_set:
+                missing_ev_refs += 1
+    if missing_ev_refs:
+        lbl_errors.append(f"target_labels references {missing_ev_refs} missing label_evidence IDs")
+
+    if not scr_df.empty and (scr_df["model_exposure"].astype(str) == "external_pretrained").any():
+        lbl_errors.append("model_screen_summary still uses placeholder external_pretrained exposure")
+    if not mev_df.empty and (mev_df["model_exposure"].astype(str) == "external_pretrained").any():
+        lbl_errors.append("model_evidence still uses placeholder external_pretrained exposure")
+
     if not tl_df["label_weight"].isna().all():
         lbl_errors.append("target_labels.label_weight must remain null")
     if not (tl_df["weight_policy"] == config.labels.weight_policy_default).all():
@@ -244,11 +341,71 @@ def run_stage13(
     if not swl_df.empty:
         if swl_df["is_verified_ground_truth"].any() or swl_df["may_use_for_natural_window_eval"].any():
             lbl_errors.append("silver_window_labels claimed verified ground truth or natural window eval")
-        if (swl_df.loc[swl_df["split_role"] == "locked_test", "silver_loss_mask"] != 0).any():
-            lbl_errors.append("silver_window_labels leaked non-zero loss_mask into locked_test")
+        # Unlocalized weak negatives MUST NOT become silver_state='0'
+        unloc_zero = swl_df[(swl_df["silver_state"] == "0") & (swl_df["verified_window_state"] != "0")]
+        if not unloc_zero.empty:
+            lbl_errors.append("silver_window_labels turned unlocalized recording negative into silver_state='0'")
+        # Silver loss mask strictly restricted to permitted train unpadded student windows
+        bad_loss = swl_df[
+            (swl_df["silver_loss_mask"] != 0)
+            & (
+                (swl_df["formal_use_status"] != "permitted")
+                | (swl_df["split_role"] != "train")
+                | (swl_df["is_teacher_only_view"])
+            )
+        ]
+        if not bad_loss.empty:
+            lbl_errors.append("silver_window_labels leaked non-zero silver_loss_mask outside permitted train student windows")
+
+        # Enforce exposure restrictions on silver_loss_mask and silver_state
+        silv_cfg = config.labels.silver_window_policy
+        if not bool(getattr(silv_cfg, "allow_unknown_exposure_for_silver", False)):
+            bad_unk = swl_df[
+                (swl_df["silver_state"] == "1")
+                & (swl_df["silver_evidence_source"] == config.birdnet.model)
+                & (~swl_df["birdnet_exposure"].isin(["verified_external_disjoint", "possible_public_training_archive_overlap"]))
+            ]
+            if not bad_unk.empty:
+                lbl_errors.append("silver_window_labels allowed BirdNET silver_state='1' under unknown exposure")
+        if not bool(getattr(silv_cfg, "allow_possible_overlap_exposure_for_silver_loss", False)):
+            bad_poss = swl_df[
+                (swl_df["silver_loss_mask"] != 0)
+                & (swl_df["silver_evidence_source"] == config.birdnet.model)
+                & (swl_df["birdnet_exposure"] != "verified_external_disjoint")
+            ]
+            if not bad_poss.empty:
+                lbl_errors.append("silver_window_labels allowed non-zero silver_loss_mask without disjoint model exposure")
+
+        # Silver positive lineage check against model_evidence intervals
+        silv_pos = swl_df[swl_df["silver_state"] == "1"]
+        if not silv_pos.empty and not idx_df.empty:
+            win_span = idx_df.set_index("window_id")[["start_s", "end_s"]].to_dict(orient="index")
+            unpad_ev_by_pair: dict[tuple[str, str], list[tuple[float, float]]] = {}
+            req_unpad = bool(silv_cfg.require_unpadded_model_evidence)
+            min_silv_conf = float(silv_cfg.positive_min_confidence)
+            for er in mev_df.itertuples(index=False):
+                if float(er.confidence) < min_silv_conf:
+                    continue
+                if req_unpad and bool(er.teacher_padded_evidence_only):
+                    continue
+                unpad_ev_by_pair.setdefault((str(er.instance_id), str(er.target_id)), []).append(
+                    (float(er.start_s), float(er.end_s))
+                )
+            ungrounded = 0
+            for sr in silv_pos.itertuples(index=False):
+                span = win_span.get(str(sr.window_id))
+                if span is None:
+                    ungrounded += 1
+                    continue
+                ws, we = float(span["start_s"]), float(span["end_s"])
+                hits = unpad_ev_by_pair.get((str(sr.instance_id), str(sr.target_id)), [])
+                if not any(min(we, he) - max(ws, hs) > 0.0 for hs, he in hits):
+                    ungrounded += 1
+            if ungrounded:
+                lbl_errors.append(f"{ungrounded} silver_state='1' row(s) lack overlapping unpadded model_evidence")
     gates["label_and_silver_contract"] = {
         "passed": len(lbl_errors) == 0,
-        "detail": "; ".join(lbl_errors) if lbl_errors else "Three-state, null-weight, unlocalized-unknown & silver boundaries verified.",
+        "detail": "; ".join(lbl_errors) if lbl_errors else "Three-state, evidence lineage, exposure gating, unlocalized-unknown & silver boundaries verified.",
     }
 
     # Gate 6: Window no-padding & canonical WAV checksums

@@ -100,6 +100,13 @@ birdnet:
   source_representation: "direct_original_decode_resampled_to_verified_input"
   min_confidence_flag_threshold: 0.05
   flag_meaning: "possible_target_contamination_only_not_label_truth"
+  potential_training_archive_sources:
+    - "xeno-canto"
+    - "macaulay_library"
+    - "inaturalist"
+    - "freesound"
+    - "github_karolpiczak_esc50"
+  known_disjoint_sources: []
   may_change_split_assignments: false
   may_select_evaluation_windows: false
   skipped_stage_makes_contamination_screen_incomplete: true
@@ -158,6 +165,8 @@ labels:
     positive_min_confidence: 0.50
     require_unpadded_model_evidence: true
     allow_rwandan_external_support: false
+    allow_unknown_exposure_for_silver: false
+    allow_possible_overlap_exposure_for_silver_loss: false
     exclude_locked_test_from_silver_loss: true
 
 evaluation:

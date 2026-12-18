@@ -116,6 +116,11 @@ def test_stages_11_to_13_nonaudio_isolation_shortcut_augmentation_and_release_ga
     assert (probe_df["probe_name"] == "tech_metadata_logistic").any()
     assert (probe_df["probe_name"] == "low_activity_ltas_logistic").any()
     assert (probe_df["status"] == "ok").any()
+    assert bool(probe_df["locked_test_excluded"].all())
+    n_locked = int((sa_df["split_role"] == "locked_test").sum())
+    assert n_locked >= 1
+    assert (probe_df["n_locked_test_excluded"] == n_locked).all()
+    assert (probe_df["n_instances"] <= int((sa_df["split_role"].isin(["train", "validation"])).sum())).all()
 
     # Stage 12 strict train-only safety
     assert len(pool_df) > 0
@@ -150,3 +155,123 @@ def test_stages_11_to_13_nonaudio_isolation_shortcut_augmentation_and_release_ga
     ch = compute_config_hash(raw_cfg)
     with pytest.raises(RuntimeError, match="window_no_padding_and_audio_hashes"):
         run_stage13(cfg, run_id="rtamper", config_hash=ch)
+
+
+def test_stage13_catches_silver_weakneg_and_lineage_violations(tmp_path: Path) -> None:
+    """Verify Stage 13 Gate 5 fails if unlocalized weak negs become silver='0' or lineage is broken."""
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+    rows = []
+    for k in range(3):
+        p_b = f"background/background__esc50__1-5000{k}-A-36.wav"
+        _write_tone_with_quiet(ds_root / p_b, sr=32000, dur_s=2.0, f0=400.0 + 30.0 * k)
+        rows.append({"relative_path": p_b, "formal_use_status": "permitted"})
+    for k in range(3):
+        p_q = f"red_billed_quelea/quelea__xc__XC96{k}.wav"
+        _write_tone_with_quiet(ds_root / p_q, sr=32000, dur_s=2.0, f0=2200.0 + 80.0 * k)
+        rows.append({"relative_path": p_q, "formal_use_status": "permitted", "source_recording_id": f"XC96{k}"})
+
+    prov_csv = tmp_path / "prov_gate.csv"
+    pd.DataFrame(rows).to_csv(prov_csv, index=False)
+    cfg_data: dict[str, Any] = {
+        "schema_version": "1.4",
+        "dataset_version": "1.0.0",
+        "config_status": "owner_approved",
+        "paths": {"primary_root": ds_root.as_posix(), "output_root": out_root.as_posix(), "external_provenance_manifest": prov_csv.as_posix()},
+        "corpus": {"structure": "single_unified_root_with_source_provided_category_folders"},
+        "formal_use": {"status_enum": ["permitted", "pending", "not_permitted", "unknown"], "allowed_statuses_for_formal_splits": ["permitted"], "default_status_without_manifest": "unknown"},
+        "identity": {"relative_path_format": "posix"},
+        "birdnet": {"enabled_only_if_model_contract_verified": False},
+        "splits": {"train_fraction": 0.6, "validation_fraction": 0.2, "locked_test_fraction": 0.2, "development_fold_count": 2, "random_seed": 5, "component_guard": {"max_fraction_of_any_target_class": 0.6, "max_instances_overall": 50}},
+        "evaluation": {"candidate_window_lengths_s": [1.0], "teacher_context_window_s": None},
+    }
+    cfg_path = tmp_path / "cfg_gate.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg_data, sort_keys=False), encoding="utf-8")
+    runner = CliRunner()
+    res = runner.invoke(cli_main, ["run", "--profile", "local", "--config", str(cfg_path), "--workers", "1"])
+    assert res.exit_code == 0, res.output
+
+    cfg, raw_cfg = load_config(cfg_path)
+    ch = compute_config_hash(raw_cfg)
+
+    def _sync_ckpt_hash(stage_key: str, rel_out: str) -> None:
+        from biocase_pipeline.checkpoint import load_stage_status, save_stage_status, sha256_file
+
+        data = load_stage_status(out_root)
+        data["stages"][stage_key]["output_checksums"][rel_out] = sha256_file(out_root / rel_out)
+        save_stage_status(out_root, data)
+
+    # Inject forbidden unlocalized weak-negative silver_state='0' and assert Stage 13 Gate 5 rejects it
+    swl_p = out_root / "policy/silver_window_labels.parquet"
+    swl_df = pd.read_parquet(swl_p)
+    orig_swl = swl_df.copy()
+    bg_idx = swl_df.index[swl_df["bag_state"] == "0"][0]
+    swl_df.loc[bg_idx, "silver_state"] = "0"
+    swl_df.to_parquet(swl_p, index=False)
+    _sync_ckpt_hash("10", "policy/silver_window_labels.parquet")
+    with pytest.raises(RuntimeError, match="label_and_silver_contract"):
+        run_stage13(cfg, run_id="rt_neg0", config_hash=ch)
+    val_neg = json.loads((out_root / "release/release_validation.json").read_text(encoding="utf-8"))
+    assert "unlocalized recording negative" in val_neg["gates"]["label_and_silver_contract"]["detail"]
+
+    # Restore swl_df and corrupt target_labels.evidence_ids -> must fail lineage check
+    orig_swl.to_parquet(swl_p, index=False)
+    _sync_ckpt_hash("10", "policy/silver_window_labels.parquet")
+    tl_p = out_root / "policy/target_labels.parquet"
+    tl_df = pd.read_parquet(tl_p)
+    tl_df.loc[0, "evidence_ids"] = "missing_ev_id_999"
+    tl_df.to_parquet(tl_p, index=False)
+    _sync_ckpt_hash("5a", "policy/target_labels.parquet")
+    with pytest.raises(RuntimeError, match="label_and_silver_contract"):
+        run_stage13(cfg, run_id="rt_lin", config_hash=ch)
+    val_lin = json.loads((out_root / "release/release_validation.json").read_text(encoding="utf-8"))
+    assert "missing label_evidence IDs" in val_lin["gates"]["label_and_silver_contract"]["detail"]
+
+
+def test_provisional_research_workflow_preserves_unresolved_status_and_blocks_formal_freeze(tmp_path: Path) -> None:
+    """Verify --profile provisional-research runs 0-5a + provisional/ without forging formal_use_status or bypassing Stage 6."""
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+    for k in range(3):
+        _write_tone_with_quiet(ds_root / f"red_billed_quelea/quelea__rwtest__sel0{k}_240701_080000_01.wav", sr=32000, dur_s=2.0, f0=2200.0)
+        _write_tone_with_quiet(ds_root / f"background/background__esc50__1-6000{k}-A-36.wav", sr=44100, dur_s=2.0, f0=350.0)
+
+    cfg_data: dict[str, Any] = {
+        "schema_version": "1.4",
+        "dataset_version": "1.0.0",
+        "config_status": "proposed_pending_owner_approval",
+        "paths": {"primary_root": ds_root.as_posix(), "output_root": out_root.as_posix()},
+        "corpus": {"structure": "single_unified_root_with_source_provided_category_folders"},
+        "formal_use": {"status_enum": ["permitted", "pending", "not_permitted", "unknown"], "allowed_statuses_for_formal_splits": ["permitted"], "default_status_without_manifest": "unknown"},
+        "identity": {"relative_path_format": "posix"},
+    }
+    cfg_path = tmp_path / "cfg_prov.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg_data, sort_keys=False), encoding="utf-8")
+
+    runner = CliRunner()
+    # Must refuse formal Stage 6 inside provisional-research
+    bad_res = runner.invoke(cli_main, ["run", "--profile", "provisional-research", "--config", str(cfg_path), "--stage", "6"])
+    assert bad_res.exit_code != 0
+
+    ok_res = runner.invoke(cli_main, ["run", "--profile", "provisional-research", "--config", str(cfg_path), "--workers", "1"])
+    assert ok_res.exit_code == 0, ok_res.output
+
+    # Formal policy/split_assignments.parquet and release/ MUST NOT exist!
+    assert not (out_root / "policy/split_assignments.parquet").exists()
+    assert not (out_root / "release").exists()
+
+    # Original formal_use_status must be preserved untouched (pending/unknown, never forged to 'permitted')
+    la_df = pd.read_parquet(out_root / "facts/license_attribution.parquet")
+    assert (la_df["formal_use_status"] != "permitted").all()
+    assert set(la_df["formal_use_status"]) == {"pending", "unknown"}
+
+    psa_df = pd.read_parquet(out_root / "provisional/provisional_split_assignments.parquet")
+    assert len(psa_df) == 6
+    assert (psa_df["formal_use_status"] != "permitted").all()
+    assert set(psa_df["formal_use_status"]) == {"pending", "unknown"}
+    assert psa_df["provisional_research_only"].all()
+    assert (~psa_df["formal_release_eligible"]).all()
+    assert (psa_df.groupby("split_group_id")["provisional_role"].nunique() == 1).all()
+
+    ver_res = runner.invoke(cli_main, ["run", "--profile", "provisional-research", "--config", str(cfg_path), "--verify-only"])
+    assert ver_res.exit_code == 0, ver_res.output

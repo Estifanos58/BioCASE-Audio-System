@@ -36,7 +36,7 @@ Active configuration: `configs/dataset_v1.yaml`
   - Unknown (and generic ESC-50 `14 chirping_birds`) is never converted into `0`.
   - Recording-level positives (`bag_state == "1"`) NEVER automatically propagate to `window_state == "1"` (`window_state` stays `"unknown"` unless `paths.localized_annotations_manifest` independently localizes that interval).
   - Weak negatives default to `loss_mask = 0`, `label_weight = null`, `weight_policy = "unset_downstream"`.
-  - Optional Layer 4 `policy/silver_window_labels.parquet` strictly separates model-localized training candidates (`is_verified_ground_truth=false`, `may_use_for_natural_window_eval=false`, `silver_loss_mask=0` outside `train`) from ground truth and never turns non-detections or padded clips into negatives/positives.
+  - Optional Layer 4 `policy/silver_window_labels.parquet` strictly separates model-localized training candidates (`is_verified_ground_truth=false`, `may_use_for_natural_window_eval=false`, `silver_loss_mask=0` outside permitted `train` unpadded student windows and blocked/restricted on `unknown_exposure` or `possible_public_training_archive_overlap`) from ground truth, never turns non-detections or padded clips into negatives/positives, and never turns unlocalized weak-negative recording labels (`bag_state == "0"`) into window-level `silver_state == "0"` (preserving `clean_weak_neg_eligible` separately).
 - **Stage 6 Freeze Gate:** Blocks unless `config_status == "owner_approved"`, `splits` fractions sum to `1.0`, `random_seed` and `development_fold_count >= 2` are explicitly configured, no `grouping_infeasible` component violations occur, and `formal_use_status == "permitted"` entries exist.
 - **BirdNET + Rwandan Dual-Evidence Extension (Stage 5b):** See [docs/dataset_v1_schema.md](file:///d:/Thesis/BioCASE-Audio-System/docs/dataset_v1_schema.md#rwandan-model-methodological-extension). Rwandan FarmMonitoring predictions (`FarmMonitoring_2024_Cloned` v9) are disabled by default (`rwandan_model.enabled: false`), explicitly tag training/project exposure (`in_training_source_rwtrain`, `same_project_source_rwtest`), never act as ground truth, and never unilaterally quarantine clean negatives unless `rwandan_model.allow_contamination_exclusion: true`.
 
@@ -78,6 +78,11 @@ python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml 
 Run Kaggle offline fixed-model evidence caching profile (Stage 5b only against frozen manifests):
 ```powershell
 python -m biocase_pipeline run --profile kaggle-evidence --config configs/dataset_v1.yaml
+```
+
+Run provisional research-only exploration (Stages `0–5a` + isolated `provisional/` splits/reports without forging `formal_use_status` or bypassing Stage 6 freeze):
+```powershell
+python -m biocase_pipeline run --profile provisional-research --config configs/dataset_v1.yaml --workers 6
 ```
 
 Run a single stage (`0..13`, `5a`, `5b`), resume, or verify checksums/schemas:

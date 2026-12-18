@@ -6,6 +6,7 @@ import logging
 import math
 import re
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -263,6 +264,7 @@ def run_stage4(
     dry_run: bool = False,
     resume: bool = False,
     verify_only: bool = False,
+    max_workers: int = 4,
 ) -> dict[str, Any]:
     """Execute Stage 4: staged duplicate detection, acoustic fingerprinting, and relationship graph."""
     primary_resolved, output_resolved = validate_roots(config)
@@ -538,7 +540,7 @@ def run_stage4(
     ]
 
     # One instance per exact hard_content byte/PCM duplicate suffices for acoustic shortlisting
-    rep_to_hashes: dict[str, dict[int, list[int]]] = {}
+    rep_hash_counts: dict[str, int] = {}
     inverted: dict[int, list[tuple[str, int]]] = defaultdict(list)
     seen_exact_reps: set[str] = set()
     rep_ids: list[str] = []
@@ -550,8 +552,10 @@ def run_stage4(
         seen_exact_reps.add(rep_root)
         rep_ids.append(iid)
 
-    for iid in rep_ids:
-        rec = by_id[iid]
+    timeout_s = float(config.processing.decoder.timeout_s) if config.processing.decoder.timeout_s is not None else 120.0
+
+    def _extract_fp_one(iid_item: str) -> tuple[str, dict[int, list[int]] | None, str | None]:
+        rec = by_id[iid_item]
         fpath = primary_resolved / str(rec["relative_path"])
         try:
             sig = decode_and_resample_mono(
@@ -563,17 +567,39 @@ def run_stage4(
                 quality=resampler_quality,
                 apply_consistent_filter=False,
                 decoder_engine=decoder_engine,
+                timeout_s=timeout_s,
             )
             hmap = _extract_constellation_landmarks(sig, sr=dup_sr)
-            rep_to_hashes[iid] = hmap
+            return iid_item, hmap, None
+        except Exception as exc:
+            return iid_item, None, str(exc)
+
+    n_workers = max(1, int(max_workers))
+    if n_workers == 1 or len(rep_ids) <= 4:
+        fp_results = [_extract_fp_one(iid) for iid in rep_ids]
+        for iid, hmap, err in fp_results:
+            if err is not None or hmap is None:
+                LOGGER.warning("Stage 4 fingerprint extraction skipped for %s: %s", iid, err)
+                continue
+            rep_hash_counts[iid] = len(hmap)
             for h_val, t_list in hmap.items():
                 for t_occ in t_list[:4]:
                     inverted[h_val].append((iid, t_occ))
-        except Exception as exc:
-            LOGGER.warning("Stage 4 fingerprint extraction skipped for %s: %s", iid, exc)
+    else:
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            futs = [pool.submit(_extract_fp_one, iid) for iid in rep_ids]
+            for fut in as_completed(futs):
+                iid, hmap, err = fut.result()
+                if err is not None or hmap is None:
+                    LOGGER.warning("Stage 4 fingerprint extraction skipped for %s: %s", iid, err)
+                    continue
+                rep_hash_counts[iid] = len(hmap)
+                for h_val, t_list in hmap.items():
+                    for t_occ in t_list[:4]:
+                        inverted[h_val].append((iid, t_occ))
 
-    # Filter overly common stop-hashes (> 20% of files when corpus >= 10)
-    max_df_hits = max(5, int(0.2 * len(rep_ids))) if len(rep_ids) >= 10 else max(5, len(rep_ids))
+    # Filter overly common stop-hashes (> 20% of files, capped to bound quadratic pairs cleanly on large corpora)
+    max_df_hits = max(5, min(200, int(0.2 * len(rep_ids)))) if len(rep_ids) >= 10 else max(5, len(rep_ids))
     pair_offsets: dict[tuple[str, str], Counter[int]] = defaultdict(Counter)
     for h_val, postings in inverted.items():
         if len(postings) < 2 or len(postings) > max_df_hits:
@@ -588,6 +614,7 @@ def run_stage4(
                 a, b = (id_a, id_b) if id_a < id_b else (id_b, id_a)
                 dt_off = (t_a - t_b) if id_a < id_b else (t_b - t_a)
                 pair_offsets[(a, b)][dt_off] += 1
+    inverted.clear()
 
     cand_rows: list[dict[str, Any]] = []
     # Cache decoded 16k signals only for shortlisted pairs to keep memory bounded
@@ -607,6 +634,7 @@ def run_stage4(
                 quality=resampler_quality,
                 apply_consistent_filter=False,
                 decoder_engine=decoder_engine,
+                timeout_s=timeout_s,
             )
         return shortlisted_sigs[iid]
 
@@ -614,8 +642,8 @@ def run_stage4(
         if (a, b) in hard_pairs:
             continue
         best_offset, shared_at_off = off_cnt.most_common(1)[0]
-        total_a = max(1, len(rep_to_hashes.get(a, {})))
-        total_b = max(1, len(rep_to_hashes.get(b, {})))
+        total_a = max(1, rep_hash_counts.get(a, 0))
+        total_b = max(1, rep_hash_counts.get(b, 0))
         fp_score = float(shared_at_off / min(total_a, total_b))
         if shared_at_off < 6 and fp_score < min_fp_score:
             continue

@@ -427,14 +427,14 @@ def test_stages_7_to_10_multi_layer_consistency_concordance_and_real_birdnet(tmp
     prov_csv = tmp_path / "prov_full.csv"
     pd.DataFrame(
         [
-            {"relative_path": "common_bulbul/bulbul__xc__XC701_short.wav", "formal_use_status": "permitted", "source_recording_id": "XC701"},
-            {"relative_path": "red_billed_quelea/quelea__xc__XC702_loc.wav", "formal_use_status": "permitted", "source_recording_id": "XC702"},
-            {"relative_path": "village_weaver/weaver__xc__XC703_unloc.wav", "formal_use_status": "permitted", "source_recording_id": "XC703"},
+            {"relative_path": "common_bulbul/bulbul__xc__XC701_short.wav", "formal_use_status": "permitted", "source_site": "xeno-canto", "source_recording_id": "XC701"},
+            {"relative_path": "red_billed_quelea/quelea__xc__XC702_loc.wav", "formal_use_status": "permitted", "source_site": "xeno-canto", "source_recording_id": "XC702"},
+            {"relative_path": "village_weaver/weaver__xc__XC703_unloc.wav", "formal_use_status": "permitted", "source_site": "xeno-canto", "source_recording_id": "XC703"},
             {"relative_path": "background/background__esc50__1-200001-A-36.wav", "formal_use_status": "permitted"},
             {"relative_path": "background/background__esc50__1-200001-A-36_dup.wav", "formal_use_status": "permitted"},
             {"relative_path": "background/background__esc50__1-200002-A-38.wav", "formal_use_status": "permitted"},
             {"relative_path": "red_billed_quelea/quelea__rwtrain__sel01_240701_080000_01.wav", "formal_use_status": "permitted"},
-            {"relative_path": "other_birds/other__xc__XC704_antiphase.wav", "formal_use_status": "permitted", "source_recording_id": "XC704"},
+            {"relative_path": "other_birds/other__xc__XC704_antiphase.wav", "formal_use_status": "permitted", "source_site": "xeno-canto", "source_recording_id": "XC704"},
         ]
     ).to_csv(prov_csv, index=False)
 
@@ -616,6 +616,17 @@ def test_stages_7_to_10_multi_layer_consistency_concordance_and_real_birdnet(tmp
     assert (q_swl["silver_state"] == "1").any()
 
     # Run --verify-only via CLI for Stages 6..10
+    # Unlocalized clean weak negative MUST preserve clean_weak_neg_eligible=True while keeping silver_state=='unknown'
+    env_swl = swl_df[
+        (swl_df["instance_id"] == iid_by_name["background__esc50__1-200001-A-36.wav"])
+        & (swl_df["target_id"] == "common_bulbul")
+    ]
+    assert not env_swl.empty
+    assert (env_swl["bag_state"] == "0").all()
+    assert (env_swl["clean_weak_neg_eligible"] == True).all()  # noqa: E712
+    assert (env_swl["silver_state"] == "unknown").all()
+    assert (env_swl["silver_loss_mask"] == 0).all()
+
     runner = CliRunner()
     for st in ("6", "7", "5b", "8", "9", "10"):
         res_v = runner.invoke(cli_main, ["run", "--config", str(cfg_path), "--stage", st, "--verify-only"])
@@ -680,3 +691,110 @@ def test_stage6_component_guard_blocks_oversized_group(tmp_path: Path) -> None:
     run_stage5a(cfg, run_id="rg", config_hash=ch)
     with pytest.raises(RuntimeError, match="grouping_infeasible"):
         run_stage6(cfg, run_id="rg", config_hash=ch)
+
+
+def test_birdnet_exposure_tiers_and_silver_label_gating(tmp_path: Path) -> None:
+    """Verify BirdNET exposure tiers (disjoint / possible / unknown) & weak-neg silver gating."""
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+
+    # 3 train-eligible clips with distinct non-duplicate waveforms across 3 exposure tiers,
+    # plus 2 validation/test clips to ensure disjoint train splits get silver_loss_mask=1 strictly on student windows.
+    _write_chirp_wav(ds_root / "red_billed_quelea/quelea__disjoint__Q1.wav", dur_s=3.5, f0=2350.0)
+    _write_chirp_wav(ds_root / "red_billed_quelea/quelea__disjoint__Q2.wav", dur_s=3.5, f0=2470.0)
+    _write_chirp_wav(ds_root / "red_billed_quelea/quelea__disjoint__Q3.wav", dur_s=3.5, f0=2590.0)
+    _write_chirp_wav(ds_root / "red_billed_quelea/quelea__xc__XC950.wav", dur_s=3.5, f0=2710.0)
+    _write_chirp_wav(ds_root / "red_billed_quelea/quelea_unestablished_src.wav", dur_s=3.5, f0=2830.0)
+    _write_chirp_wav(ds_root / "background/background__esc50__1-400001-A-36.wav", dur_s=3.5, f0=300.0)
+
+    prov_csv = tmp_path / "prov_exp.csv"
+    pd.DataFrame(
+        [
+            {"relative_path": "red_billed_quelea/quelea__disjoint__Q1.wav", "formal_use_status": "permitted", "source_site": "verified_field_lab", "source_recording_id": "FL1"},
+            {"relative_path": "red_billed_quelea/quelea__disjoint__Q2.wav", "formal_use_status": "permitted", "source_site": "verified_field_lab", "source_recording_id": "FL2"},
+            {"relative_path": "red_billed_quelea/quelea__disjoint__Q3.wav", "formal_use_status": "permitted", "source_site": "verified_field_lab", "source_recording_id": "FL3"},
+            {"relative_path": "red_billed_quelea/quelea__xc__XC950.wav", "formal_use_status": "permitted", "source_site": "xeno-canto", "source_recording_id": "XC950"},
+            {"relative_path": "red_billed_quelea/quelea_unestablished_src.wav", "formal_use_status": "permitted", "source_site": "private_unverified"},
+            {"relative_path": "background/background__esc50__1-400001-A-36.wav", "formal_use_status": "permitted"},
+        ]
+    ).to_csv(prov_csv, index=False)
+
+    cfg, raw, ch, cfg_path = _write_approved_config(
+        tmp_path, ds_root, out_root, provenance_csv=prov_csv, train_frac=0.95, val_frac=0.05, test_frac=0.0
+    )
+    raw["birdnet"] = {
+        "enabled_only_if_model_contract_verified": True,
+        "known_disjoint_sources": ["verified_field_lab"],
+    }
+    raw["evaluation"] = {"candidate_window_lengths_s": [1.5], "teacher_context_window_s": 3.0}
+    import yaml
+    from biocase_pipeline.config import compute_config_hash, load_config
+
+    cfg_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    cfg, raw = load_config(cfg_path)
+    ch = compute_config_hash(raw)
+
+    run_stage0(cfg, raw, run_id="rexp")
+    run_stage1(cfg, run_id="rexp", config_hash=ch)
+    run_stage2(cfg, run_id="rexp", config_hash=ch, max_workers=1)
+    run_stage3(cfg, run_id="rexp", config_hash=ch)
+    run_stage4(cfg, run_id="rexp", config_hash=ch)
+    run_stage5a(cfg, run_id="rexp", config_hash=ch)
+    run_stage6(cfg, run_id="rexp", config_hash=ch)
+    run_stage7(cfg, run_id="rexp", config_hash=ch, max_workers=1)
+
+    class _AlwaysHighQuelea:
+        def predict_batch(self, chunks: list[np.ndarray]) -> list[dict[str, Any]]:
+            out = []
+            for c in chunks:
+                fft = np.abs(np.fft.rfft(c[:48000]))
+                freqs = np.fft.rfftfreq(min(48000, len(c[:48000])), 1.0 / 48000.0)
+                dom_f = float(freqs[int(np.argmax(fft))]) if fft.size else 0.0
+                q_score = 0.92 if dom_f >= 1000.0 else 0.001
+                out.append(
+                    {
+                        "target_scores": {"red_billed_quelea": q_score, "village_weaver": 0.001, "common_bulbul": 0.001},
+                        "top_raw_class": "Quelea quelea_Red-billed Quelea" if q_score > 0.5 else "environmental",
+                        "top_raw_confidence": q_score,
+                    }
+                )
+            return out
+
+    run_stage5b(cfg, run_id="rexp", config_hash=ch, birdnet_runner=_AlwaysHighQuelea())
+    run_stage8(cfg, run_id="rexp", config_hash=ch)
+    run_stage9(cfg, run_id="rexp", config_hash=ch)
+    run_stage10(cfg, run_id="rexp", config_hash=ch)
+
+    files_df = pd.read_parquet(out_root / "facts/files.parquet")
+    iid = {Path(r.relative_path).name: r.instance_id for r in files_df.itertuples(index=False)}
+    scr_df = pd.read_parquet(out_root / "facts/model_screen_summary.parquet").set_index("instance_id")
+    swl_df = pd.read_parquet(out_root / "policy/silver_window_labels.parquet")
+
+    assert (scr_df["model_exposure"] != "external_pretrained").all()
+    assert scr_df.loc[iid["quelea__disjoint__Q1.wav"], "model_exposure"] == "verified_external_disjoint"
+    assert scr_df.loc[iid["quelea__xc__XC950.wav"], "model_exposure"] == "possible_public_training_archive_overlap"
+    assert scr_df.loc[iid["quelea_unestablished_src.wav"], "model_exposure"] == "unknown_exposure"
+
+    # Unknown exposure -> restricted to silver_state='unknown' and loss_mask=0
+    unk_swl = swl_df[(swl_df["instance_id"] == iid["quelea_unestablished_src.wav"]) & (swl_df["target_id"] == "red_billed_quelea")]
+    assert (unk_swl["silver_state"] == "unknown").all()
+    assert (unk_swl["silver_loss_mask"] == 0).all()
+
+    # Possible public archive overlap -> caution label allowed, silver_loss_mask MUST stay 0 by default
+    poss_swl = swl_df[(swl_df["instance_id"] == iid["quelea__xc__XC950.wav"]) & (swl_df["target_id"] == "red_billed_quelea")]
+    assert (poss_swl["silver_state"] == "1").all()
+    assert (poss_swl["silver_loss_mask"] == 0).all()
+
+    # Disjoint source on train student windows -> silver_loss_mask=1; teacher view stays 0
+    disj_swl = swl_df[(swl_df["instance_id"] == iid["quelea__disjoint__Q1.wav"]) & (swl_df["target_id"] == "red_billed_quelea")]
+    assert (disj_swl["silver_state"] == "1").all()
+    assert (disj_swl.loc[disj_swl["is_teacher_only_view"], "silver_loss_mask"] == 0).all()
+    if (disj_swl["split_role"] == "train").any():
+        assert (disj_swl.loc[(disj_swl["split_role"] == "train") & (~disj_swl["is_teacher_only_view"]), "silver_loss_mask"] == 1).all()
+
+    # ESC-50 unlocalized weak negative stays silver_state='unknown' even when clean_weak_neg_eligible=True
+    bg_swl = swl_df[(swl_df["instance_id"] == iid["background__esc50__1-400001-A-36.wav"]) & (swl_df["target_id"] == "common_bulbul")]
+    assert (bg_swl["bag_state"] == "0").all()
+    assert (bg_swl["clean_weak_neg_eligible"] == True).all()  # noqa: E712
+    assert (bg_swl["silver_state"] == "unknown").all()
+    assert (bg_swl["silver_loss_mask"] == 0).all()

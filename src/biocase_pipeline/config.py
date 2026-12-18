@@ -194,6 +194,16 @@ class BirdNETConfig(BaseModel):
     source_representation: str = "direct_original_decode_resampled_to_verified_input"
     min_confidence_flag_threshold: float = 0.05
     flag_meaning: str = "possible_target_contamination_only_not_label_truth"
+    potential_training_archive_sources: list[str] = Field(
+        default_factory=lambda: [
+            "xeno-canto",
+            "macaulay_library",
+            "inaturalist",
+            "freesound",
+            "github_karolpiczak_esc50",
+        ]
+    )
+    known_disjoint_sources: list[str] = Field(default_factory=list)
     may_change_split_assignments: bool = False
     may_select_evaluation_windows: bool = False
     skipped_stage_makes_contamination_screen_incomplete: bool = True
@@ -263,6 +273,8 @@ class SilverWindowPolicyConfig(BaseModel):
     positive_min_confidence: float = 0.50
     require_unpadded_model_evidence: bool = True
     allow_rwandan_external_support: bool = False
+    allow_unknown_exposure_for_silver: bool = False
+    allow_possible_overlap_exposure_for_silver_loss: bool = False
     exclude_locked_test_from_silver_loss: bool = True
 
 

@@ -27,6 +27,7 @@ from biocase_pipeline.stages.stage10 import run_stage10
 from biocase_pipeline.stages.stage11 import run_stage11
 from biocase_pipeline.stages.stage12 import run_stage12
 from biocase_pipeline.stages.stage13 import run_stage13
+from biocase_pipeline.stages.provisional import run_provisional_research
 
 PREFREEZE_STAGES = ("0", "1", "2", "3", "4", "5a")
 POSTFREEZE_STAGES = ("6", "7", "5b", "8", "9", "10", "11", "12", "13")
@@ -56,7 +57,12 @@ def main() -> None:
 
 
 @main.command("run")
-@click.option("--profile", type=click.Choice(["local", "kaggle-evidence"]), default="local", show_default=True)
+@click.option(
+    "--profile",
+    type=click.Choice(["local", "kaggle-evidence", "provisional-research"]),
+    default="local",
+    show_default=True,
+)
 @click.option("--config", "config_path", type=click.Path(path_type=Path), required=True)
 @click.option(
     "--stage",
@@ -95,14 +101,32 @@ def run_cmd(
         if stage_key is not None and stage_key != "5b":
             raise click.UsageError("Profile 'kaggle-evidence' may only execute Stage '5b' against frozen manifests.")
         stages_to_run = ["5b"]
+    elif profile == "provisional-research":
+        if pass_name == "all":
+            raise click.UsageError(
+                "Profile 'provisional-research' must never execute formal post-freeze Stages 6-13 (--pass all)."
+            )
+        if stage_key is not None:
+            if stage_key not in (*PREFREEZE_STAGES, "provisional"):
+                raise click.UsageError(
+                    "Profile 'provisional-research' may only run pre-freeze stages (0-5a) or 'provisional'."
+                )
+            stages_to_run = [stage_key]
+        elif pass_name == "stages_0_3":
+            stages_to_run = ["0", "1", "2", "3"]
+        else:
+            stages_to_run = [*PREFREEZE_STAGES, "provisional"]
     elif stage_key is not None:
-        if stage_key == "5":
+        if stage_key == "provisional":
+            stages_to_run = ["provisional"]
+        elif stage_key == "5":
             raise click.UsageError("Stage '5' is ambiguous/invalid; use '5a' or '5b'.")
-        if stage_key not in IMPLEMENTED_STAGES:
+        elif stage_key not in IMPLEMENTED_STAGES:
             raise click.UsageError(
                 f"Stage '{stage_key}' is not implemented (valid stages: {', '.join(IMPLEMENTED_STAGES)})."
             )
-        stages_to_run = [stage_key]
+        else:
+            stages_to_run = [stage_key]
     elif pass_name == "stages_0_3":
         stages_to_run = ["0", "1", "2", "3"]
     elif pass_name == "prefreeze":
@@ -168,10 +192,20 @@ def run_cmd(
             )
         elif st == "4":
             res = run_stage4(
-                cfg, run_id=run_id, config_hash=config_hash, dry_run=dry_run, resume=resume, verify_only=verify_only
+                cfg,
+                run_id=run_id,
+                config_hash=config_hash,
+                dry_run=dry_run,
+                resume=resume,
+                verify_only=verify_only,
+                max_workers=workers,
             )
         elif st == "5a":
             res = run_stage5a(
+                cfg, run_id=run_id, config_hash=config_hash, dry_run=dry_run, resume=resume, verify_only=verify_only
+            )
+        elif st == "provisional":
+            res = run_provisional_research(
                 cfg, run_id=run_id, config_hash=config_hash, dry_run=dry_run, resume=resume, verify_only=verify_only
             )
         elif st == "6":

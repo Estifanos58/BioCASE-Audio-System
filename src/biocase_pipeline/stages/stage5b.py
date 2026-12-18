@@ -99,6 +99,7 @@ MODEL_CONCORDANCE_SCHEMA = pa.schema(
         ("weak_bag_state", pa.string()),
         ("weak_negative_eligible", pa.bool_()),
         ("birdnet_screen_status", pa.string()),
+        ("birdnet_exposure", pa.string()),
         ("birdnet_max_confidence", pa.float64()),
         ("birdnet_unpadded_max_confidence", pa.float64()),
         ("birdnet_hit_windows", pa.int64()),
@@ -121,6 +122,7 @@ TARGET_CONTAMINATION_SCHEMA = pa.schema(
         ("target_id", pa.string()),
         ("weak_bag_state", pa.string()),
         ("detected_by_models", pa.string()),
+        ("birdnet_exposure", pa.string()),
         ("birdnet_max_confidence", pa.float64()),
         ("rwandan_external_max_confidence", pa.float64()),
         ("max_external_confidence", pa.float64()),
@@ -135,6 +137,23 @@ TARGET_CONTAMINATION_SCHEMA = pa.schema(
 def _flat_sigmoid(x: np.ndarray, sensitivity: float = -1.0, bias: float = 1.0) -> np.ndarray:
     transformed_bias = (bias - 1.0) * 10.0
     return 1.0 / (1.0 + np.exp(sensitivity * np.clip(x + transformed_bias, -20.0, 20.0)))
+
+
+def _determine_birdnet_exposure(source_site: str, source_dataset: str, bn_cfg: Any) -> str:
+    """Classify BirdNET training-data exposure honestly without assuming disjointness."""
+    ss = (source_site or "").strip().lower()
+    sd = (source_dataset or "").strip().lower()
+    disjoint = {s.strip().lower() for s in getattr(bn_cfg, "known_disjoint_sources", []) if str(s).strip()}
+    potential = {
+        s.strip().lower()
+        for s in getattr(bn_cfg, "potential_training_archive_sources", [])
+        if str(s).strip()
+    }
+    if (ss and ss in disjoint) or (sd and sd in disjoint):
+        return "verified_external_disjoint"
+    if (ss and ss in potential) or (sd and sd in potential):
+        return "possible_public_training_archive_overlap"
+    return "unknown_exposure"
 
 
 def _determine_rwandan_exposure(rel_path: str, source_dataset: str) -> str:
@@ -419,7 +438,7 @@ def run_stage5b(
 
     merged = (
         audio_df[["instance_id", "relative_path"]]
-        .merge(sm_df[["instance_id", "recording_id", "source_dataset"]], on="instance_id", how="left")
+        .merge(sm_df[["instance_id", "recording_id", "source_dataset", "source_site"]], on="instance_id", how="left")
         .merge(dec_df[["instance_id", "decode_status"]], on="instance_id", how="left")
         .merge(meas_df[["instance_id", "native_sample_rate_hz", "channels"]], on="instance_id", how="left")
         .merge(dup_df[["instance_id", "dup_channel_policy"]], on="instance_id", how="left")
@@ -464,7 +483,15 @@ def run_stage5b(
 
     # Per-(iid, target_id) tracking for concordance & contamination
     bn_stats: dict[tuple[str, str], dict[str, Any]] = defaultdict(
-        lambda: {"status": "not_run", "max": 0.0, "unpad_max": 0.0, "hits": 0, "min_s": math.inf, "max_e": -1.0}
+        lambda: {
+            "status": "not_run",
+            "exposure": "not_run",
+            "max": 0.0,
+            "unpad_max": 0.0,
+            "hits": 0,
+            "min_s": math.inf,
+            "max_e": -1.0,
+        }
     )
     rw_stats: dict[tuple[str, str], dict[str, Any]] = defaultdict(
         lambda: {
@@ -486,11 +513,13 @@ def run_stage5b(
             rid = str(rec["recording_id"])
             rel_path = str(rec["relative_path"])
             src_ds = str(rec["source_dataset"])
+            src_site = str(rec.get("source_site") or "unknown")
             dec_status = str(rec.get("decode_status") or "missing")
             ch_policy = str(rec.get("dup_channel_policy") or "unavailable_decode_failed")
             native_sr = int(rec.get("native_sample_rate_hz") or 0)
             native_ch = int(rec.get("channels") or 0)
             src_abs = dataset_resolved / Path(rel_path)
+            bn_exposure = _determine_birdnet_exposure(src_site, src_ds, bn_cfg)
             rw_exposure = _determine_rwandan_exposure(rel_path, src_ds)
 
             unusable = dec_status != "ok" or ch_policy.startswith("unavailable_") or native_sr <= 0 or native_ch <= 0
@@ -500,6 +529,8 @@ def run_stage5b(
 
             # ---- BirdNET v2.4.0 ----
             if birdnet_runner is not None:
+                for t in target_ids:
+                    bn_stats[(iid, t)]["exposure"] = bn_exposure
                 if unusable:
                     for t in target_ids:
                         bn_stats[(iid, t)]["status"] = skip_reason
@@ -508,7 +539,7 @@ def run_stage5b(
                             "instance_id": iid,
                             "model_name": bn_cfg.model,
                             "model_version": bn_cfg.version,
-                            "model_exposure": "external_pretrained",
+                            "model_exposure": bn_exposure,
                             "screen_status": skip_reason,
                             "windows_evaluated": 0,
                             "unpadded_windows_evaluated": 0,
@@ -547,7 +578,7 @@ def run_stage5b(
                                 "instance_id": iid,
                                 "model_name": bn_cfg.model,
                                 "model_version": bn_cfg.version,
-                                "model_exposure": "external_pretrained",
+                                "model_exposure": bn_exposure,
                                 "screen_status": "skipped_below_min_segment",
                                 "windows_evaluated": 0,
                                 "unpadded_windows_evaluated": 0,
@@ -611,7 +642,7 @@ def run_stage5b(
                                             "model_name": bn_cfg.model,
                                             "model_version": bn_cfg.version,
                                             "source_representation": bn_cfg.source_representation,
-                                            "model_exposure": "external_pretrained",
+                                            "model_exposure": bn_exposure,
                                             "target_id": t,
                                             "raw_class_label": BIRDNET_TARGET_LABELS.get(t, t),
                                             "window_index": int(w_idx),
@@ -632,7 +663,7 @@ def run_stage5b(
                                 "instance_id": iid,
                                 "model_name": bn_cfg.model,
                                 "model_version": bn_cfg.version,
-                                "model_exposure": "external_pretrained",
+                                "model_exposure": bn_exposure,
                                 "screen_status": "ok",
                                 "windows_evaluated": len(bn_windows),
                                 "unpadded_windows_evaluated": unpad_cnt,
@@ -931,6 +962,7 @@ def run_stage5b(
                         "target_id": t,
                         "weak_bag_state": bag_state,
                         "detected_by_models": "|".join(det_models),
+                        "birdnet_exposure": str(bn["exposure"]),
                         "birdnet_max_confidence": float(bn["max"]),
                         "rwandan_external_max_confidence": float(rw["max"]) if rw_external else 0.0,
                         "max_external_confidence": float(max_ext_conf),
@@ -950,6 +982,7 @@ def run_stage5b(
                     "weak_bag_state": bag_state,
                     "weak_negative_eligible": weak_neg_elig,
                     "birdnet_screen_status": str(bn["status"]),
+                    "birdnet_exposure": str(bn["exposure"]),
                     "birdnet_max_confidence": float(bn["max"]),
                     "birdnet_unpadded_max_confidence": float(bn["unpad_max"]),
                     "birdnet_hit_windows": int(bn["hits"]),

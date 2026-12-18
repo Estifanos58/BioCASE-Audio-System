@@ -87,6 +87,7 @@ EVALUATION_WINDOW_INDEX_SCHEMA = pa.schema(
         ("birdnet_max_conf_village_weaver", pa.float64()),
         ("birdnet_max_conf_common_bulbul", pa.float64()),
         ("birdnet_padded_evidence_only", pa.bool_()),
+        ("birdnet_exposure", pa.string()),
         ("rwandan_max_conf_red_billed_quelea", pa.float64()),
         ("rwandan_max_conf_village_weaver", pa.float64()),
         ("rwandan_max_conf_common_bulbul", pa.float64()),
@@ -127,12 +128,14 @@ SILVER_WINDOW_LABELS_SCHEMA = pa.schema(
         ("formal_use_status", pa.string()),
         ("is_teacher_only_view", pa.bool_()),
         ("bag_state", pa.string()),
+        ("clean_weak_neg_eligible", pa.bool_()),
         ("verified_window_state", pa.string()),
         ("silver_state", pa.string()),
         ("silver_confidence", pa.float64()),
         ("silver_evidence_source", pa.string()),
         ("silver_label_basis", pa.string()),
         ("concordance_state", pa.string()),
+        ("birdnet_exposure", pa.string()),
         ("rwandan_exposure", pa.string()),
         ("activity_peak_tier", pa.string()),
         ("silver_loss_mask", pa.int64()),
@@ -309,10 +312,15 @@ def run_stage10(
     }
 
     conc_by_pair: dict[tuple[str, str], str] = {}
+    bn_exposure_by_iid: dict[str, str] = {}
     rw_exposure_by_iid: dict[str, str] = {}
+    has_bn_exp_col = "birdnet_exposure" in conc_df.columns
     for r in conc_df.itertuples(index=False):
-        rw_exposure_by_iid[str(r.instance_id)] = str(r.rwandan_exposure)
-        conc_by_pair[(str(r.instance_id), str(r.target_id))] = str(r.concordance_state)
+        iid_s = str(r.instance_id)
+        if has_bn_exp_col:
+            bn_exposure_by_iid[iid_s] = str(r.birdnet_exposure)
+        rw_exposure_by_iid[iid_s] = str(r.rwandan_exposure)
+        conc_by_pair[(iid_s, str(r.target_id))] = str(r.concordance_state)
 
     # Index model evidence by instance -> list of intervals
     bn_ev_by_iid: dict[str, list[tuple[float, float, str, float, bool]]] = defaultdict(list)
@@ -461,6 +469,7 @@ def run_stage10(
                     act_frac = min(1.0, overlap_sec / max(1e-6, wl))
 
                     # Derive Layer 4 Silver Pseudo-Window Label per target strictly within Master Plan safety constraints
+                    bn_exp = bn_exposure_by_iid.get(iid, "unknown_exposure")
                     silv_states: dict[str, str] = {}
                     for tid, ws_st, wb, bag_st, cneg in (
                         ("red_billed_quelea", ws_q, wb_q, bag_q, cneg_q),
@@ -469,32 +478,58 @@ def run_stage10(
                     ):
                         conc_st = conc_by_pair.get((iid, tid), "unknown")
                         use_bn = bn_unpad_max[tid] if silv_cfg.require_unpadded_model_evidence else bn_max[tid]
+                        bn_exp_disjoint = bn_exp == "verified_external_disjoint"
+                        bn_exp_possible = bn_exp == "possible_public_training_archive_overlap"
+                        bn_exp_allowed_for_silver = (
+                            bn_exp_disjoint
+                            or bn_exp_possible
+                            or bool(getattr(silv_cfg, "allow_unknown_exposure_for_silver", False))
+                        )
+                        bn_exp_allowed_for_loss = bn_exp_disjoint or (
+                            bn_exp_possible
+                            and bool(getattr(silv_cfg, "allow_possible_overlap_exposure_for_silver_loss", False))
+                        )
                         use_rw = (
                             (rw_unpad_max[tid] if silv_cfg.require_unpadded_model_evidence else rw_max[tid])
                             if (silv_cfg.allow_rwandan_external_support and rw_exp == "external_to_rwandan_training")
                             else 0.0
                         )
-                        silv_conf = max(use_bn, use_rw)
+                        silv_conf = max(use_bn if bn_exp_allowed_for_silver else 0.0, use_rw)
                         silv_src = "none"
                         silv_mask = 0
+                        train_loss_eligible = (
+                            split_role == "train"
+                            and formal_status == "permitted"
+                            and not is_teacher
+                        )
                         if not silv_cfg.enabled:
                             silv_st = "unknown"
                             silv_basis = "silver_layer_disabled"
                         elif bag_st == "1":
                             # Never promote if padded-only when require_unpadded_model_evidence=True, or if cross-model external disagreement
                             has_disagreement = conc_st.startswith("disagreement_")
-                            if use_bn >= float(silv_cfg.positive_min_confidence) and not has_disagreement:
+                            bn_hits_thr = use_bn >= float(silv_cfg.positive_min_confidence)
+                            rw_hits_thr = use_rw >= float(silv_cfg.positive_min_confidence)
+                            if bn_hits_thr and not has_disagreement and bn_exp_allowed_for_silver:
                                 silv_st = "1"
-                                silv_src = bn_model_name if use_rw < float(silv_cfg.positive_min_confidence) else f"{bn_model_name}+{rw_model_name}"
-                                silv_basis = "silver_unpadded_model_localized_in_bag_pos"
-                                if (split_role == "train" or not silv_cfg.exclude_locked_test_from_silver_loss) and split_role not in {"locked_test", "excluded"} and formal_status == "permitted" and not is_teacher:
+                                silv_src = bn_model_name if not rw_hits_thr else f"{bn_model_name}+{rw_model_name}"
+                                if bn_exp_disjoint:
+                                    silv_basis = "silver_unpadded_model_localized_in_bag_pos"
+                                elif bn_exp_possible:
+                                    silv_basis = "silver_unpadded_model_localized_possible_overlap_caution"
+                                else:
+                                    silv_basis = "silver_unpadded_model_localized_unknown_exposure_opt_in"
+                                if train_loss_eligible and (bn_exp_allowed_for_loss or rw_hits_thr):
                                     silv_mask = 1
-                            elif use_rw >= float(silv_cfg.positive_min_confidence) and not has_disagreement:
+                            elif rw_hits_thr and not has_disagreement:
                                 silv_st = "1"
                                 silv_src = rw_model_name
                                 silv_basis = "silver_unpadded_external_rwandan_in_bag_pos"
-                                if split_role == "train" and formal_status == "permitted" and not is_teacher:
+                                if train_loss_eligible:
                                     silv_mask = 1
+                            elif bn_hits_thr and not bn_exp_allowed_for_silver:
+                                silv_st = "unknown"
+                                silv_basis = f"birdnet_exposure_restricted:{bn_exp}"
                             elif bn_max[tid] >= float(silv_cfg.positive_min_confidence) and bn_unpad_max[tid] < float(silv_cfg.positive_min_confidence):
                                 silv_st = "unknown"
                                 silv_basis = "padded_teacher_evidence_excluded_from_silver_window"
@@ -506,13 +541,21 @@ def run_stage10(
                                 silv_st = "unknown"
                                 silv_basis = "bag_pos_model_nondetection_kept_unknown"
                         elif bag_st == "0":
-                            if cneg:
+                            # Unlocalized weak-negative recording labels MUST remain window-level 'unknown'
+                            # unless independent verified temporal localization confirms state='0'.
+                            if ws_st == "0":
                                 silv_st = "0"
-                                silv_src = "stage5a_weak_neg_stage9_clean"
-                                silv_basis = "weak_bag_negative_clean_unverified_window"
-                                silv_mask = 0
+                                silv_src = "verified_localized_annotation"
+                                silv_basis = "verified_localized_negative"
+                                if train_loss_eligible:
+                                    silv_mask = 1
+                            elif cneg:
+                                silv_st = "unknown"
+                                silv_src = "none"
+                                silv_basis = "unlocalized_weak_neg_clean_preserved_window_unknown"
                             else:
                                 silv_st = "unknown"
+                                silv_src = "none"
                                 silv_basis = "quarantined_or_incomplete_negative_kept_unknown"
                         else:
                             silv_st = "unknown"
@@ -529,12 +572,14 @@ def run_stage10(
                                 "formal_use_status": formal_status,
                                 "is_teacher_only_view": bool(is_teacher),
                                 "bag_state": bag_st,
+                                "clean_weak_neg_eligible": bool(cneg),
                                 "verified_window_state": ws_st,
                                 "silver_state": silv_st,
                                 "silver_confidence": float(silv_conf),
                                 "silver_evidence_source": silv_src,
                                 "silver_label_basis": silv_basis,
                                 "concordance_state": conc_st,
+                                "birdnet_exposure": bn_exp,
                                 "rwandan_exposure": rw_exp,
                                 "activity_peak_tier": best_tier,
                                 "silver_loss_mask": int(silv_mask),
@@ -582,6 +627,7 @@ def run_stage10(
                             "birdnet_max_conf_village_weaver": bn_max["village_weaver"],
                             "birdnet_max_conf_common_bulbul": bn_max["common_bulbul"],
                             "birdnet_padded_evidence_only": all(bn_pad_flags) if bn_pad_flags else False,
+                            "birdnet_exposure": bn_exp,
                             "rwandan_max_conf_red_billed_quelea": rw_max["red_billed_quelea"],
                             "rwandan_max_conf_village_weaver": rw_max["village_weaver"],
                             "rwandan_max_conf_common_bulbul": rw_max["common_bulbul"],
