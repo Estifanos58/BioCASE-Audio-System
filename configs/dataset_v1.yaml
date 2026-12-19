@@ -8,6 +8,8 @@ paths:
   source_roots_read_only: true
   allowed_additional_roots: []
   traverse_external_symlinks: false
+  external_provenance_manifest: null # Optional CSV/TSV/JSON/Parquet manifest outside primary_root.
+  localized_annotations_manifest: null # Optional independent interval-level ground-truth manifest.
 
 corpus:
   structure: "single_unified_root_with_source_provided_category_folders"
@@ -22,6 +24,13 @@ formal_use:
   default_unverified_source_status: "unknown"
   group_requires_all_members_permitted: true
   source_license_and_attribution_required: true
+  require_individual_clip_license_for_compilations: true
+  esc50_policy:
+    source_site: "github_karolpiczak_esc50"
+    source_dataset: "ESC-50"
+    compilation_license: "CC BY-NC 3.0 (ESC-50 dataset compilation)"
+    attribution: "Karol J. Piczak / ESC-50 contributors (https://github.com/karolpiczak/ESC-50)"
+    unresolved_clip_formal_use_status: "pending"
 
 identity:
   primary_file_key: "instance_id"
@@ -32,7 +41,7 @@ identity:
 processing:
   decoder:
     engine: "ffmpeg"
-    version: null # Pin exact installed build before Dataset v1 release.
+    version: "9.0.1-full_build-www.gyan.dev" # Pinned exact installed build for Dataset v1 reproducibility.
   resampler:
     engine: "soxr"
     quality: "VHQ"
@@ -44,14 +53,29 @@ processing:
     canonical: 1
     pcm_format: "signed_int16"
     downmix_policy: "diagnose_stereo_then_select_safe_channel_or_downmix"
+    antiphase_correlation_threshold: -0.5
+    dead_channel_max_dbfs: -80.0
+    active_channel_min_dbfs: -60.0
+    imbalance_select_db: 12.0
+    unusable_rms_dbfs_threshold: -90.0
+  signal_health:
+    chunk_frames: 32768
+    fft_size: 2048
+    clipping_amplitude_threshold: 0.999
+    near_silence_amplitude_threshold: 0.0001
+    exact_duration_tolerance_s: 0.05
+    lossy_truncation_min_diff_s: 0.15
+    lossy_truncation_rel_diff: 0.03
   duplicate_analysis:
     sample_rate_hz: 16000
     channels: 1
     representation: "original_decode_resampled_to_16k_mono_soxr_vhq"
     fingerprint_method: "audfprint_landmark_constellation"
+    fingerprint_min_score: 0.35
+    confirmation_min_corr: 0.80
     confirmation: "aligned_logmel_or_cross_correlation_plus_offset_and_duration_consistency"
     fingerprint_thresholds: null # Calibrate on planted positives and true negatives.
-    minimum_clip_duration_s: null # Validate especially on short recordings.
+    minimum_clip_duration_s: 0.5 # Validate especially on short recordings.
     auto_near_duplicate_hard_links: false
   activity:
     frame_length_ms: 25
@@ -76,9 +100,31 @@ birdnet:
   source_representation: "direct_original_decode_resampled_to_verified_input"
   min_confidence_flag_threshold: 0.05
   flag_meaning: "possible_target_contamination_only_not_label_truth"
+  potential_training_archive_sources:
+    - "xeno-canto"
+    - "macaulay_library"
+    - "inaturalist"
+    - "freesound"
+    - "github_karolpiczak_esc50"
+  known_disjoint_sources: []
   may_change_split_assignments: false
   may_select_evaluation_windows: false
   skipped_stage_makes_contamination_screen_incomplete: true
+
+rwandan_model:
+  enabled: false # Optional secondary evidence adapter; explicitly tracks training-data exposure on rwtrain/rwtest.
+  model: "FarmMonitoring_2024_Cloned"
+  version: "v9_float32"
+  runner_path: null
+  external_predictions_path: null
+  input_sample_rate_hz: 32000
+  input_channels: 1
+  window_length_s: 1.5
+  min_confidence_flag_threshold: 0.05
+  strong_confidence_threshold: 0.50
+  allow_contamination_exclusion: false # Advisory concordance/disagreement only; closed-set OOD spikes never unilaterally quarantine clean negatives.
+  may_change_split_assignments: false
+  may_select_evaluation_windows: false
 
 session_grouping:
   verified_evidence:
@@ -91,11 +137,11 @@ session_grouping:
 
 splits:
   roles: ["train", "validation", "locked_test"]
-  train_fraction: null # Set and approve before Stage 6.
-  validation_fraction: null # Set and approve before Stage 6.
-  locked_test_fraction: null # Set and approve before Stage 6.
-  development_fold_count: null # Set and approve before Stage 6.
-  random_seed: null # Set and approve before Stage 6.
+  train_fraction: 0.70 # Technically defensible grouped split; pending owner sign-off & source permissions.
+  validation_fraction: 0.15
+  locked_test_fraction: 0.15
+  development_fold_count: 5
+  random_seed: 202604
   allocation_unit: "split_group_id"
   no_group_crosses_split_roles: true
   ambiguous_candidate_cross_split_policy: "flag_and_report_full_and_candidate_clean_test_metrics"
@@ -114,10 +160,20 @@ labels:
   weak_negative_ap_negative_set: "permitted_recording_bag_rows_only_unknowns_excluded"
   window_positive_from_recording_label_or_activity: false
   unknown_is_not_negative: true
+  silver_window_policy:
+    enabled: true
+    positive_min_confidence: 0.50
+    require_unpadded_model_evidence: true
+    allow_rwandan_external_support: false
+    allow_unknown_exposure_for_silver: false
+    allow_possible_overlap_exposure_for_silver_loss: false
+    exclude_locked_test_from_silver_loss: true
 
 evaluation:
   primary_index: "fixed_hop"
   proposed_hop_fraction_of_window: 0.5
+  candidate_window_lengths_s: [1.0, 1.5, 2.0, 3.0]
+  teacher_context_window_s: 5.0
   activity_tiers_are_secondary_only: true
   e1_e6_ap_unit: "recording_bag"
   e1_e6_positive_set: "permitted_target_positive_recording_bag_rows"
@@ -133,6 +189,15 @@ augmentation:
   training_sources_only: true
   materialize_pools_by_default: false
   save_config_and_seed: true
+  random_seed: 202604
+  class_independent_sampling: true
+  gain_db_range: [-6.0, 6.0]
+  time_shift_ms_range: [-250, 250]
+  snr_db_range: [0.0, 20.0]
+  noise_mix_probability: 0.5
+  spec_augment_enabled: true
+  synthetic_mixture_eval_label_basis: "synthetic_constructed"
+  synthetic_foreground_purity_default: "unverified"
 
 release:
   schema_document_required_before_code: true

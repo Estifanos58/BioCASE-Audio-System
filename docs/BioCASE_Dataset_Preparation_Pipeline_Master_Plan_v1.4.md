@@ -209,10 +209,10 @@ If a fixed teacher requires longer input than the original clip, any padding is 
 - Register exactly one active input root with a stable `root_id`.
 - Confirm the output root is outside the input root; reject nested output paths.
 - Check available disk space, config schema/version, package versions and safe-resume state.
-- Create immutable config snapshot, run metadata, log and status record.
+- Create immutable config snapshot (archiving any prior differing snapshot to `config_history/` rather than silently overwriting), run metadata (including informational `git_commit` separate from processing `code_fingerprint`), log and status record.
 - Do not traverse external roots, junctions or symlinks outside the configured root.
 
-Outputs: `run_metadata.json`, `config_snapshot.yaml`, `registered_roots.parquet`, `stage_status.json`, run log.
+Outputs: `run_metadata.json`, `config_snapshot.yaml`, `config_history/` (when config changes), `registered_roots.parquet`, `stage_status.json`, run log.
 
 ### Stage 1 — Recursive inventory and identifiers
 
@@ -232,17 +232,17 @@ Decode every supported audio file fully with a pinned FFmpeg build. Record succe
 
 Measure silence/near-silence, zero runs, clipping, peak/RMS, DC offset, noise floor, dynamic range, effective bandwidth and suspicious repeated blocks. For stereo, record channel correlation, dead/imbalanced channels and anti-phase/cancellation risk before choosing a downmix rule.
 
-Generate a temporary duplicate-analysis representation directly from original decoded audio: 16 kHz mono float PCM using the pinned decoder and configured `soxr` resampler. Use the same representation for every folder/source. Store its hash, parameters, and installed `soxr` version in Stage 2 fingerprints so library upgrades invalidate stale outputs, and verify source audio SHA-256 hashes against Stage 1 before `--resume` skips or reuses batch checkpoints. This is not the canonical model audio.
+Generate a temporary duplicate-analysis representation directly from original decoded audio: 16 kHz mono float PCM using the pinned decoder and configured `soxr` resampler. Follow the configured stereo `downmix_policy`: select a safe active channel when one channel is dead or clearly dominant, downmix only balanced non-antiphase stereo, and mark ambiguous symmetric anti-phase or silent/unusable recordings unavailable (`dup_status != "ok"`, empty hash) rather than averaging opposite-phase channels to silence. Report `channel_imbalance_db` as null/undefined when a dead channel has zero/sub-floor energy rather than clamping artifacts. Store parameters, `downmix_policy`, and installed `soxr` version in Stage 2 fingerprints so library upgrades invalidate stale outputs, and verify source audio SHA-256 hashes against Stage 1 before `--resume` skips or reuses batch checkpoints. This is not the canonical model audio.
 
-Do not remove invalid files. Mark `integrity_disposition` (`eligible`, `hold_uncertain_integrity`, `ineligible_truncated_or_corrupt`), `model_eligible`, and `ineligibility_reason`; files with `uncertain` truncation/warning status must be held (`model_eligible=false`) rather than silently treated as eligible. Retain a recovery attempt only if the recovered file passes the same validation criteria.
+Do not remove invalid files. Mark `integrity_disposition` (`eligible`, `hold_uncertain_integrity`, `ineligible_truncated_or_corrupt`), `model_eligible`, `recovery_status` (`not_needed` for eligible files; `not_attempted` when recovery was not run on ineligible/uncertain files), and `ineligibility_reason`; files with `uncertain` truncation/warning status must be held (`model_eligible=false`) rather than silently treated as eligible. Retain a recovery attempt only if the recovered file passes the same validation criteria.
 
 Outputs: `decode_results.parquet`, `audio_measurements.parquet`, `signal_health.parquet`, `stereo_diagnostics.parquet`, `duplicate_analysis_manifest.parquet`, `decode_report.md`.
 
 ### Stage 3 — Download-site provenance, metadata and licensing
 
-- Verify current source audio files and relevant sidecars (`.json`, `.csv`, `.tsv`) still match Stage 1 SHA-256 hashes before extracting provenance, skipping on `--resume`, or passing `--verify-only`.
-- Read original URLs, IDs, titles, creators/recordists, location/date, source species/event labels, license/attribution, sidecars, embedded tags and download manifests.
-- Identify each actual website/source collection from file-level evidence. Preserve `source_site`, `source_dataset`, `source_recording_id`, `source_page_url`, `source_file_url`, `source_label`, `recordist`, `recording_date`, `locality`, `license`, `compilation_license`, `license_url`, `attribution`, `provenance_method`, `provenance_confidence`, `provenance_conflict_flag`, `raw_session_candidate_key`, `cross_split_token_candidate`, and `formal_use_status`. Never overwrite an individual recording license with a compilation-level license, and never assume cross-split leakage is proven from raw filename tokens alone.
+- Verify current source audio files, relevant sidecars (`.json`, `.csv`, `.tsv`), and any configured external provenance manifest (`paths.external_provenance_manifest`) still match recorded SHA-256 hashes before extracting provenance, skipping on `--resume`, or passing `--verify-only`.
+- Read original URLs, IDs, titles, creators/recordists, location/date, source species/event labels, license/attribution, sidecars, external provenance manifests, embedded tags (ignoring encoder-only tags such as `ISFT`/`TSSE`/`TENC`), and download manifests.
+- Identify each actual website/source collection from file-level evidence. Preserve `source_site`, `source_dataset`, `source_recording_id`, `source_id_verification_status`, `source_page_url`, `source_file_url`, `source_label`, `recordist`, `recording_date`, `locality`, `license`, `compilation_license`, `license_url`, `attribution`, `provenance_method`, `provenance_confidence`, `provenance_conflict_flag`, `raw_ei_token`, `raw_selection_token`, `raw_session_candidate_key`, `cross_split_weak_date_overlap`, `cross_split_session_candidate`, `cross_split_evidence_tier`, and validated `formal_use_status` (invalid or missing values coerce to `unknown` and never imply permission). Never overwrite an individual recording license with a compilation-level license, never make unsupported legal-compatibility claims, distinguish filename-derived identifiers from independently verified source evidence, and separate weak date-only overlaps from stronger session/timestamp/selection/ID candidates.
 - Keep folder/category and source-site fields independent. One source may feed multiple categories; one category may contain multiple sources.
 - Use source-specific filename/ID parsers only after source identification. If source ID patterns conflict, preserve the raw value and flag the conflict rather than choosing one silently.
 - Resolve source usage terms and attribution where possible. Store a citation/link to source terms and the evidence for formal-use status. Unknown/pending/not-permitted data remains outside formal splits.

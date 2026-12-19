@@ -30,7 +30,7 @@ from biocase_pipeline.checkpoint import (
     verify_inventoried_files_integrity,
     verify_stage_checksums,
 )
-from biocase_pipeline.config import DatasetConfig
+from biocase_pipeline.config import ChannelsConfig, DatasetConfig, SignalHealthConfig
 from biocase_pipeline.ids import sha256_file
 from biocase_pipeline.io_utils import (
     atomic_write_json,
@@ -148,8 +148,10 @@ STEREO_DIAGNOSTICS_SCHEMA = pa.schema(
         ("channel_clipping_right", pa.int64()),
         ("channel_imbalance_db", pa.float64()),
         ("dead_channel_flag", pa.bool_()),
+        ("dead_channel_side", pa.string()),
         ("channel_correlation", pa.float64()),
         ("antiphase_risk_flag", pa.bool_()),
+        ("stereo_diagnosis", pa.string()),
     ]
 )
 
@@ -160,6 +162,7 @@ DUPLICATE_ANALYSIS_MANIFEST_SCHEMA = pa.schema(
         ("dup_channels", pa.int64()),
         ("dup_resampler", pa.string()),
         ("dup_pcm_format", pa.string()),
+        ("dup_channel_policy", pa.string()),
         ("dup_samples", pa.int64()),
         ("dup_pcm_sha256", pa.string()),
         ("dup_status", pa.string()),
@@ -418,8 +421,12 @@ def _decode_and_measure_one(
     decoder_engine: str = "ffmpeg",
     decode_timeout_s: float | None = None,
     expected_content_id: str | None = None,
+    channels_cfg: ChannelsConfig | None = None,
+    health_cfg: SignalHealthConfig | None = None,
 ) -> dict[str, Any]:
     """Stream-decode one audio file with FFmpeg (deadlock-free + timeout + isolation)."""
+    ch_cfg = channels_cfg or ChannelsConfig()
+    hl_cfg = health_cfg or SignalHealthConfig()
     try:
         return _decode_and_measure_one_impl(
             instance_id=instance_id,
@@ -431,6 +438,8 @@ def _decode_and_measure_one(
             decoder_engine=decoder_engine,
             decode_timeout_s=decode_timeout_s,
             expected_content_id=expected_content_id,
+            channels_cfg=ch_cfg,
+            health_cfg=hl_cfg,
         )
     except Exception as exc:
         LOGGER.exception("Unexpected Stage 2 error for %s (%s): %s", instance_id, file_path, exc)
@@ -454,6 +463,8 @@ def _decode_and_measure_one_impl(
     decoder_engine: str,
     decode_timeout_s: float | None,
     expected_content_id: str | None,
+    channels_cfg: ChannelsConfig,
+    health_cfg: SignalHealthConfig,
 ) -> dict[str, Any]:
     if expected_content_id:
         actual_cid = sha256_file(file_path)
@@ -548,14 +559,48 @@ def _decode_and_measure_one_impl(
     timer = threading.Timer(effective_timeout, _on_timeout)
     timer.start()
 
+    chunk_frames = max(1, int(health_cfg.chunk_frames))
+    fft_size = max(16, int(health_cfg.fft_size))
+    clip_thresh = float(health_cfg.clipping_amplitude_threshold)
+    near_sil_thresh = float(health_cfg.near_silence_amplitude_threshold)
+
     audio_hasher = hashlib.sha256()
     audio_hasher.update(f"sr={sr};ch={ch};fmt=f32le;".encode("utf-8"))
 
-    dup_hasher = hashlib.sha256()
-    resampler = soxr.ResampleStream(sr, dup_target_rate, dup_channels, dtype="float32", quality=resampler_quality)
+    # Maintain bounded-memory streaming resamplers for safe stereo/multichannel selection
+    dup_streams: dict[str, tuple[Any, Any, int]] = {}
+    if ch == 1 or dup_channels != 1:
+        dup_streams["direct"] = (
+            soxr.ResampleStream(sr, dup_target_rate, dup_channels, dtype="float32", quality=resampler_quality),
+            hashlib.sha256(),
+            0,
+        )
+    elif ch == 2:
+        for key in ("left", "right", "mix"):
+            dup_streams[key] = (
+                soxr.ResampleStream(sr, dup_target_rate, 1, dtype="float32", quality=resampler_quality),
+                hashlib.sha256(),
+                0,
+            )
+    else:
+        for c in range(ch):
+            dup_streams[f"ch{c}"] = (
+                soxr.ResampleStream(sr, dup_target_rate, 1, dtype="float32", quality=resampler_quality),
+                hashlib.sha256(),
+                0,
+            )
+
+    def _feed_stream(stream_key: str, samples: np.ndarray, last: bool) -> None:
+        res_obj, h_obj, cnt = dup_streams[stream_key]
+        out_chunk = res_obj.resample_chunk(samples, last=last)
+        if out_chunk.size > 0:
+            out_f32 = np.asarray(out_chunk, dtype="<f4")
+            h_obj.update(out_f32.tobytes())
+            cnt += int(out_f32.shape[0])
+        dup_streams[stream_key] = (res_obj, h_obj, cnt)
 
     frame_bytes = ch * 4
-    read_bytes = CHUNK_FRAMES * frame_bytes
+    read_bytes = chunk_frames * frame_bytes
     leftover = b""
 
     total_frames = 0
@@ -573,8 +618,8 @@ def _decode_and_measure_one_impl(
     mc_frame_buf = np.empty((0, ch), dtype=np.float32)
     frame_rms_dbfs: list[float] = []
 
-    hann = np.hanning(FFT_SIZE).astype(np.float32)
-    spec_accum = np.zeros(FFT_SIZE // 2 + 1, dtype=np.float64)
+    hann = np.hanning(fft_size).astype(np.float32)
+    spec_accum = np.zeros(fft_size // 2 + 1, dtype=np.float64)
     spec_count = 0
     mc_spec_buf = np.empty((0, ch), dtype=np.float32)
 
@@ -583,7 +628,6 @@ def _decode_and_measure_one_impl(
     mc_rep_buf = np.empty((0, ch), dtype=np.float32)
 
     sum_lr = 0.0
-    dup_samples_total = 0
     rc = -1
 
     try:
@@ -614,8 +658,8 @@ def _decode_and_measure_one_impl(
             arr64 = arr.astype(np.float64)
             ch_sum += arr64.sum(axis=0)
             ch_sum_sq += np.sum(arr64 * arr64, axis=0)
-            ch_clipping += (abs_arr >= 0.999).sum(axis=0)
-            all_ch_near_silence_frames += int(np.all(abs_arr < 1e-4, axis=1).sum())
+            ch_clipping += (abs_arr >= clip_thresh).sum(axis=0)
+            all_ch_near_silence_frames += int(np.all(abs_arr < near_sil_thresh, axis=1).sum())
 
             if ch >= 2:
                 sum_lr += float(np.dot(arr64[:, 0], arr64[:, 1]))
@@ -650,21 +694,21 @@ def _decode_and_measure_one_impl(
                 mc_frame_buf = mc_frame_buf[n_25 * frame_len_25ms :]
 
             mc_spec_buf = np.concatenate((mc_spec_buf, arr), axis=0)
-            n_fft = mc_spec_buf.shape[0] // FFT_SIZE
+            n_fft = mc_spec_buf.shape[0] // fft_size
             if n_fft > 0:
-                blocks = mc_spec_buf[: n_fft * FFT_SIZE].reshape(n_fft, FFT_SIZE, ch)
+                blocks = mc_spec_buf[: n_fft * fft_size].reshape(n_fft, fft_size, ch)
                 for c in range(ch):
                     win_c = blocks[:, :, c] * hann
                     spec_accum += (np.abs(np.fft.rfft(win_c, axis=1)) ** 2).sum(axis=0)
                 spec_count += n_fft * ch
-                mc_spec_buf = mc_spec_buf[n_fft * FFT_SIZE :]
+                mc_spec_buf = mc_spec_buf[n_fft * fft_size :]
 
             mc_rep_buf = np.concatenate((mc_rep_buf, arr), axis=0)
             n_rep = mc_rep_buf.shape[0] // 1024
             if n_rep > 0:
                 rblocks = mc_rep_buf[: n_rep * 1024].reshape(n_rep, 1024, ch)
                 for rb in rblocks:
-                    if float(np.max(np.abs(rb))) > 1e-4:
+                    if float(np.max(np.abs(rb))) > near_sil_thresh:
                         bh = hashlib.blake2b(rb.tobytes(), digest_size=16).digest()
                         if prev_block_hash == bh:
                             suspicious_repeated_blocks += 1
@@ -673,25 +717,21 @@ def _decode_and_measure_one_impl(
                         prev_block_hash = None
                 mc_rep_buf = mc_rep_buf[n_rep * 1024 :]
 
-            if ch >= 2 and dup_channels == 1:
-                dup_in = arr.mean(axis=1, dtype=np.float32)
+            if ch == 1 and dup_channels == 1:
+                _feed_stream("direct", np.ascontiguousarray(arr[:, 0], dtype=np.float32), last=False)
+            elif ch == 2 and dup_channels == 1:
+                _feed_stream("left", np.ascontiguousarray(arr[:, 0], dtype=np.float32), last=False)
+                _feed_stream("right", np.ascontiguousarray(arr[:, 1], dtype=np.float32), last=False)
+                _feed_stream("mix", np.ascontiguousarray(arr.mean(axis=1, dtype=np.float32), dtype=np.float32), last=False)
             elif dup_channels == 1:
-                dup_in = arr[:, 0].astype(np.float32, copy=False)
+                for c in range(ch):
+                    _feed_stream(f"ch{c}", np.ascontiguousarray(arr[:, c], dtype=np.float32), last=False)
             else:
-                dup_in = arr[:, :dup_channels].astype(np.float32, copy=False)
-
-            dup_chunk = resampler.resample_chunk(dup_in, last=False)
-            if dup_chunk.size > 0:
-                dup_f32 = np.asarray(dup_chunk, dtype="<f4")
-                dup_hasher.update(dup_f32.tobytes())
-                dup_samples_total += int(dup_f32.shape[0])
+                _feed_stream("direct", np.ascontiguousarray(arr[:, :dup_channels], dtype=np.float32), last=False)
 
         tail_in = np.empty(0, dtype=np.float32) if dup_channels == 1 else np.empty((0, dup_channels), dtype=np.float32)
-        tail_dup = resampler.resample_chunk(tail_in, last=True)
-        if tail_dup.size > 0:
-            dup_f32 = np.asarray(tail_dup, dtype="<f4")
-            dup_hasher.update(dup_f32.tobytes())
-            dup_samples_total += int(dup_f32.shape[0])
+        for stream_key in list(dup_streams.keys()):
+            _feed_stream(stream_key, tail_in, last=True)
 
         rc = proc.wait(timeout=15)
     finally:
@@ -725,14 +765,20 @@ def _decode_and_measure_one_impl(
         truncation_status = "corrupt_or_failed"
     elif container_integrity in {"wav_chunk_truncated", "mp3_frame_truncated"}:
         truncation_status = "truncated"
-    elif is_exact_container and header_dur > 0 and abs(duration_diff_s) > 0.05:
+    elif is_exact_container and header_dur > 0 and abs(duration_diff_s) > health_cfg.exact_duration_tolerance_s:
         truncation_status = "truncated"
-    elif not is_exact_container and header_dur > 0.1 and duration_diff_s < -max(0.15, 0.03 * header_dur):
+    elif (
+        not is_exact_container
+        and header_dur > 0.1
+        and duration_diff_s < -max(health_cfg.lossy_truncation_min_diff_s, health_cfg.lossy_truncation_rel_diff * header_dur)
+    ):
         truncation_status = "truncated"
     elif container_integrity == "mp3_trailing_junk":
         truncation_status = "uncertain" if fatal_err else "ok"
     elif fatal_err:
-        truncation_status = "truncated" if (header_dur > 0 and duration_diff_s < -0.15) else "uncertain"
+        truncation_status = (
+            "truncated" if (header_dur > 0 and duration_diff_s < -health_cfg.lossy_truncation_min_diff_s) else "uncertain"
+        )
     else:
         truncation_status = "ok"
 
@@ -793,10 +839,17 @@ def _decode_and_measure_one_impl(
     if spec_count > 0 and spec_accum.sum() > 0:
         cum = np.cumsum(spec_accum) / spec_accum.sum()
         idx_95 = int(np.searchsorted(cum, 0.95))
-        freqs = np.fft.rfftfreq(FFT_SIZE, d=1.0 / sr)
+        freqs = np.fft.rfftfreq(fft_size, d=1.0 / sr)
         effective_bandwidth_hz = float(freqs[min(idx_95, len(freqs) - 1)])
     else:
         effective_bandwidth_hz = 0.0
+
+    dead_max_db = float(channels_cfg.dead_channel_max_dbfs)
+    active_min_db = float(channels_cfg.active_channel_min_dbfs)
+    anti_thresh = float(channels_cfg.antiphase_correlation_threshold)
+    imb_select_db = float(channels_cfg.imbalance_select_db)
+    unusable_db = float(channels_cfg.unusable_rms_dbfs_threshold)
+    downmix_policy = str(channels_cfg.downmix_policy)
 
     if ch >= 2 and total_frames > 0:
         rms_l = math.sqrt(float(ch_sum_sq[0]) / total_frames)
@@ -807,10 +860,26 @@ def _decode_and_measure_one_impl(
         clip_r = int(ch_clipping[1])
         rms_l_db = 20.0 * math.log10(max(rms_l, 1e-12))
         rms_r_db = 20.0 * math.log10(max(rms_r, 1e-12))
-        imbalance_db = abs(rms_l_db - rms_r_db)
-        dead_channel_flag = (rms_l_db < -80.0 and rms_r_db > -50.0) or (
-            rms_r_db < -80.0 and rms_l_db > -50.0
-        )
+
+        left_dead = rms_l_db < dead_max_db
+        right_dead = rms_r_db < dead_max_db
+        if left_dead and right_dead:
+            dead_channel_flag = True
+            dead_channel_side = "both"
+            imbalance_db: float | None = None
+        elif left_dead and rms_r_db >= active_min_db:
+            dead_channel_flag = True
+            dead_channel_side = "left"
+            imbalance_db = None if rms_l <= 1e-9 else abs(rms_l_db - rms_r_db)
+        elif right_dead and rms_l_db >= active_min_db:
+            dead_channel_flag = True
+            dead_channel_side = "right"
+            imbalance_db = None if rms_r <= 1e-9 else abs(rms_l_db - rms_r_db)
+        else:
+            dead_channel_flag = False
+            dead_channel_side = "none"
+            imbalance_db = None if (rms_l <= 1e-9 or rms_r <= 1e-9) else abs(rms_l_db - rms_r_db)
+
         mean_l = float(ch_sum[0]) / total_frames
         mean_r = float(ch_sum[1]) / total_frames
         var_l = max(0.0, float(ch_sum_sq[0]) / total_frames - mean_l * mean_l)
@@ -821,7 +890,7 @@ def _decode_and_measure_one_impl(
             channel_corr = max(-1.0, min(1.0, cov / denom))
         else:
             channel_corr = 0.0
-        antiphase_risk = channel_corr < -0.5
+        antiphase_risk = channel_corr < anti_thresh
     else:
         rms_l = rms
         rms_r = 0.0
@@ -829,10 +898,126 @@ def _decode_and_measure_one_impl(
         peak_r = 0.0
         clip_l = clipping_samples
         clip_r = 0
+        rms_l_db = rms_dbfs
+        rms_r_db = -120.0
         imbalance_db = 0.0
-        dead_channel_flag = False
+        dead_channel_flag = (ch == 1 and total_frames > 0 and rms_dbfs < dead_max_db)
+        dead_channel_side = "left" if dead_channel_flag else "none"
         channel_corr = 1.0 if ch == 1 else 0.0
         antiphase_risk = False
+
+    # Select duplicate-analysis stream strictly following stereo diagnosis and configured policy
+    if decode_status != "ok" or total_frames == 0:
+        dup_status = "failed"
+        dup_samples_total = 0
+        dup_pcm_sha256 = ""
+        dup_channel_policy = "unavailable_decode_failed"
+        stereo_diagnosis = "decode_failed"
+    elif rms_dbfs <= unusable_db or peak_abs < 1e-6 or (ch >= 2 and dead_channel_side == "both"):
+        dup_status = "unavailable_unusable_audio"
+        dup_samples_total = 0
+        dup_pcm_sha256 = ""
+        dup_channel_policy = "unavailable_silent_or_dead"
+        stereo_diagnosis = "both_channels_dead" if ch >= 2 else "silent_mono"
+    elif ch == 1:
+        _, h_obj, dup_samples_total = dup_streams["direct"]
+        dup_pcm_sha256 = h_obj.hexdigest()
+        dup_status = "ok"
+        dup_channel_policy = "mono_direct"
+        stereo_diagnosis = "mono"
+    elif dup_channels != 1:
+        _, h_obj, dup_samples_total = dup_streams["direct"]
+        dup_pcm_sha256 = h_obj.hexdigest()
+        dup_status = "ok"
+        dup_channel_policy = "multichannel_direct"
+        stereo_diagnosis = "stereo" if ch == 2 else "multichannel"
+    elif ch == 2:
+        if downmix_policy == "select_left":
+            if dead_channel_side == "left":
+                _, h_obj, dup_samples_total = dup_streams["right"]
+                dup_pcm_sha256 = h_obj.hexdigest()
+                dup_status = "ok"
+                dup_channel_policy = "select_right_dead_left"
+                stereo_diagnosis = "dead_channel_left"
+            else:
+                _, h_obj, dup_samples_total = dup_streams["left"]
+                dup_pcm_sha256 = h_obj.hexdigest()
+                dup_status = "ok"
+                dup_channel_policy = "select_left_configured"
+                stereo_diagnosis = "antiphase_select_left" if antiphase_risk else "stereo"
+        elif downmix_policy == "select_right":
+            if dead_channel_side == "right":
+                _, h_obj, dup_samples_total = dup_streams["left"]
+                dup_pcm_sha256 = h_obj.hexdigest()
+                dup_status = "ok"
+                dup_channel_policy = "select_left_dead_right"
+                stereo_diagnosis = "dead_channel_right"
+            else:
+                _, h_obj, dup_samples_total = dup_streams["right"]
+                dup_pcm_sha256 = h_obj.hexdigest()
+                dup_status = "ok"
+                dup_channel_policy = "select_right_configured"
+                stereo_diagnosis = "antiphase_select_right" if antiphase_risk else "stereo"
+        elif dead_channel_side == "right":
+            _, h_obj, dup_samples_total = dup_streams["left"]
+            dup_pcm_sha256 = h_obj.hexdigest()
+            dup_status = "ok"
+            dup_channel_policy = "select_left_dead_right"
+            stereo_diagnosis = "dead_channel_right"
+        elif dead_channel_side == "left":
+            _, h_obj, dup_samples_total = dup_streams["right"]
+            dup_pcm_sha256 = h_obj.hexdigest()
+            dup_status = "ok"
+            dup_channel_policy = "select_right_dead_left"
+            stereo_diagnosis = "dead_channel_left"
+        elif antiphase_risk:
+            raw_diff_db = abs(rms_l_db - rms_r_db)
+            if raw_diff_db >= imb_select_db and max(rms_l_db, rms_r_db) >= active_min_db:
+                pick = "left" if rms_l_db >= rms_r_db else "right"
+                _, h_obj, dup_samples_total = dup_streams[pick]
+                dup_pcm_sha256 = h_obj.hexdigest()
+                dup_status = "ok"
+                dup_channel_policy = f"select_{pick}_antiphase_dominant"
+                stereo_diagnosis = f"antiphase_dominant_{pick}"
+            else:
+                dup_status = "unavailable_ambiguous_antiphase"
+                dup_samples_total = 0
+                dup_pcm_sha256 = ""
+                dup_channel_policy = "unavailable_ambiguous_antiphase"
+                stereo_diagnosis = "antiphase_ambiguous"
+        elif abs(rms_l_db - rms_r_db) >= imb_select_db:
+            pick = "left" if rms_l_db >= rms_r_db else "right"
+            _, h_obj, dup_samples_total = dup_streams[pick]
+            dup_pcm_sha256 = h_obj.hexdigest()
+            dup_status = "ok"
+            dup_channel_policy = f"select_{pick}_imbalance"
+            stereo_diagnosis = "imbalanced_stereo"
+        else:
+            _, h_obj, dup_samples_total = dup_streams["mix"]
+            dup_pcm_sha256 = h_obj.hexdigest()
+            dup_status = "ok"
+            dup_channel_policy = "downmix_mean"
+            stereo_diagnosis = "balanced_stereo"
+    else:
+        # Multichannel (>2 channels)
+        ch_rms_db = [20.0 * math.log10(max(math.sqrt(float(ch_sum_sq[c]) / total_frames), 1e-12)) for c in range(ch)]
+        active_chs = [c for c, db in enumerate(ch_rms_db) if db >= active_min_db]
+        dead_chs = [c for c, db in enumerate(ch_rms_db) if db < dead_max_db]
+        if len(active_chs) == 1 and len(dead_chs) == ch - 1:
+            c0 = active_chs[0]
+            _, h_obj, dup_samples_total = dup_streams[f"ch{c0}"]
+            dup_pcm_sha256 = h_obj.hexdigest()
+            dup_status = "ok"
+            dup_channel_policy = f"select_ch{c0}_only_active"
+            stereo_diagnosis = "multichannel_single_active"
+        else:
+            dup_status = "unavailable_ambiguous_multichannel"
+            dup_samples_total = 0
+            dup_pcm_sha256 = ""
+            dup_channel_policy = "unavailable_ambiguous_multichannel"
+            stereo_diagnosis = "multichannel"
+
+    recovery_status = "not_needed" if integrity_disposition == "eligible" else "not_attempted"
 
     return {
         "instance_id": instance_id,
@@ -845,7 +1030,7 @@ def _decode_and_measure_one_impl(
         "truncation_suspected": truncation_suspected,
         "integrity_disposition": integrity_disposition,
         "recovery_attempted": False,
-        "recovery_status": "not_needed",
+        "recovery_status": recovery_status,
         "model_eligible": model_eligible,
         "ineligibility_reason": ineligibility_reason,
         "decoder_version": ffmpeg_version,
@@ -886,15 +1071,18 @@ def _decode_and_measure_one_impl(
         "channel_clipping_right": clip_r,
         "channel_imbalance_db": imbalance_db,
         "dead_channel_flag": dead_channel_flag,
+        "dead_channel_side": dead_channel_side,
         "channel_correlation": channel_corr,
         "antiphase_risk_flag": antiphase_risk,
+        "stereo_diagnosis": stereo_diagnosis,
         "dup_sample_rate_hz": dup_target_rate,
         "dup_channels": dup_channels,
         "dup_resampler": f"soxr_{_get_soxr_version()}_{resampler_quality}",
         "dup_pcm_format": "f32le",
+        "dup_channel_policy": dup_channel_policy,
         "dup_samples": int(dup_samples_total),
-        "dup_pcm_sha256": dup_hasher.hexdigest(),
-        "dup_status": "ok" if decode_status == "ok" else "failed",
+        "dup_pcm_sha256": dup_pcm_sha256,
+        "dup_status": dup_status,
     }
 
 
@@ -960,12 +1148,15 @@ def _failure_record(
         "channel_clipping_right": 0,
         "channel_imbalance_db": 0.0,
         "dead_channel_flag": False,
+        "dead_channel_side": "none",
         "channel_correlation": 0.0,
         "antiphase_risk_flag": False,
+        "stereo_diagnosis": "decode_failed",
         "dup_sample_rate_hz": dup_target_rate,
         "dup_channels": dup_channels,
         "dup_resampler": f"soxr_{_get_soxr_version()}_{resampler_quality}",
         "dup_pcm_format": "f32le",
+        "dup_channel_policy": "unavailable_decode_failed",
         "dup_samples": 0,
         "dup_pcm_sha256": "",
         "dup_status": "failed",
@@ -983,6 +1174,7 @@ def _build_stage2_fingerprints(
     ffmpeg_version: str,
     dup_rate: int,
     resampler_quality: str,
+    downmix_policy: str = "diagnose_stereo_then_select_safe_channel_or_downmix",
 ) -> dict[str, Any]:
     """Build deterministic Stage 2 fingerprint dictionary including decoder and soxr versions."""
     return {
@@ -992,6 +1184,7 @@ def _build_stage2_fingerprints(
         "dup_sample_rate_hz": dup_rate,
         "resampler_quality": resampler_quality,
         "resampler_version": f"soxr_{_get_soxr_version()}",
+        "downmix_policy": downmix_policy,
     }
 
 
@@ -1006,6 +1199,8 @@ def _build_decode_report(df: pd.DataFrame, ffmpeg_version: str, dup_rate: int, q
     dead_ch_cnt = int(df["dead_channel_flag"].sum()) if total else 0
     antiphase_cnt = int(df["antiphase_risk_flag"].sum()) if total else 0
     clip_files = int((df["clipping_samples"] > 0).sum()) if total else 0
+    dup_ok_cnt = int((df["dup_status"] == "ok").sum()) if total else 0
+    dup_unavail_cnt = total - dup_ok_cnt
 
     lines = [
         "# BioCASE Stage 2 Full Decode & Signal-Health Report",
@@ -1020,6 +1215,7 @@ def _build_decode_report(df: pd.DataFrame, ffmpeg_version: str, dup_rate: int, q
         f"- **Total Decoded Duration:** {total_hours:.3f} hours",
         f"- **Files with Clipping Samples:** {clip_files}",
         f"- **Stereo Files:** {stereo_cnt} (dead channel: {dead_ch_cnt}, anti-phase risk: {antiphase_cnt})",
+        f"- **Duplicate-Analysis Hash Ready:** {dup_ok_cnt} (unavailable/failed: {dup_unavail_cnt})",
         "",
         "## Codec Distribution",
         "",
@@ -1048,6 +1244,11 @@ def run_stage2(
     max_workers: int = 4,
 ) -> dict[str, Any]:
     """Execute Stage 2: full FFmpeg decode, signal-health audit, and duplicate-analysis hash."""
+    if batch_size < 1:
+        raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+    if max_workers < 1:
+        raise ValueError(f"max_workers must be >= 1, got {max_workers}")
+
     primary_resolved, output_resolved = validate_roots(config)
     files_path = output_resolved / "facts/files.parquet"
 
@@ -1057,6 +1258,11 @@ def run_stage2(
     dup_channels = config.processing.duplicate_analysis.channels
     resampler_quality = config.processing.resampler.quality
     decode_timeout_s = config.processing.decoder.timeout_s
+    channels_cfg = config.processing.channels
+    health_cfg = config.processing.signal_health
+    supported_policies = {"diagnose_stereo_then_select_safe_channel_or_downmix", "select_left", "select_right"}
+    if channels_cfg.downmix_policy not in supported_policies:
+        raise ValueError(f"Unsupported processing.channels.downmix_policy: '{channels_cfg.downmix_policy}'")
 
     if verify_only:
         if not files_path.exists():
@@ -1071,6 +1277,7 @@ def run_stage2(
             ffmpeg_version=ffmpeg_version,
             dup_rate=dup_rate,
             resampler_quality=resampler_quality,
+            downmix_policy=channels_cfg.downmix_policy,
         )
         verify_stage_checksums(output_resolved, "2", expected_fingerprints=expected_fp)
         audio_rows = files_df[(files_df["is_audio"]) & (files_df["inventory_status"] == "inventoried")]
@@ -1127,6 +1334,7 @@ def run_stage2(
         ffmpeg_version=ffmpeg_version,
         dup_rate=dup_rate,
         resampler_quality=resampler_quality,
+        downmix_policy=channels_cfg.downmix_policy,
     )
 
     if resume and is_stage_completed(
@@ -1203,6 +1411,8 @@ def run_stage2(
                     decoder_engine,
                     decode_timeout_s,
                     str(row["content_id"]),
+                    channels_cfg,
+                    health_cfg,
                 ): row["instance_id"]
                 for _, row in sub.iterrows()
             }

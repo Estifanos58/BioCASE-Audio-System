@@ -1,30 +1,50 @@
-# BioCASE Audio System — Dataset Preparation Pipeline (Stages 0–3)
+# BioCASE Audio System — Dataset Preparation Pipeline (Stages 0–13)
 
 Offline AI-Based Smart Pest Detection and Deterrence System for Ethiopian Smallholder Farms.
 
-This repository implements **Stages 0–3** of the BioCASE Dataset v1 Preparation Pipeline (`docs/BioCASE_Dataset_Preparation_Pipeline_Master_Plan_v1.4.md`).
+This repository implements the complete **Stages 0–13** (Pass A1 and Pass A2) BioCASE Dataset v1 Preparation Pipeline ([docs/BioCASE_Dataset_Preparation_Pipeline_Master_Plan_v1.4.md](file:///d:/Thesis/BioCASE-Audio-System/docs/BioCASE_Dataset_Preparation_Pipeline_Master_Plan_v1.4.md) and [docs/MASTER_PLAN_v1.4.md](file:///d:/Thesis/BioCASE-Audio-System/docs/MASTER_PLAN_v1.4.md)).
+
+> **Strict Separation of Dataset Preparation & Model Development:** Pipeline execution stops cleanly at Stage 13 release validation. Training neural detectors, teacher/MIL models, or running ESP32 deployment benchmarking remain strictly downstream after Dataset v1 owner sign-off.
 
 ## Implemented Stages
 
-| Stage | Operation | Key Outputs (`../biocase_dataset_v1_r2`) |
-|---|---|---|
-| **0** | Run initialization, root validation, disk check, config snapshot | `run_metadata.json`, `config_snapshot.yaml`, `registered_roots.parquet`, `stage_status.json` |
-| **1** | Recursive inventory, SHA-256 `content_id`, relocation-independent `instance_id` | `facts/files.parquet`, `facts/folder_taxonomy.parquet`, `facts/file_hashes.parquet`, `reports/inventory_report.md` |
-| **2** | Streaming FFmpeg full decode, per-channel signal-health, stereo diagnostics, 16 kHz `soxr` VHQ duplicate-analysis hash, `integrity_disposition` | `facts/decode_results.parquet`, `facts/audio_measurements.parquet`, `facts/signal_health.parquet`, `facts/stereo_diagnostics.parquet`, `facts/duplicate_analysis_manifest.parquet`, `reports/decode_report.md` |
-| **3** | Download-site provenance, embedded ID3/RIFF INFO/sidecar extraction, individual vs compilation license & `rwtrain`/`rwtest` candidate tokens | `facts/source_metadata.parquet`, `facts/source_recordings.parquet`, `facts/license_attribution.parquet`, `facts/unresolved_provenance.parquet`, `reports/provenance_coverage_report.md` |
+| Stage | Pass | Operation | Key Outputs (`../biocase_dataset_v1_r2`) |
+|---|---|---|---|
+| **0** | A1 | Run initialization, root validation, disk check, versioned config snapshot | `run_metadata.json`, `config_snapshot.yaml`, `config_history/`, `registered_roots.parquet`, `stage_status.json` |
+| **1** | A1 | Recursive inventory, SHA-256 `content_id`, relocation-independent `instance_id` | `facts/files.parquet`, `facts/folder_taxonomy.parquet`, `facts/file_hashes.parquet`, `reports/inventory_report.md` |
+| **2** | A1 | Streaming FFmpeg decode, per-channel signal health, stereo diagnostics, 16 kHz `soxr` VHQ dup hash | `facts/decode_results.parquet`, `facts/audio_measurements.parquet`, `facts/signal_health.parquet`, `facts/stereo_diagnostics.parquet`, `facts/duplicate_analysis_manifest.parquet`, `reports/decode_report.md` |
+| **3** | A1 | Provenance resolution, embedded tags, sidecars, external manifest, license & `rwtrain`/`rwtest` candidate tokens | `facts/source_metadata.parquet`, `facts/source_recordings.parquet`, `facts/license_attribution.parquet`, `facts/unresolved_provenance.parquet`, `reports/provenance_coverage_report.md` |
+| **4** | A1 | Staged duplicate detection (exact byte/PCM, verified ID, spectral-peak constellation + aligned correlation), planted control check, session clustering | `facts/duplicate_exact.parquet`, `facts/duplicate_candidates.parquet`, `facts/group_links.parquet`, `facts/hard_groups.parquet`, `facts/session_clusters.parquet`, `facts/soft_group_attributes.parquet`, `reports/duplicate_validation_report.md` |
+| **5a** | A1 | Deterministic pre-model labels (`{1, 0, unknown}`, co-occurrence `also_species`, folder/source conflicts, ESC-50 `1,6,9` vs generic `14 chirping_birds` unknown) | `facts/label_evidence.parquet`, `facts/canonical_label_map.parquet`, `policy/target_labels.parquet`, `policy/training_label_contract.yaml`, `policy/review_items.parquet`, `reports/label_contract_report.md` |
+| **6** | A1 | Indivisible `split_group_id` union over hard/session groups, component guard, strict owner-approval + `development_fold_count` freeze gate & stratified splits | `policy/split_groups.parquet`, `policy/split_assignments.parquet`, `facts/cross_split_candidates.parquet`, `reports/pre_freeze_exclusion_impact.md`, `reports/split_freeze_decision.md`, `reports/grouping_feasibility_report.md` |
+| **7** | A2 | Direct original-decode 32 kHz & 16 kHz mono signed int16 WAV generation with consistent ~0.91 Nyquist passband filter & synthetic resampler check | `canonical_audio/32k/*.wav`, `canonical_audio/16k/*.wav`, `facts/canonical_audio_manifest.parquet`, `reports/resampler_validation.md` |
+| **5b** | A2 | Post-freeze learned-model evidence: BirdNET v2.4.0 (`48 kHz`, `3.0s`) + optional Rwandan FarmMonitoring v9 (`32 kHz`, `1.5s`) cross-model concordance | `facts/model_evidence.parquet`, `facts/model_screen_summary.parquet`, `facts/model_concordance.parquet`, `facts/target_contamination_candidates.parquet`, `reports/post_evidence_exclusion_impact.md` |
+| **8** | A2 | Non-learned bandpass (1–8 kHz, 25 ms / 10 ms) activity & 20th-percentile noise-floor coverage strata (`secondary_reporting_strata_only`) | `facts/activity_intervals.parquet`, `facts/activity_summary.parquet`, `reports/coverage_report.md` |
+| **9** | A2 | Clean negative stratification (`environment_clean`, `other_bird_clean`, `cross_target_weak_negative_clean`, `quarantined_contaminated`), hard-group deduplicated hours | `policy/negative_strata.parquet`, `reports/negative_duration_budget.md`, `reports/negative_eligibility_report.md` |
+| **10** | A2 | No-padding window eligibility (`1.0, 1.5, 2.0, 3.0 s` + `5.0 s` teacher), fixed-hop index, verified `window_target_labels` + traceable `silver_window_labels` | `policy/window_eligibility.parquet`, `policy/evaluation_window_index.parquet`, `policy/window_target_labels.parquet`, `policy/silver_window_labels.parquet`, `reports/window_coverage_report.md` |
+| **11** | A2 | Source-confounding shortcut diagnostics (`tech_metadata`, `expanded_metadata`, non-learned low-activity LTAS probes, `GroupKFold`, held-out source) | `facts/shortcut_features.parquet`, `facts/shortcut_probe_results.parquet`, `reports/source_confounding_report.md` |
+| **12** | A2 | Split-aware augmentation recipe (`train` permitted only, class-independent transforms, seed/purity policy) & source pool manifest | `policy/augmentation_config.yaml`, `derived/augmentation_pool_manifest.parquet`, `reports/augmentation_policy.md` |
+| **13** | A2 | Structural release validation (PK/FK, source SHA-256 immutability, zero leakage, contract gates) & checksummed release bundle | `release/dataset_card.md`, `release/limitations_and_claims.md`, `release/final_audit_report.md`, `release/release_validation.json`, `release/release_manifest.json`, `release/checksums.sha256`, `release/dataset_v1_schema.md` |
 
-## Configuration
+## Configuration & Methodological Guarantees
 
 Active configuration: `configs/dataset_v1.yaml`
-- **Primary input root:** `./dataset` (resolves relative to repository root; `D:/Thesis/BioCASE-Audio-System/dataset` on the active workstation; historical `report/_dataset_audit/` retains the prior `D:\Thesis\dataset` snapshot path unmodified)
+- **Primary input root:** `./dataset` (never modified; historical `report/_dataset_audit/` retains prior snapshot path unmodified)
 - **Output root:** `../biocase_dataset_v1_r2`
-- **Active keys (Stages 0–3):** `schema_version`, `dataset_version`, `paths.*`, `corpus.*`, `identity.*`, `processing.decoder.*`, `processing.resampler.engine/quality`, `processing.duplicate_analysis.*`
-- **Reserved keys (Stages 4–13):** `processing.resampler.target_rates_hz/passband_fraction_of_nyquist`, `processing.channels.*`, `processing.activity.*`, `birdnet.*`, `session_grouping.*`, `splits.*`, `labels.*`, `evaluation.*`, `augmentation.*`, `release.*`
+- **External manifests (optional):** `paths.external_provenance_manifest` (Stage 3 source metadata), `paths.localized_annotations_manifest` (Stage 10 independent human interval annotations)
+- **Three-state label contract (`{1, 0, unknown}`):**
+  - Unknown (and generic ESC-50 `14 chirping_birds`) is never converted into `0`.
+  - Recording-level positives (`bag_state == "1"`) NEVER automatically propagate to `window_state == "1"` (`window_state` stays `"unknown"` unless `paths.localized_annotations_manifest` independently localizes that interval).
+  - Weak negatives default to `loss_mask = 0`, `label_weight = null`, `weight_policy = "unset_downstream"`.
+  - Optional Layer 4 `policy/silver_window_labels.parquet` strictly separates model-localized training candidates (`is_verified_ground_truth=false`, `may_use_for_natural_window_eval=false`, `silver_loss_mask=0` outside permitted `train` unpadded student windows and blocked/restricted on `unknown_exposure` or `possible_public_training_archive_overlap`) from ground truth, never turns non-detections or padded clips into negatives/positives, and never turns unlocalized weak-negative recording labels (`bag_state == "0"`) into window-level `silver_state == "0"` (preserving `clean_weak_neg_eligible` separately).
+- **Stage 6 Freeze Gate:** Blocks unless `config_status == "owner_approved"`, `splits` fractions sum to `1.0`, `random_seed` and `development_fold_count >= 2` are explicitly configured, no `grouping_infeasible` component violations occur, and `formal_use_status == "permitted"` entries exist.
+- **BirdNET + Rwandan Dual-Evidence Extension (Stage 5b):** See [docs/dataset_v1_schema.md](file:///d:/Thesis/BioCASE-Audio-System/docs/dataset_v1_schema.md#rwandan-model-methodological-extension). Rwandan FarmMonitoring predictions (`FarmMonitoring_2024_Cloned` v9) are disabled by default (`rwandan_model.enabled: false`), explicitly tag training/project exposure (`in_training_source_rwtrain`, `same_project_source_rwtest`), never act as ground truth, and never unilaterally quarantine clean negatives unless `rwandan_model.allow_contamination_exclusion: true`.
 
 ## Prerequisites (Windows)
 
-- Python 3.11+
-- FFmpeg & FFprobe (with `libsoxr`) on `PATH`
+- Python 3.11+ (tested on Python 3.14.7)
+- FFmpeg & FFprobe on `PATH` (decoding & probing; resampling uses Python `soxr`)
+- `birdnet_analyzer` (v2.4.0) + TensorFlow Lite runtime (`tensorflow` / `tflite-runtime`) for Stage 5b
 
 ## Installation (PowerShell)
 
@@ -35,7 +55,7 @@ python -m pip install -e ".[dev]"
 ## Running Tests
 
 ```powershell
-python -m pytest
+python -m pytest -v
 ```
 
 ## Execution Commands (PowerShell)
@@ -45,20 +65,29 @@ Dry-run validation:
 python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --dry-run
 ```
 
-Run Stages 0–3 sequentially:
+Run Pass A1 pre-freeze stages (0, 1, 2, 3, 4, 5a — automatic default while `config_status != "owner_approved"`):
 ```powershell
-python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --stage 0
-python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --stage 1
-python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --stage 2 --batch-size 250 --workers 4
-python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --stage 3
+python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --pass prefreeze --workers 4
 ```
 
-Resume an interrupted run or verify outputs:
+Run full Pass A1 + Pass A2 (Stages 0–13, requires `config_status: "owner_approved"`):
 ```powershell
+python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --pass all --workers 4
+```
+
+Run Kaggle offline fixed-model evidence caching profile (Stage 5b only against frozen manifests):
+```powershell
+python -m biocase_pipeline run --profile kaggle-evidence --config configs/dataset_v1.yaml
+```
+
+Run provisional research-only exploration (Stages `0–5a` + isolated `provisional/` splits/reports without forging `formal_use_status` or bypassing Stage 6 freeze):
+```powershell
+python -m biocase_pipeline run --profile provisional-research --config configs/dataset_v1.yaml --workers 6
+```
+
+Run a single stage (`0..13`, `5a`, `5b`), resume, or verify checksums/schemas:
+```powershell
+python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --stage 4
 python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --resume
 python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --verify-only
 ```
-
-Notes on integrity and fingerprinting:
-- Stage 2 checkpoints and completion fingerprints pin `config_hash`, `files_signature`, `code_fingerprint`, FFmpeg `decoder_version`, duplicate sample rate/quality, and installed `soxr` `resampler_version`; `--resume` also verifies source audio SHA-256 hashes against Stage 1 before skipping or reusing batch checkpoints.
-- Stage 3 verifies current source audio files and relevant sidecars (`.json`, `.csv`, `.tsv`) against Stage 1 SHA-256 hashes before provenance extraction, `--resume` skipping, or `--verify-only`.

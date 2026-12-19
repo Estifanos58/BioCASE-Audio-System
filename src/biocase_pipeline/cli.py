@@ -16,8 +16,22 @@ from biocase_pipeline.stages.stage0 import run_stage0, validate_roots
 from biocase_pipeline.stages.stage1 import run_stage1
 from biocase_pipeline.stages.stage2 import run_stage2
 from biocase_pipeline.stages.stage3 import run_stage3
+from biocase_pipeline.stages.stage4 import run_stage4
+from biocase_pipeline.stages.stage5a import run_stage5a
+from biocase_pipeline.stages.stage5b import run_stage5b
+from biocase_pipeline.stages.stage6 import run_stage6
+from biocase_pipeline.stages.stage7 import run_stage7
+from biocase_pipeline.stages.stage8 import run_stage8
+from biocase_pipeline.stages.stage9 import run_stage9
+from biocase_pipeline.stages.stage10 import run_stage10
+from biocase_pipeline.stages.stage11 import run_stage11
+from biocase_pipeline.stages.stage12 import run_stage12
+from biocase_pipeline.stages.stage13 import run_stage13
+from biocase_pipeline.stages.provisional import run_provisional_research
 
-IMPLEMENTED_STAGES = ("0", "1", "2", "3")
+PREFREEZE_STAGES = ("0", "1", "2", "3", "4", "5a")
+POSTFREEZE_STAGES = ("6", "7", "5b", "8", "9", "10", "11", "12", "13")
+IMPLEMENTED_STAGES = (*PREFREEZE_STAGES, *POSTFREEZE_STAGES)
 
 
 def _configure_logging(log_file: Path | None) -> None:
@@ -43,43 +57,87 @@ def main() -> None:
 
 
 @main.command("run")
-@click.option("--profile", type=click.Choice(["local"]), default="local", show_default=True)
+@click.option(
+    "--profile",
+    type=click.Choice(["local", "kaggle-evidence", "provisional-research"]),
+    default="local",
+    show_default=True,
+)
 @click.option("--config", "config_path", type=click.Path(path_type=Path), required=True)
 @click.option(
     "--stage",
     "stage_key",
     type=str,
     default=None,
-    help="Run a specific stage (0, 1, 2, or 3). Omit to run Stages 0-3 sequentially.",
+    help="Run a specific stage (0, 1, 2, 3, 4, 5a, 6, 7, 5b, 8, 9, 10, 11, 12, or 13). Omit to run pipeline pass.",
+)
+@click.option(
+    "--pass",
+    "pass_name",
+    type=click.Choice(["stages_0_3", "prefreeze", "all"]),
+    default=None,
+    help="Run a stage group when --stage is omitted (defaults to prefreeze unless config_status is owner_approved).",
 )
 @click.option("--dry-run", is_flag=True, default=False, help="Validate and plan without writing outputs.")
 @click.option("--resume", is_flag=True, default=False, help="Resume from completed stages/batches.")
 @click.option("--verify-only", is_flag=True, default=False, help="Verify existing stage outputs and schemas.")
-@click.option("--batch-size", type=int, default=250, show_default=True, help="Stage 2 batch size.")
-@click.option("--workers", type=int, default=4, show_default=True, help="Stage 2 parallel FFmpeg workers.")
+@click.option("--batch-size", type=click.IntRange(min=1), default=250, show_default=True, help="Stage 2 batch size (must be >= 1).")
+@click.option("--workers", type=click.IntRange(min=1), default=4, show_default=True, help="Parallel FFmpeg workers (must be >= 1).")
 def run_cmd(
     profile: str,
     config_path: Path,
     stage_key: str | None,
+    pass_name: str | None,
     dry_run: bool,
     resume: bool,
     verify_only: bool,
     batch_size: int,
     workers: int,
 ) -> None:
-    """Execute BioCASE Dataset Preparation Stages 0-3."""
-    if stage_key is not None:
-        if stage_key == "5":
-            raise click.UsageError("Stage '5' is ambiguous/invalid; use '5a' or '5b' (not implemented in Stages 0-3).")
-        if stage_key not in IMPLEMENTED_STAGES:
-            raise click.UsageError(
-                f"Stage '{stage_key}' is not implemented in this release (only Stages 0-3 are enabled)."
-            )
-        stages_to_run = [stage_key]
-    else:
-        stages_to_run = list(IMPLEMENTED_STAGES)
-
+    """Execute BioCASE Dataset Preparation Stages 0-13."""
     cfg, raw_cfg = load_config(config_path)
+
+    if profile == "kaggle-evidence":
+        if stage_key is not None and stage_key != "5b":
+            raise click.UsageError("Profile 'kaggle-evidence' may only execute Stage '5b' against frozen manifests.")
+        stages_to_run = ["5b"]
+    elif profile == "provisional-research":
+        if pass_name == "all":
+            raise click.UsageError(
+                "Profile 'provisional-research' must never execute formal post-freeze Stages 6-13 (--pass all)."
+            )
+        if stage_key is not None:
+            if stage_key not in (*PREFREEZE_STAGES, "provisional"):
+                raise click.UsageError(
+                    "Profile 'provisional-research' may only run pre-freeze stages (0-5a) or 'provisional'."
+                )
+            stages_to_run = [stage_key]
+        elif pass_name == "stages_0_3":
+            stages_to_run = ["0", "1", "2", "3"]
+        else:
+            stages_to_run = [*PREFREEZE_STAGES, "provisional"]
+    elif stage_key is not None:
+        if stage_key == "provisional":
+            stages_to_run = ["provisional"]
+        elif stage_key == "5":
+            raise click.UsageError("Stage '5' is ambiguous/invalid; use '5a' or '5b'.")
+        elif stage_key not in IMPLEMENTED_STAGES:
+            raise click.UsageError(
+                f"Stage '{stage_key}' is not implemented (valid stages: {', '.join(IMPLEMENTED_STAGES)})."
+            )
+        else:
+            stages_to_run = [stage_key]
+    elif pass_name == "stages_0_3":
+        stages_to_run = ["0", "1", "2", "3"]
+    elif pass_name == "prefreeze":
+        stages_to_run = list(PREFREEZE_STAGES)
+    elif pass_name == "all":
+        stages_to_run = list(IMPLEMENTED_STAGES)
+    elif cfg.config_status == "owner_approved":
+        stages_to_run = list(IMPLEMENTED_STAGES)
+    else:
+        stages_to_run = list(PREFREEZE_STAGES)
+
     # Validate root/output paths BEFORE creating any log directories on disk.
     _, out_root = validate_roots(cfg)
     config_hash = compute_config_hash(raw_cfg)
@@ -93,14 +151,21 @@ def run_cmd(
     proc = psutil.Process()
 
     logger.info(
-        "Starting run_id=%s profile=%s stages=%s dry_run=%s resume=%s verify_only=%s",
+        "Starting run_id=%s profile=%s stages=%s config_status=%s dry_run=%s resume=%s verify_only=%s",
         run_id,
         profile,
         stages_to_run,
+        cfg.config_status,
         dry_run,
         resume,
         verify_only,
     )
+    if stage_key is None and pass_name is None and cfg.config_status != "owner_approved":
+        logger.warning(
+            "Running Pass A1 pre-freeze stages only (%s) because config_status=%r != 'owner_approved'.",
+            PREFREEZE_STAGES,
+            cfg.config_status,
+        )
 
     for st in stages_to_run:
         st_t0 = time.perf_counter()
@@ -123,6 +188,66 @@ def run_cmd(
             )
         elif st == "3":
             res = run_stage3(
+                cfg, run_id=run_id, config_hash=config_hash, dry_run=dry_run, resume=resume, verify_only=verify_only
+            )
+        elif st == "4":
+            res = run_stage4(
+                cfg,
+                run_id=run_id,
+                config_hash=config_hash,
+                dry_run=dry_run,
+                resume=resume,
+                verify_only=verify_only,
+                max_workers=workers,
+            )
+        elif st == "5a":
+            res = run_stage5a(
+                cfg, run_id=run_id, config_hash=config_hash, dry_run=dry_run, resume=resume, verify_only=verify_only
+            )
+        elif st == "provisional":
+            res = run_provisional_research(
+                cfg, run_id=run_id, config_hash=config_hash, dry_run=dry_run, resume=resume, verify_only=verify_only
+            )
+        elif st == "6":
+            res = run_stage6(
+                cfg, run_id=run_id, config_hash=config_hash, dry_run=dry_run, resume=resume, verify_only=verify_only
+            )
+        elif st == "7":
+            res = run_stage7(
+                cfg,
+                run_id=run_id,
+                config_hash=config_hash,
+                dry_run=dry_run,
+                resume=resume,
+                verify_only=verify_only,
+                max_workers=workers,
+            )
+        elif st == "5b":
+            res = run_stage5b(
+                cfg, run_id=run_id, config_hash=config_hash, dry_run=dry_run, resume=resume, verify_only=verify_only
+            )
+        elif st == "8":
+            res = run_stage8(
+                cfg, run_id=run_id, config_hash=config_hash, dry_run=dry_run, resume=resume, verify_only=verify_only
+            )
+        elif st == "9":
+            res = run_stage9(
+                cfg, run_id=run_id, config_hash=config_hash, dry_run=dry_run, resume=resume, verify_only=verify_only
+            )
+        elif st == "10":
+            res = run_stage10(
+                cfg, run_id=run_id, config_hash=config_hash, dry_run=dry_run, resume=resume, verify_only=verify_only
+            )
+        elif st == "11":
+            res = run_stage11(
+                cfg, run_id=run_id, config_hash=config_hash, dry_run=dry_run, resume=resume, verify_only=verify_only
+            )
+        elif st == "12":
+            res = run_stage12(
+                cfg, run_id=run_id, config_hash=config_hash, dry_run=dry_run, resume=resume, verify_only=verify_only
+            )
+        elif st == "13":
+            res = run_stage13(
                 cfg, run_id=run_id, config_hash=config_hash, dry_run=dry_run, resume=resume, verify_only=verify_only
             )
         else:
