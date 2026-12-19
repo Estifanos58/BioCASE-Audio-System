@@ -806,13 +806,21 @@ def test_stage4_planted_controls_and_auto_hard_link_guard(tmp_path: Path) -> Non
     from biocase_pipeline.stages.stage4 import _run_planted_duplicate_controls
 
     ctrl = _run_planted_duplicate_controls(dup_sr=16000, min_fp_score=0.25, min_corr=0.70)
+    assert ctrl["pipeline_end_to_end"] is True
     assert ctrl["exact_control_recall"] == 1.0
-    assert ctrl["positive_total_count"] >= 5
-    assert ctrl["negative_total_count"] >= 4
+    assert ctrl["exact_byte_control_recovered"] is True
+    assert ctrl["exact_pcm_control_recovered"] is True
+    assert ctrl["core_positive_total_count"] >= 4
+    assert ctrl["negative_total_count"] >= 6
     assert ctrl["false_hard_merges"] == 0
-    assert ctrl["positive_confirmed_count"] >= 4
+    assert ctrl["core_positive_recall"] >= 0.80
+    assert ctrl["acceptance_criteria"]["auto_near_duplicate_hard_links_justified"] is True
+    assert ctrl["positive_controls"]["offset_excerpt_0p4s"]["shortlisted"] is True
     assert ctrl["positive_controls"]["offset_excerpt_0p4s"]["confirmed_at_thresholds"] is True
     assert ctrl["negative_controls"]["time_reversed_same_spectrum"]["confirmed_at_thresholds"] is False
+    assert ctrl["negative_controls"]["same_syllable_rate_pitch_shifted"]["confirmed_at_thresholds"] is False
+    if ctrl["mp3_reencode_control_available"]:
+        assert ctrl["positive_controls"]["mp3_reencode_128k"]["aligned_corr"] >= 0.70
 
     ds_root = tmp_path / "dataset"
     out_root = tmp_path / "out"
@@ -822,9 +830,17 @@ def test_stage4_planted_controls_and_auto_hard_link_guard(tmp_path: Path) -> Non
     run_stage1(cfg, run_id="rctrl", config_hash=ch)
     run_stage2(cfg, run_id="rctrl", config_hash=ch, max_workers=1)
     run_stage3(cfg, run_id="rctrl", config_hash=ch)
-    bad_ctrl = {**ctrl, "false_hard_merges": 1}
+    bad_ctrl = {
+        **ctrl,
+        "false_hard_merges": 1,
+        "acceptance_criteria": {
+            **ctrl["acceptance_criteria"],
+            "zero_false_hard_merges_passed": False,
+            "auto_near_duplicate_hard_links_justified": False,
+        },
+    }
     with mock.patch("biocase_pipeline.stages.stage4._run_planted_duplicate_controls", return_value=bad_ctrl):
-        with pytest.raises(RuntimeError, match="false hard merge"):
+        with pytest.raises(RuntimeError, match="auto_near_duplicate_hard_links=True blocked"):
             run_stage4(cfg, run_id="rctrl", config_hash=ch)
 
 

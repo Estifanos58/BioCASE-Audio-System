@@ -579,14 +579,20 @@ def run_stage13(
         dup_ctrl_errors.append("facts/duplicate_control_validation.json missing")
     else:
         dup_ctrl = json.loads(dup_ctrl_p.read_text(encoding="utf-8"))
+        if not bool(dup_ctrl.get("pipeline_end_to_end", False)):
+            dup_ctrl_errors.append("duplicate_control_validation.json must exercise end-to-end pipeline")
         if float(dup_ctrl.get("exact_control_recall", 0.0)) < 1.0:
             dup_ctrl_errors.append(f"exact_control_recall={dup_ctrl.get('exact_control_recall')} < 1.0")
-        if int(dup_ctrl.get("negative_total_count", 0)) < 2:
-            dup_ctrl_errors.append("insufficient planted true-negative controls (<2)")
-        if int(dup_ctrl.get("positive_total_count", 0)) < 2:
-            dup_ctrl_errors.append("insufficient planted positive controls (<2)")
-        if bool(config.processing.duplicate_analysis.auto_near_duplicate_hard_links) and int(dup_ctrl.get("false_hard_merges", 1)) > 0:
-            dup_ctrl_errors.append(f"auto_near_duplicate_hard_links=True with false_hard_merges={dup_ctrl.get('false_hard_merges')}")
+        if int(dup_ctrl.get("negative_total_count", 0)) < 4:
+            dup_ctrl_errors.append("insufficient planted true-negative controls (<4)")
+        if int(dup_ctrl.get("core_positive_total_count", dup_ctrl.get("positive_total_count", 0))) < 4:
+            dup_ctrl_errors.append("insufficient core planted positive controls (<4)")
+        ac = dup_ctrl.get("acceptance_criteria", {})
+        if bool(config.processing.duplicate_analysis.auto_near_duplicate_hard_links):
+            if int(dup_ctrl.get("false_hard_merges", 1)) > 0 or not bool(ac.get("auto_near_duplicate_hard_links_justified", False)):
+                dup_ctrl_errors.append(
+                    f"auto_near_duplicate_hard_links=True unjustified (false_hard_merges={dup_ctrl.get('false_hard_merges')}, core_positive_recall={dup_ctrl.get('core_positive_recall')})"
+                )
     gates["duplicate_controls_and_hard_linking"] = {
         "passed": len(dup_ctrl_errors) == 0,
         "detail": "; ".join(dup_ctrl_errors) if dup_ctrl_errors else "Stage 4 exact & planted positive/negative duplicate controls verified.",
