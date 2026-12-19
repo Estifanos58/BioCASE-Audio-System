@@ -861,7 +861,8 @@ def _resolve_provenance_one(
         fold_s, clip_id, take_s, class_s = esc_match.groups()
         esc50_fold = int(fold_s)
         esc50_freesound_id = clip_id
-        esc50_take = take_s.upper()
+        esc_take_norm = take_s.upper()
+        esc50_take = esc_take_norm
         esc50_class_id = int(class_s)
 
         esc_pol = fu_cfg.esc50_policy
@@ -872,7 +873,7 @@ def _resolve_provenance_one(
             if source_dataset == "unknown":
                 source_dataset = esc_pol.source_dataset
 
-        esc_rec_id = f"{fold_s}-{clip_id}-{take_s}-{class_s}"
+        esc_rec_id = f"{fold_s}-{clip_id}-{esc_take_norm}-{class_s}"
         if _record_if_conflict("source_recording_id", ext_rec_id or sc_rec_id, esc_rec_id, evidence_detail_parts):
             conflict_flag = True
         else:
@@ -1248,14 +1249,16 @@ def run_stage3(
 
         if not sm_df["source_metadata_id"].is_unique:
             raise AssertionError("source_metadata.parquet PK is not unique!")
+        if not rec_df["recording_id"].is_unique:
+            raise AssertionError("source_recordings.parquet PK recording_id is not unique!")
         if not lic_df["source_metadata_id"].is_unique:
             raise AssertionError("license_attribution.parquet PK is not unique!")
-        if (
-            set(sm_df["instance_id"]) != expected_ids
-            or set(rec_df["instance_id"]) != expected_ids
-            or set(lic_df["instance_id"]) != expected_ids
-        ):
+        if set(sm_df["instance_id"]) != expected_ids or set(lic_df["instance_id"]) != expected_ids:
             raise AssertionError("Stage 3 instance_id set does not match Stage 1 audio files!")
+        if set(rec_df["recording_id"]) != set(sm_df["recording_id"]):
+            raise AssertionError("source_recordings.parquet recording_id set does not match source_metadata.parquet!")
+        if not set(rec_df["instance_id"]).issubset(expected_ids):
+            raise AssertionError("source_recordings.parquet contains unknown representative instance_id!")
 
         allowed_statuses = set(config.formal_use.status_enum)
         if not set(sm_df["formal_use_status"]).issubset(allowed_statuses):
@@ -1344,8 +1347,34 @@ def run_stage3(
     lic_cols = [f.name for f in LICENSE_ATTRIBUTION_SCHEMA]
     unresolved_df = meta_df[meta_df["source_site"] == "unknown"].reset_index(drop=True)
 
+    # Deduplicate source_recordings to strictly one canonical entity row per unique recording_id.
+    if meta_df.empty:
+        recordings_df = pd.DataFrame(columns=rec_cols)
+    else:
+        rep_rank = meta_df.copy()
+        rep_rank["_is_verified"] = rep_rank["source_id_verification_status"] == "independently_verified"
+        rep_rank = rep_rank.sort_values(
+            by=[
+                "recording_id",
+                "_is_verified",
+                "provenance_confidence",
+                "has_external_manifest",
+                "has_sidecar_metadata",
+                "has_embedded_tags",
+                "instance_id",
+            ],
+            ascending=[True, False, False, False, False, False, True],
+        )
+        recordings_df = (
+            rep_rank.drop_duplicates(subset=["recording_id"], keep="first")[rec_cols]
+            .sort_values("recording_id")
+            .reset_index(drop=True)
+        )
+    if not recordings_df["recording_id"].is_unique:
+        raise AssertionError("Duplicate recording_id in source_recordings.parquet after canonical deduplication!")
+
     write_parquet(meta_df, output_resolved / "facts/source_metadata.parquet", schema=SOURCE_METADATA_SCHEMA)
-    write_parquet(meta_df[rec_cols], output_resolved / "facts/source_recordings.parquet", schema=SOURCE_RECORDINGS_SCHEMA)
+    write_parquet(recordings_df, output_resolved / "facts/source_recordings.parquet", schema=SOURCE_RECORDINGS_SCHEMA)
     write_parquet(meta_df[lic_cols], output_resolved / "facts/license_attribution.parquet", schema=LICENSE_ATTRIBUTION_SCHEMA)
     write_parquet(unresolved_df, output_resolved / "facts/unresolved_provenance.parquet", schema=SOURCE_METADATA_SCHEMA)
 
@@ -1354,6 +1383,7 @@ def run_stage3(
 
     metrics = {
         "total_audio_instances": int(len(meta_df)),
+        "unique_source_recordings": int(len(recordings_df)),
         "resolved_source_site": int((meta_df["source_site"] != "unknown").sum()),
         "unresolved_source_site": int(len(unresolved_df)),
         "provenance_conflicts": int(meta_df["provenance_conflict_flag"].sum()),

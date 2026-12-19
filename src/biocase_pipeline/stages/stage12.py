@@ -75,10 +75,11 @@ def run_stage12(
         pool_df = verify_parquet_schema(
             output_resolved / "derived/augmentation_pool_manifest.parquet", AUGMENTATION_POOL_SCHEMA
         )
+        allowed_statuses = set(config.formal_use.allowed_statuses_for_formal_splits)
         if not pool_df.empty:
             if not (pool_df["split_role"] == "train").all():
                 raise AssertionError("Split leakage in augmentation_pool_manifest.parquet: non-train split_role present!")
-            if not (pool_df["formal_use_status"] == "permitted").all():
+            if not pool_df["formal_use_status"].isin(allowed_statuses).all():
                 raise AssertionError("Formal-use violation in augmentation_pool_manifest.parquet!")
         return {"status": "verified", "pool_rows": len(pool_df)}
 
@@ -137,11 +138,12 @@ def run_stage12(
 
     pool_rows: list[dict[str, Any]] = []
 
+    allowed_statuses = set(config.formal_use.allowed_statuses_for_formal_splits)
     # 1. Foreground target-positive pools STRICTLY from split_role=='train' & permitted & conflict-free
     for r in bag_pos.itertuples(index=False):
         iid = str(r.entity_id)
         sa = sa_by_iid.get(iid)
-        if sa is None or str(sa["split_role"]) != "train" or str(sa["formal_use_status"]) != "permitted":
+        if sa is None or str(sa["split_role"]) != "train" or str(sa["formal_use_status"]) not in allowed_statuses:
             continue
         if conflict_by_iid.get(iid, False):
             continue
@@ -173,7 +175,7 @@ def run_stage12(
     for r in clean_neg.itertuples(index=False):
         iid = str(r.instance_id)
         sa = sa_by_iid.get(iid)
-        if sa is None or str(sa["split_role"]) != "train" or str(sa["formal_use_status"]) != "permitted":
+        if sa is None or str(sa["split_role"]) != "train" or str(sa["formal_use_status"]) not in allowed_statuses:
             continue
         stratum = str(r.negative_stratum)
         if stratum not in {"environment_clean", "other_bird_clean"}:

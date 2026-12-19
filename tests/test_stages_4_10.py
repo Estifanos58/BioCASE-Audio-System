@@ -798,3 +798,176 @@ def test_birdnet_exposure_tiers_and_silver_label_gating(tmp_path: Path) -> None:
     assert (bg_swl["clean_weak_neg_eligible"] == True).all()  # noqa: E712
     assert (bg_swl["silver_state"] == "unknown").all()
     assert (bg_swl["silver_loss_mask"] == 0).all()
+
+
+def test_stage4_planted_controls_and_auto_hard_link_guard(tmp_path: Path) -> None:
+    from unittest import mock
+
+    from biocase_pipeline.stages.stage4 import _run_planted_duplicate_controls
+
+    ctrl = _run_planted_duplicate_controls(dup_sr=16000, min_fp_score=0.25, min_corr=0.70)
+    assert ctrl["exact_control_recall"] == 1.0
+    assert ctrl["positive_total_count"] >= 5
+    assert ctrl["negative_total_count"] >= 4
+    assert ctrl["false_hard_merges"] == 0
+    assert ctrl["positive_confirmed_count"] >= 4
+    assert ctrl["positive_controls"]["offset_excerpt_0p4s"]["confirmed_at_thresholds"] is True
+    assert ctrl["negative_controls"]["time_reversed_same_spectrum"]["confirmed_at_thresholds"] is False
+
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+    _write_chirp_wav(ds_root / "red_billed_quelea/quelea__xc__XC10.wav", dur_s=2.0, f0=2200.0, rich_sweep=True)
+    cfg, raw, ch, _ = _write_approved_config(tmp_path, ds_root, out_root, auto_near_dup=True)
+    run_stage0(cfg, raw, run_id="rctrl")
+    run_stage1(cfg, run_id="rctrl", config_hash=ch)
+    run_stage2(cfg, run_id="rctrl", config_hash=ch, max_workers=1)
+    run_stage3(cfg, run_id="rctrl", config_hash=ch)
+    bad_ctrl = {**ctrl, "false_hard_merges": 1}
+    with mock.patch("biocase_pipeline.stages.stage4._run_planted_duplicate_controls", return_value=bad_ctrl):
+        with pytest.raises(RuntimeError, match="false hard merge"):
+            run_stage4(cfg, run_id="rctrl", config_hash=ch)
+
+
+def test_stage4_shortlist_bounded_memory_matches_offsets_and_bounds_score() -> None:
+    from biocase_pipeline.stages.stage4 import _shortlist_landmark_pairs
+
+    rep_ids = ["inst_a", "inst_b", "inst_c"]
+    rep_hash_counts = {"inst_a": 5, "inst_b": 5, "inst_c": 5}
+    # inst_a and inst_b share 4 unique hashes at offset dt = +10; inst_c shares only 1 hash.
+    # Hash 999 repeats twice inside inst_a & inst_b at the same dt=10 and must count only once per hash.
+    inverted = {
+        101: [(0, 20), (1, 10)],
+        102: [(0, 25), (1, 15)],
+        103: [(0, 30), (1, 20)],
+        104: [(0, 35), (1, 25), (2, 1)],
+        999: [(0, 40), (0, 41), (1, 30), (1, 31)],
+    }
+    res = _shortlist_landmark_pairs(
+        rep_ids=rep_ids,
+        rep_hash_counts=rep_hash_counts,
+        inverted=inverted,
+        hard_pairs=set(),
+        max_df_hits=10,
+        min_fp_score=0.5,
+        min_shared_landmarks=4,
+    )
+    assert len(res) == 1
+    a, b, off, shared, score = res[0]
+    assert (a, b) == ("inst_a", "inst_b")
+    assert off == 10
+    assert shared == 5  # 101, 102, 103, 104, 999 (deduped at dt=10)
+    assert 0.0 <= score <= 1.0
+    assert score == 1.0
+
+
+def test_stage6_per_stratum_source_class_balance_and_zero_role_guard(tmp_path: Path) -> None:
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+    rows = []
+    # Two distinct sources x two target classes, 6 distinct waveforms each
+    for i in range(6):
+        rel_q_xc = f"red_billed_quelea/quelea__xc__XC1{i:03d}.wav"
+        _write_chirp_wav(ds_root / rel_q_xc, dur_s=1.5, f0=1800.0 + i * 110.0)
+        rows.append({"relative_path": rel_q_xc, "source_site": "xeno-canto", "source_recording_id": f"XC1{i:03d}", "formal_use_status": "permitted"})
+
+        rel_q_ml = f"red_billed_quelea/quelea_ml_{i}.wav"
+        _write_chirp_wav(ds_root / rel_q_ml, dur_s=1.5, f0=2600.0 + i * 110.0)
+        rows.append({"relative_path": rel_q_ml, "source_site": "macaulay_library", "source_recording_id": f"ML1{i:03d}", "formal_use_status": "permitted"})
+
+        rel_b_xc = f"common_bulbul/bulbul__xc__XC2{i:03d}.wav"
+        _write_chirp_wav(ds_root / rel_b_xc, dur_s=1.5, f0=3400.0 + i * 110.0)
+        rows.append({"relative_path": rel_b_xc, "source_site": "xeno-canto", "source_recording_id": f"XC2{i:03d}", "formal_use_status": "permitted"})
+
+    prov_csv = tmp_path / "prov_strat.csv"
+    pd.DataFrame(rows).to_csv(prov_csv, index=False)
+
+    cfg, raw, ch, _ = _write_approved_config(
+        tmp_path, ds_root, out_root, provenance_csv=prov_csv, train_frac=0.67, val_frac=0.165, test_frac=0.165, dev_folds=3, seed=123
+    )
+    run_stage0(cfg, raw, run_id="rs6")
+    run_stage1(cfg, run_id="rs6", config_hash=ch)
+    run_stage2(cfg, run_id="rs6", config_hash=ch, max_workers=1)
+    run_stage3(cfg, run_id="rs6", config_hash=ch)
+    run_stage4(cfg, run_id="rs6", config_hash=ch)
+    run_stage5a(cfg, run_id="rs6", config_hash=ch)
+    run_stage6(cfg, run_id="rs6", config_hash=ch)
+    assert run_stage6(cfg, run_id="rs6", config_hash=ch, verify_only=True)["status"] == "verified"
+
+    sa_df = pd.read_parquet(out_root / "policy/split_assignments.parquet")
+    sm_df = pd.read_parquet(out_root / "facts/source_metadata.parquet")
+    joined = sa_df.merge(sm_df[["instance_id", "folder_category", "source_site"]], on="instance_id")
+    # Every (folder_category, source_site) stratum must appear in ALL three roles
+    for (fcat, ssite), grp in joined.groupby(["folder_category", "source_site"]):
+        roles = set(grp["split_role"])
+        assert roles == {"train", "validation", "locked_test"}, f"Stratum ({fcat}, {ssite}) missing roles: {roles}"
+    # Zero test_frac assigns zero locked_test
+    out_zero = tmp_path / "out_zero"
+    cfg_z, raw_z, ch_z, _ = _write_approved_config(
+        tmp_path, ds_root, out_zero, provenance_csv=prov_csv, train_frac=0.8, val_frac=0.2, test_frac=0.0, dev_folds=2, seed=123
+    )
+    run_stage0(cfg_z, raw_z, run_id="rz")
+    run_stage1(cfg_z, run_id="rz", config_hash=ch_z)
+    run_stage2(cfg_z, run_id="rz", config_hash=ch_z, max_workers=1)
+    run_stage3(cfg_z, run_id="rz", config_hash=ch_z)
+    run_stage4(cfg_z, run_id="rz", config_hash=ch_z)
+    run_stage5a(cfg_z, run_id="rz", config_hash=ch_z)
+    s6_z = run_stage6(cfg_z, run_id="rz", config_hash=ch_z)
+    assert s6_z["locked_test_instances"] == 0
+
+
+def test_stage10_excludes_non_permitted_and_excluded_from_window_index(tmp_path: Path) -> None:
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+    _write_chirp_wav(ds_root / "red_billed_quelea/quelea__xc__XC801.wav", dur_s=2.5, f0=2100.0)
+    _write_chirp_wav(ds_root / "red_billed_quelea/quelea__xc__XC802.wav", dur_s=2.5, f0=2500.0)
+    _write_chirp_wav(ds_root / "background/background__esc50__1-900001-A-36.wav", dur_s=2.5, f0=400.0)  # pending (no manifest)
+    _write_chirp_wav(ds_root / "others/other_birds_001.wav", dur_s=2.5, f0=900.0)  # unknown
+
+    prov_csv = tmp_path / "prov10.csv"
+    pd.DataFrame(
+        [
+            {"relative_path": "red_billed_quelea/quelea__xc__XC801.wav", "formal_use_status": "permitted", "source_recording_id": "XC801"},
+            {"relative_path": "red_billed_quelea/quelea__xc__XC802.wav", "formal_use_status": "permitted", "source_recording_id": "XC802"},
+        ]
+    ).to_csv(prov_csv, index=False)
+
+    cfg, raw, ch, cfg_path = _write_approved_config(tmp_path, ds_root, out_root, provenance_csv=prov_csv)
+    import yaml
+
+    raw["birdnet"] = {"enabled_only_if_model_contract_verified": False}
+    cfg_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    cfg, raw = load_config(cfg_path)
+    ch = compute_config_hash(raw)
+
+    run_stage0(cfg, raw, run_id="r10e")
+    run_stage1(cfg, run_id="r10e", config_hash=ch)
+    run_stage2(cfg, run_id="r10e", config_hash=ch, max_workers=1)
+    run_stage3(cfg, run_id="r10e", config_hash=ch)
+    run_stage4(cfg, run_id="r10e", config_hash=ch)
+    run_stage5a(cfg, run_id="r10e", config_hash=ch)
+    run_stage6(cfg, run_id="r10e", config_hash=ch)
+    run_stage7(cfg, run_id="r10e", config_hash=ch, max_workers=1)
+    run_stage5b(cfg, run_id="r10e", config_hash=ch)
+    run_stage8(cfg, run_id="r10e", config_hash=ch)
+    run_stage9(cfg, run_id="r10e", config_hash=ch)
+    run_stage10(cfg, run_id="r10e", config_hash=ch)
+    assert run_stage10(cfg, run_id="r10e", config_hash=ch, verify_only=True)["status"] == "verified"
+
+    el_df = pd.read_parquet(out_root / "policy/window_eligibility.parquet")
+    idx_df = pd.read_parquet(out_root / "policy/evaluation_window_index.parquet")
+    wtl_df = pd.read_parquet(out_root / "policy/window_target_labels.parquet")
+    swl_df = pd.read_parquet(out_root / "policy/silver_window_labels.parquet")
+    sa_df = pd.read_parquet(out_root / "policy/split_assignments.parquet")
+    excluded_ids = set(sa_df.loc[sa_df["split_role"] == "excluded", "instance_id"])
+    assert len(excluded_ids) == 2
+
+    assert (idx_df["formal_use_status"] == "permitted").all()
+    assert (idx_df["split_role"].isin(["train", "validation", "locked_test"])).all()
+    assert not (set(idx_df["instance_id"]) & excluded_ids)
+    assert not (set(wtl_df["instance_id"]) & excluded_ids)
+    assert not (set(swl_df["instance_id"]) & excluded_ids)
+    excl_el = el_df[el_df["instance_id"].isin(excluded_ids)]
+    assert (excl_el["is_eligible"] == False).all()  # noqa: E712
+    assert (excl_el["common_eligible_all_student_lengths"] == False).all()  # noqa: E712
+    assert (excl_el["student_window_count"] == 0).all()
+    assert excl_el["ineligible_reason"].str.startswith("non_permitted_formal_use:").all()

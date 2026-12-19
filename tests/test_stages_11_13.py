@@ -275,3 +275,97 @@ def test_provisional_research_workflow_preserves_unresolved_status_and_blocks_fo
 
     ver_res = runner.invoke(cli_main, ["run", "--profile", "provisional-research", "--config", str(cfg_path), "--verify-only"])
     assert ver_res.exit_code == 0, ver_res.output
+
+
+def test_stage13_gates_catch_excluded_windows_aug_leak_and_bad_release_checksum(tmp_path: Path) -> None:
+    """Verify Stage 13 Gates 6/7/8 and verify-only catch excluded windows, forged aug pool role, and checksum tamper."""
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+    rows = []
+    for k in range(6):
+        rel = f"red_billed_quelea/quelea__xc__XC98{k}.wav"
+        _write_tone_with_quiet(ds_root / rel, sr=32000, dur_s=2.0, f0=2100.0 + 130.0 * k)
+        rows.append({"relative_path": rel, "formal_use_status": "permitted", "source_recording_id": f"XC98{k}"})
+    # One unresolved file that MUST be excluded from formal window index
+    _write_tone_with_quiet(ds_root / "others/other_birds_001.wav", sr=32000, dur_s=2.0, f0=700.0)
+    # One exact duplicate of XC980 to also test source_recordings uniqueness end-to-end through Stage 13
+    dup_rel = "red_billed_quelea/quelea__xc__XC980_dup.wav"
+    (ds_root / dup_rel).write_bytes((ds_root / "red_billed_quelea/quelea__xc__XC980.wav").read_bytes())
+    rows.append({"relative_path": dup_rel, "formal_use_status": "permitted", "source_recording_id": "XC980"})
+
+    prov_csv = tmp_path / "prov_g13.csv"
+    pd.DataFrame(rows).to_csv(prov_csv, index=False)
+    cfg_data: dict[str, Any] = {
+        "schema_version": "1.4",
+        "dataset_version": "1.0.0",
+        "config_status": "owner_approved",
+        "paths": {"primary_root": ds_root.as_posix(), "output_root": out_root.as_posix(), "external_provenance_manifest": prov_csv.as_posix()},
+        "corpus": {"structure": "single_unified_root_with_source_provided_category_folders"},
+        "formal_use": {"status_enum": ["permitted", "pending", "not_permitted", "unknown"], "allowed_statuses_for_formal_splits": ["permitted"], "default_status_without_manifest": "unknown"},
+        "identity": {"relative_path_format": "posix"},
+        "birdnet": {"enabled_only_if_model_contract_verified": False},
+        "splits": {"train_fraction": 0.6, "validation_fraction": 0.2, "locked_test_fraction": 0.2, "development_fold_count": 2, "random_seed": 11, "component_guard": {"max_fraction_of_any_target_class": 0.8, "max_instances_overall": 50}},
+        "evaluation": {"candidate_window_lengths_s": [1.0], "teacher_context_window_s": None},
+    }
+    cfg_path = tmp_path / "cfg_g13.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg_data, sort_keys=False), encoding="utf-8")
+
+    runner = CliRunner()
+    res = runner.invoke(cli_main, ["run", "--profile", "local", "--config", str(cfg_path), "--workers", "1"])
+    assert res.exit_code == 0, res.output
+    val_ok = json.loads((out_root / "release/release_validation.json").read_text(encoding="utf-8"))
+    assert val_ok["overall_passed"] is True
+    assert "duplicate_controls_and_hard_linking" in val_ok["gates"]
+
+    # Source recordings uniqueness held even with exact duplicate + shared source_recording_id
+    sr_df = pd.read_parquet(out_root / "facts/source_recordings.parquet")
+    assert sr_df["recording_id"].is_unique
+
+    # Verify-only passes cleanly
+    res_v = runner.invoke(cli_main, ["run", "--profile", "local", "--config", str(cfg_path), "--verify-only"])
+    assert res_v.exit_code == 0, res_v.output
+
+    cfg, raw_cfg = load_config(cfg_path)
+    ch = compute_config_hash(raw_cfg)
+
+    def _sync_ckpt(stage_key: str, rel_out: str) -> None:
+        from biocase_pipeline.checkpoint import load_stage_status, save_stage_status, sha256_file
+
+        data = load_stage_status(out_root)
+        data["stages"][stage_key]["output_checksums"][rel_out] = sha256_file(out_root / rel_out)
+        save_stage_status(out_root, data)
+
+    # 1. Tamper augmentation pool to hold a non-train instance while forging split_role='train' -> Gate 7 catches it
+    sa_df = pd.read_parquet(out_root / "policy/split_assignments.parquet")
+    non_train_iid = str(sa_df.loc[sa_df["split_role"] == "locked_test", "instance_id"].iloc[0])
+    pool_p = out_root / "derived/augmentation_pool_manifest.parquet"
+    pool_df = pd.read_parquet(pool_p)
+    orig_pool = pool_df.copy()
+    pool_df.loc[0, "instance_id"] = non_train_iid
+    pool_df.loc[0, "split_role"] = "train"
+    pool_df.to_parquet(pool_p, index=False)
+    _sync_ckpt("12", "derived/augmentation_pool_manifest.parquet")
+    with pytest.raises(RuntimeError, match="augmentation_split_safety"):
+        run_stage13(cfg, run_id="rt_aug", config_hash=ch)
+    orig_pool.to_parquet(pool_p, index=False)
+    _sync_ckpt("12", "derived/augmentation_pool_manifest.parquet")
+
+    # 2. Tamper evaluation_window_index to mark a row 'excluded' -> Gate 6 catches it
+    idx_p = out_root / "policy/evaluation_window_index.parquet"
+    idx_df = pd.read_parquet(idx_p)
+    orig_idx = idx_df.copy()
+    idx_df.loc[0, "split_role"] = "excluded"
+    idx_df.to_parquet(idx_p, index=False)
+    _sync_ckpt("10", "policy/evaluation_window_index.parquet")
+    with pytest.raises(RuntimeError, match="window_no_padding_and_audio_hashes"):
+        run_stage13(cfg, run_id="rt_idx", config_hash=ch)
+    orig_idx.to_parquet(idx_p, index=False)
+    _sync_ckpt("10", "policy/evaluation_window_index.parquet")
+
+    # 3. Clean Stage 13 passes, then tamper release/dataset_card.md -> verify-only catches checksum mismatch
+    run_stage13(cfg, run_id="rt_clean", config_hash=ch)
+    card_p = out_root / "release/dataset_card.md"
+    card_p.write_text(card_p.read_text(encoding="utf-8") + "\nTAMPERED\n", encoding="utf-8")
+    _sync_ckpt("13", "release/dataset_card.md")
+    with pytest.raises(AssertionError, match="Release checksum mismatch"):
+        run_stage13(cfg, run_id="rt_ver", config_hash=ch, verify_only=True)

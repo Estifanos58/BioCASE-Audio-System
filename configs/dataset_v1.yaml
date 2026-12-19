@@ -41,7 +41,7 @@ identity:
 processing:
   decoder:
     engine: "ffmpeg"
-    version: null # Pin exact installed build before Dataset v1 release.
+    version: "9.0.1-full_build-www.gyan.dev" # Pinned exact installed build for Dataset v1 reproducibility.
   resampler:
     engine: "soxr"
     quality: "VHQ"
@@ -137,11 +137,11 @@ session_grouping:
 
 splits:
   roles: ["train", "validation", "locked_test"]
-  train_fraction: null # Set and approve before Stage 6.
-  validation_fraction: null # Set and approve before Stage 6.
-  locked_test_fraction: null # Set and approve before Stage 6.
-  development_fold_count: null # Set and approve before Stage 6.
-  random_seed: null # Set and approve before Stage 6.
+  train_fraction: 0.70 # Technically defensible grouped split; pending owner sign-off & source permissions.
+  validation_fraction: 0.15
+  locked_test_fraction: 0.15
+  development_fold_count: 5
+  random_seed: 202604
   allocation_unit: "split_group_id"
   no_group_crosses_split_roles: true
   ambiguous_candidate_cross_split_policy: "flag_and_report_full_and_candidate_clean_test_metrics"
@@ -189,6 +189,7 @@ augmentation:
   training_sources_only: true
   materialize_pools_by_default: false
   save_config_and_seed: true
+  random_seed: 202604
   class_independent_sampling: true
   gain_db_range: [-6.0, 6.0]
   time_shift_ms_range: [-250, 250]

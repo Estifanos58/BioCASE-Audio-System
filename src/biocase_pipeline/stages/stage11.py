@@ -387,6 +387,8 @@ def run_stage11(
         res_df = verify_parquet_schema(
             output_resolved / "facts/shortcut_probe_results.parquet", SHORTCUT_PROBE_RESULTS_SCHEMA
         )
+        if res_df.empty or "locked_test_excluded" not in res_df.columns or not bool(res_df["locked_test_excluded"].all()):
+            raise AssertionError("Stage 11 shortcut_probe_results.parquet failed locked_test_excluded=True invariant!")
         return {"status": "verified", "feature_rows": len(feat_df), "probe_rows": len(res_df)}
 
     for req in ("6", "7", "8", "9", "10"):
@@ -508,8 +510,9 @@ def run_stage11(
 
     # Evaluate exploratory shortcut probes strictly on permitted train/validation splits (NEVER locked_test!)
     n_locked_excl = int((feat_df["split_role"] == "locked_test").sum())
+    allowed_statuses = set(config.formal_use.allowed_statuses_for_formal_splits)
     formal_df = feat_df[
-        (feat_df["formal_use_status"] == "permitted")
+        (feat_df["formal_use_status"].isin(allowed_statuses))
         & (feat_df["split_role"].isin(["train", "validation"]))
     ].copy()
     probe_rows = [

@@ -117,14 +117,26 @@ def run_stage6(
         if not sa_df["instance_id"].is_unique:
             raise AssertionError("split_assignments.parquet PK is not unique!")
 
-        # Enforce zero split_group_id leakage across formal split roles
-        formal_sa = sa_df[sa_df["split_role"].isin(config.splits.roles)]
+        # Enforce zero split_group_id / hard_group_id / session_cluster_id leakage across formal split roles
+        formal_roles = set(config.splits.roles)
+        allowed_statuses = set(config.formal_use.allowed_statuses_for_formal_splits)
+        formal_sa = sa_df[sa_df["split_role"].isin(formal_roles)]
         if not formal_sa.empty:
-            grp_roles = formal_sa.groupby("split_group_id")["split_role"].nunique()
-            if (grp_roles > 1).any():
-                raise AssertionError("Leakage detected: a split_group_id crosses multiple split roles!")
-            if not (formal_sa["formal_use_status"] == "permitted").all():
+            for col in ("split_group_id", "hard_group_id", "session_cluster_id"):
+                if (formal_sa.groupby(col)["split_role"].nunique() > 1).any():
+                    raise AssertionError(f"Leakage detected: a {col} crosses multiple split roles!")
+            if not formal_sa["formal_use_status"].isin(allowed_statuses).all():
                 raise AssertionError("Formal split violation: non-permitted instance entered formal splits!")
+            if (sa_df.groupby("split_group_id")["split_role"].nunique() > 1).any():
+                raise AssertionError("Leakage detected: a split_group_id mixes formal and excluded roles!")
+            if not (sa_df.loc[sa_df["split_role"] == "locked_test", "development_fold"] == -1).all():
+                raise AssertionError("locked_test rows must have development_fold == -1!")
+            if not (sa_df.loc[sa_df["split_role"] == "excluded", "development_fold"] == -1).all():
+                raise AssertionError("excluded rows must have development_fold == -1!")
+            if not (sa_df.loc[sa_df["split_role"].isin(["train", "validation"]), "development_fold"] >= 0).all():
+                raise AssertionError("train/validation rows must have development_fold >= 0!")
+        if not sg_df.empty and (sg_df["split_eligible"] & sg_df["oversized_component_flag"]).any():
+            raise AssertionError("grouping_infeasible: oversized split_eligible group present!")
 
         LOGGER.info("Stage 6 verify-only passed (%d assigned rows, %d split groups).", len(sa_df), len(sg_df))
         return {"status": "verified", "instances": len(sa_df), "split_groups": len(sg_df)}
@@ -223,7 +235,9 @@ def run_stage6(
             for t in [x for x in str(by_id[m].get("mapped_targets_positive") or "").split(";") if x]:
                 t_counts_grp[t] += 1
 
-        all_perm = all(str(by_id[m]["formal_use_status"]) == "permitted" for m in m_sorted)
+        site_counts = Counter(str(by_id[m].get("source_site") or "unknown") for m in m_sorted)
+        dom_site = sorted(site_counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+        all_perm = all(str(by_id[m]["formal_use_status"]) in set(config.formal_use.allowed_statuses_for_formal_splits) for m in m_sorted)
         all_elig = all(bool(by_id[m]["model_eligible"]) for m in m_sorted)
         has_conflict = any(
             bool(by_id[m].get("cross_class_conflict")) or bool(by_id[m].get("has_label_conflict")) for m in m_sorted
@@ -268,7 +282,7 @@ def run_stage6(
             "exclusion_reason": ";".join(excl_reasons),
         }
         sg_rows.append(row_dict)
-        sg_info[sg_id] = {**row_dict, "members": m_sorted, "targets": set(t_counts_grp.keys())}
+        sg_info[sg_id] = {**row_dict, "members": m_sorted, "targets": set(t_counts_grp.keys()), "dominant_source_site": dom_site}
 
     sg_df = pd.DataFrame(sg_rows, columns=[f.name for f in SPLIT_GROUPS_SCHEMA]).sort_values("split_group_id").reset_index(drop=True)
     write_parquet(sg_df, output_resolved / "policy/split_groups.parquet", schema=SPLIT_GROUPS_SCHEMA)
@@ -334,18 +348,20 @@ def run_stage6(
         )
         raise RuntimeError("Stage 6 freeze gate blocked: " + "; ".join(blockers))
 
-    # Deterministic stratified split assignment at split_group_id granularity
+    # Deterministic per-stratum (target signature x source site) split allocation at split_group_id granularity.
     rng = random.Random(int(sp.random_seed))
     fracs = {
         "train": float(sp.train_fraction),
         "validation": float(sp.validation_fraction),
         "locked_test": float(sp.locked_test_fraction),
     }
+    active_roles = tuple(r for r in ("train", "validation", "locked_test") if fracs[r] > 0.0)
+    if not active_roles:
+        raise RuntimeError("Stage 6 split fractions must assign positive share to at least one role.")
 
-    # Group eligible split_groups by target signature for balanced allocation
-    strata: dict[str, list[str]] = defaultdict(list)
+    strata: dict[tuple[str, str], list[str]] = defaultdict(list)
     for sg_id in sorted(eligible_sgs):
-        key = sg_info[sg_id]["dominant_targets"]
+        key = (str(sg_info[sg_id]["dominant_targets"]), str(sg_info[sg_id]["dominant_source_site"]))
         strata[key].append(sg_id)
 
     sg_role: dict[str, str] = {}
@@ -355,17 +371,25 @@ def run_stage6(
     for key in sorted(strata.keys()):
         grp_list = list(strata[key])
         rng.shuffle(grp_list)
-        # Allocate groups greedily to whichever role is furthest below its target instance share
+        # Allocate larger components first (preserving shuffled tie-breaking) to reduce overshoot.
+        grp_list.sort(key=lambda sg: sg_info[sg]["member_count"], reverse=True)
+        stratum_total = max(1, sum(sg_info[sg]["member_count"] for sg in grp_list))
+        stratum_role_counts: Counter[str] = Counter()
         for sg_id in grp_list:
             m_cnt = sg_info[sg_id]["member_count"]
             best_role = max(
-                ("train", "validation", "locked_test"),
-                key=lambda r: (fracs[r] * total_elig_inst - role_counts[r], r == "train"),
+                active_roles,
+                key=lambda r: (
+                    fracs[r] * stratum_total - stratum_role_counts[r],
+                    fracs[r] * total_elig_inst - role_counts[r],
+                    r == "train",
+                ),
             )
             sg_role[sg_id] = best_role
+            stratum_role_counts[best_role] += m_cnt
             role_counts[best_role] += m_cnt
 
-    # Assign target-stratified grouped development folds for train + validation groups
+    # Assign target/source-stratified grouped development folds for train + validation groups
     k_folds = int(sp.development_fold_count)
     sg_fold: dict[str, int] = {}
     fold_cursor = 0
@@ -454,24 +478,50 @@ def run_stage6(
     write_parquet(sa_df, output_resolved / "policy/split_assignments.parquet", schema=SPLIT_ASSIGNMENTS_SCHEMA)
     write_parquet(cc_df, output_resolved / "facts/cross_split_candidates.parquet", schema=CROSS_SPLIT_CANDIDATES_SCHEMA)
 
-    # Check per-target support feasibility across split roles
+    # Check per-target and per-source support feasibility across split roles
     feas_lines = [
         "# BioCASE Stage 6 Grouping & Split Feasibility Report",
         "",
-        "| Target | Train Groups | Val Groups | Locked-Test Groups | Feasible |",
+        "## Per-Target Role Balance",
+        "",
+        "| Target | Train Groups (Inst) | Val Groups (Inst) | Locked-Test Groups (Inst) | Feasible |",
         "|---|---:|---:|---:|---|",
     ]
     infeasible_targets: list[str] = []
     for t in config.labels.target_ids:
         rc_t: Counter[str] = Counter()
+        ri_t: Counter[str] = Counter()
         for sg_id in eligible_sgs:
             if t in sg_info[sg_id]["targets"]:
-                rc_t[sg_role[sg_id]] += 1
-        ok_t = rc_t["train"] > 0 and rc_t["validation"] > 0 and rc_t["locked_test"] > 0
+                r_name = sg_role[sg_id]
+                rc_t[r_name] += 1
+                ri_t[r_name] += sg_info[sg_id]["member_count"]
+        ok_t = all((rc_t[r] > 0) for r in active_roles)
         if not ok_t:
             infeasible_targets.append(t)
         feas_lines.append(
-            f"| `{t}` | {rc_t['train']} | {rc_t['validation']} | {rc_t['locked_test']} | `{ok_t}` |"
+            f"| `{t}` | {rc_t['train']} ({ri_t['train']}) | {rc_t['validation']} ({ri_t['validation']}) | {rc_t['locked_test']} ({ri_t['locked_test']}) | `{ok_t}` |"
+        )
+    feas_lines.extend(
+        [
+            "",
+            "## Per-Source Site Role Balance",
+            "",
+            "| Source Site | Train Groups (Inst) | Val Groups (Inst) | Locked-Test Groups (Inst) |",
+            "|---|---:|---:|---:|",
+        ]
+    )
+    all_sites = sorted({str(sg_info[sg_id]["dominant_source_site"]) for sg_id in eligible_sgs})
+    for ssite in all_sites:
+        sc_t: Counter[str] = Counter()
+        si_t: Counter[str] = Counter()
+        for sg_id in eligible_sgs:
+            if sg_info[sg_id]["dominant_source_site"] == ssite:
+                r_name = sg_role[sg_id]
+                sc_t[r_name] += 1
+                si_t[r_name] += sg_info[sg_id]["member_count"]
+        feas_lines.append(
+            f"| `{ssite}` | {sc_t['train']} ({si_t['train']}) | {sc_t['validation']} ({si_t['validation']}) | {sc_t['locked_test']} ({si_t['locked_test']}) |"
         )
     atomic_write_text(output_resolved / "reports/grouping_feasibility_report.md", "\n".join(feas_lines) + "\n")
 

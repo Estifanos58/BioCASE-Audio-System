@@ -1272,3 +1272,48 @@ def test_cli_rejects_non_positive_batch_size_and_workers(tmp_path: Path) -> None
     assert res_b.exit_code != 0
     res_w = runner.invoke(cli_main, ["run", "--config", str(cfg_path), "--workers", "-2"])
     assert res_w.exit_code != 0
+
+
+def test_stage3_source_recordings_unique_with_duplicates_and_shared_source_id(tmp_path: Path) -> None:
+    ds_root = tmp_path / "dataset"
+    out_root = tmp_path / "out"
+
+    # Two exact byte duplicates (same content_id -> same fallback recording_id)
+    f_a = ds_root / "others/other_birds_001.wav"
+    f_b = ds_root / "others/other_birds_002.wav"
+    _write_sine_wav(f_a, sr=16000, dur_s=0.3, amp=0.3)
+    f_b.write_bytes(f_a.read_bytes())
+
+    # Two XC files sharing the same source_recording_id (same recording_id), one verified via external manifest
+    f_xc1 = ds_root / "common_bulbul/bulbul__xc__XC5001.wav"
+    f_xc2 = ds_root / "common_bulbul/bulbul__xc__XC5001_copy.wav"
+    _write_sine_wav(f_xc1, sr=32000, dur_s=0.3, amp=0.25)
+    _write_sine_wav(f_xc2, sr=32000, dur_s=0.3, amp=0.45)
+
+    ext_manifest = tmp_path / "ext.csv"
+    ext_manifest.write_text(
+        "relative_path,source_site,source_dataset,source_recording_id,formal_use_status\n"
+        "common_bulbul/bulbul__xc__XC5001.wav,xeno-canto,xeno-canto,XC5001,permitted\n"
+        "common_bulbul/bulbul__xc__XC5001_copy.wav,xeno-canto,xeno-canto,XC5001,permitted\n",
+        encoding="utf-8",
+    )
+
+    cfg, raw, ch = _make_config(ds_root, out_root)
+    raw["paths"]["external_provenance_manifest"] = str(ext_manifest)
+    cfg = DatasetConfig.model_validate(raw)
+    ch = compute_config_hash(raw)
+
+    run_stage0(cfg, raw, run_id="rdup")
+    run_stage1(cfg, run_id="rdup", config_hash=ch)
+    run_stage2(cfg, run_id="rdup", config_hash=ch, batch_size=10, max_workers=1)
+    s3 = run_stage3(cfg, run_id="rdup", config_hash=ch)
+    assert s3["total_audio_instances"] == 4
+    assert s3["unique_source_recordings"] == 2
+    assert run_stage3(cfg, run_id="rdup", config_hash=ch, verify_only=True)["status"] == "verified"
+
+    sm_df = pd.read_parquet(out_root / "facts/source_metadata.parquet")
+    sr_df = pd.read_parquet(out_root / "facts/source_recordings.parquet")
+    assert len(sm_df) == 4
+    assert len(sr_df) == 2
+    assert sr_df["recording_id"].is_unique
+    assert set(sm_df["recording_id"]) == set(sr_df["recording_id"])

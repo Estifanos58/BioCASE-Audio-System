@@ -148,12 +148,13 @@ SILVER_WINDOW_LABELS_SCHEMA = pa.schema(
 def _load_localized_annotations(
     manifest_path: str | None,
     files_df: pd.DataFrame,
+    config: DatasetConfig | None = None,
 ) -> dict[tuple[str, str], list[tuple[float, float, str, str]]]:
     """Load optional human-localized interval annotations indexed by (instance_id, target_id)."""
     out: dict[tuple[str, str], list[tuple[float, float, str, str]]] = defaultdict(list)
     if not manifest_path:
         return out
-    p = Path(manifest_path)
+    p = config.resolve_configured_path(manifest_path) if config is not None else Path(manifest_path)
     if not p.exists():
         raise FileNotFoundError(f"paths.localized_annotations_manifest not found: {p}")
 
@@ -235,6 +236,28 @@ def run_stage10(
         swl_df = verify_parquet_schema(
             output_resolved / "policy/silver_window_labels.parquet", SILVER_WINDOW_LABELS_SCHEMA
         )
+        allowed_statuses = set(config.formal_use.allowed_statuses_for_formal_splits)
+        formal_roles = set(config.splits.roles)
+        if not idx_df.empty:
+            if not idx_df["window_id"].is_unique:
+                raise AssertionError("evaluation_window_index.parquet window_id PK is not unique!")
+            if idx_df["is_padded"].any():
+                raise AssertionError("evaluation_window_index.parquet contains padded windows!")
+            if not idx_df["formal_use_status"].isin(allowed_statuses).all():
+                raise AssertionError("evaluation_window_index.parquet contains non-permitted recordings!")
+            if not idx_df["split_role"].isin(formal_roles).all():
+                raise AssertionError("evaluation_window_index.parquet contains excluded/non-formal recordings!")
+        if not wtl_df.empty and not wtl_df["target_label_id"].is_unique:
+            raise AssertionError("window_target_labels.parquet target_label_id PK is not unique!")
+        if not swl_df.empty and not swl_df["silver_label_id"].is_unique:
+            raise AssertionError("silver_window_labels.parquet silver_label_id PK is not unique!")
+        if not el_df.empty:
+            bad_el = el_df[
+                el_df["is_eligible"]
+                & ((~el_df["formal_use_status"].isin(allowed_statuses)) | (~el_df["split_role"].isin(formal_roles)))
+            ]
+            if not bad_el.empty:
+                raise AssertionError("window_eligibility.parquet marks non-permitted or excluded recordings eligible!")
         return {
             "status": "verified",
             "eligibility_rows": len(el_df),
@@ -287,7 +310,7 @@ def run_stage10(
     conc_df = pd.read_parquet(output_resolved / "facts/model_concordance.parquet")
     act_df = pd.read_parquet(output_resolved / "facts/activity_intervals.parquet")
 
-    loc_anns = _load_localized_annotations(config.paths.localized_annotations_manifest, audio_df)
+    loc_anns = _load_localized_annotations(config.paths.localized_annotations_manifest, audio_df, config=config)
 
     rid_by_iid = {str(r.instance_id): str(r.recording_id) for r in sm_df.itertuples(index=False)}
     sa_by_iid = {str(r["instance_id"]): r for r in sa_df.to_dict(orient="records")}
@@ -362,16 +385,23 @@ def run_stage10(
     swl_rows: list[dict[str, Any]] = []
     silv_cfg = config.labels.silver_window_policy
 
+    allowed_statuses = set(config.formal_use.allowed_statuses_for_formal_splits)
+    formal_roles = set(config.splits.roles)
     audio_iids = sorted(audio_df["instance_id"].astype(str).tolist())
     for iid in audio_iids:
         sa = sa_by_iid[iid]
         rid = rid_by_iid[iid]
         split_role = str(sa["split_role"])
         formal_status = str(sa["formal_use_status"])
+        is_formal_permitted = (formal_status in allowed_statuses) and (split_role in formal_roles)
         dur_32, path_32, status_32 = can_32_by_iid.get(iid, (0.0, "", "missing_32k"))
         path_16 = can_16_by_iid.get(iid, "")
 
-        common_elig_all_student = status_32 == "ok" and all((dur_32 + 1e-9) >= wl for wl in student_lengths)
+        common_elig_all_student = (
+            is_formal_permitted
+            and status_32 == "ok"
+            and all((dur_32 + 1e-9) >= wl for wl in student_lengths)
+        )
 
         bag_q = bag_by_pair.get((iid, "red_billed_quelea"), "unknown")
         bag_w = bag_by_pair.get((iid, "village_weaver"), "unknown")
@@ -388,7 +418,13 @@ def run_stage10(
 
         for wl, is_teacher in all_view_lengths:
             hop_s = round(wl * hop_frac, 6)
-            if status_32 != "ok":
+            if formal_status not in allowed_statuses:
+                elig = False
+                reason = f"non_permitted_formal_use:{formal_status}"
+            elif split_role not in formal_roles:
+                elig = False
+                reason = f"split_role_{split_role}"
+            elif status_32 != "ok":
                 elig = False
                 reason = f"canonical_audio_{status_32}"
             elif dur_32 + 1e-9 < wl:
@@ -707,10 +743,17 @@ def run_stage10(
         swl_df, output_resolved / "policy/silver_window_labels.parquet", schema=SILVER_WINDOW_LABELS_SCHEMA
     )
 
+    formal_permitted_iids = int(
+        el_df.loc[
+            el_df["formal_use_status"].isin(allowed_statuses) & el_df["split_role"].isin(formal_roles),
+            "instance_id",
+        ].nunique()
+    ) if len(el_df) else 0
     rep_lines = [
         "# BioCASE Stage 10 Fixed-Hop Window Eligibility & Coverage Report",
         "",
         f"- **No-Padding Rule:** Student windows require `canonical_32k_duration_s >= window_length_s` (no zero-padding/tiling).",
+        f"- **Formal-Split Permitted Rule:** Excluded and non-permitted recordings are ineligible (`evaluation_window_index` contains only `permitted` recordings in formal split roles: {formal_permitted_iids} / {len(audio_iids)} instances).",
         f"- **Common-Eligible Instances Across All Student Lengths ({student_lengths}):** {int(el_df[el_df['common_eligible_all_student_lengths']].groupby('instance_id').ngroups) if len(el_df) else 0} / {len(audio_iids)}",
         f"- **Total Generated Windows (Student + Teacher Views):** {len(idx_df)}",
         f"- **Localized Human Window Truths (`loss_mask=1`):** {int((wtl_df['loss_mask'] == 1).sum()) if len(wtl_df) else 0}",

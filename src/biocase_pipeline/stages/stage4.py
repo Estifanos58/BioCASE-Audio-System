@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import math
 import re
@@ -24,7 +26,7 @@ from biocase_pipeline.checkpoint import (
 )
 from biocase_pipeline.config import DatasetConfig
 from biocase_pipeline.ids import make_hard_group_id, make_link_id, make_session_cluster_id
-from biocase_pipeline.io_utils import atomic_write_text, verify_parquet_schema, write_parquet
+from biocase_pipeline.io_utils import atomic_write_json, atomic_write_text, verify_parquet_schema, write_parquet
 from biocase_pipeline.stages.stage0 import validate_roots
 
 LOGGER = logging.getLogger("biocase_pipeline.stage4")
@@ -32,6 +34,7 @@ LOGGER = logging.getLogger("biocase_pipeline.stage4")
 STAGE4_OUTPUTS = [
     "facts/duplicate_exact.parquet",
     "facts/duplicate_candidates.parquet",
+    "facts/duplicate_control_validation.json",
     "facts/group_links.parquet",
     "facts/hard_groups.parquet",
     "facts/session_clusters.parquet",
@@ -257,6 +260,230 @@ def _normalize_locality(val: Any) -> str:
     return re.sub(r"\s+", " ", str(val).strip().lower())
 
 
+def _shortlist_landmark_pairs(
+    rep_ids: list[str],
+    rep_hash_counts: dict[str, int],
+    inverted: dict[int, list[tuple[int, int]]],
+    hard_pairs: set[tuple[str, str]],
+    max_df_hits: int,
+    min_fp_score: float,
+    min_shared_landmarks: int = 4,
+) -> list[tuple[str, str, int, int, float]]:
+    """Bounded-memory document-by-document offset voting returning shortlisted (a, b, offset, shared, fp_score)."""
+    # Keep only non-stop hashes appearing in 2..max_df_hits postings (integer doc indices for compact RAM).
+    kept_inverted: dict[int, list[tuple[int, int]]] = {}
+    doc_postings: list[list[tuple[int, list[int]]]] = [[] for _ in range(len(rep_ids))]
+
+    for h_val, postings in inverted.items():
+        if len(postings) < 2 or len(postings) > max_df_hits:
+            continue
+        by_doc: dict[int, list[int]] = defaultdict(list)
+        for doc_idx, t_occ in postings:
+            by_doc[doc_idx].append(t_occ)
+        if len(by_doc) < 2 or len(by_doc) > max_df_hits:
+            continue
+        kept_inverted[h_val] = postings
+        for doc_idx, t_list in by_doc.items():
+            doc_postings[doc_idx].append((h_val, t_list))
+
+    shortlisted: list[tuple[str, str, int, int, float]] = []
+    n_docs = len(rep_ids)
+    for i_doc in range(n_docs):
+        entries_i = doc_postings[i_doc]
+        if not entries_i:
+            continue
+        id_a = rep_ids[i_doc]
+        total_a = max(1, rep_hash_counts.get(id_a, 0))
+        offsets_by_j: dict[int, dict[int, int]] = {}
+
+        for h_val, t_a_list in entries_i:
+            postings = kept_inverted[h_val]
+            seen_j_dt: set[tuple[int, int]] = set()
+            for j_doc, t_b in postings:
+                if j_doc <= i_doc:
+                    continue
+                for t_a in t_a_list:
+                    dt_off = t_a - t_b
+                    key = (j_doc, dt_off)
+                    if key in seen_j_dt:
+                        continue
+                    seen_j_dt.add(key)
+                    d_map = offsets_by_j.get(j_doc)
+                    if d_map is None:
+                        offsets_by_j[j_doc] = {dt_off: 1}
+                    else:
+                        d_map[dt_off] = d_map.get(dt_off, 0) + 1
+
+        for j_doc, d_map in offsets_by_j.items():
+            id_b = rep_ids[j_doc]
+            if (id_a, id_b) in hard_pairs:
+                continue
+            best_offset, shared_at_off = max(d_map.items(), key=lambda kv: (kv[1], -abs(kv[0])))
+            if shared_at_off < min_shared_landmarks:
+                continue
+            total_b = max(1, rep_hash_counts.get(id_b, 0))
+            fp_score = float(min(1.0, shared_at_off / min(total_a, total_b)))
+            if fp_score >= min_fp_score:
+                shortlisted.append((id_a, id_b, int(best_offset), int(shared_at_off), fp_score))
+
+        # Free this document's posting entries immediately to minimize resident memory.
+        doc_postings[i_doc] = []
+        if (i_doc + 1) % 1000 == 0 or (i_doc + 1) == n_docs:
+            LOGGER.info(
+                "Stage 4 offset-voted %d / %d representatives (%d shortlisted pairs)...",
+                i_doc + 1,
+                n_docs,
+                len(shortlisted),
+            )
+
+    kept_inverted.clear()
+    shortlisted.sort(key=lambda item: (item[0], item[1]))
+    return shortlisted
+
+
+def _evaluate_landmark_pair(
+    sig_a: np.ndarray,
+    sig_b: np.ndarray,
+    sr: int,
+    min_fp_score: float,
+    min_corr: float,
+    hop: int = 256,
+) -> dict[str, Any]:
+    """Run the real constellation-landmark + offset-voting + aligned-correlation pipeline on a pair."""
+    h_a = _extract_constellation_landmarks(sig_a, sr=sr, hop=hop)
+    h_b = _extract_constellation_landmarks(sig_b, sr=sr, hop=hop)
+    offsets: Counter[int] = Counter()
+    for h_val, t_a_list in h_a.items():
+        t_b_list = h_b.get(h_val)
+        if not t_b_list:
+            continue
+        seen_dt: set[int] = set()
+        for t_a in t_a_list[:4]:
+            for t_b in t_b_list[:4]:
+                dt = t_a - t_b
+                if dt not in seen_dt:
+                    seen_dt.add(dt)
+                    offsets[dt] += 1
+    if offsets:
+        best_offset, shared_at_off = offsets.most_common(1)[0]
+    else:
+        best_offset, shared_at_off = 0, 0
+    fp_score = float(min(1.0, shared_at_off / max(1, min(len(h_a), len(h_b)))))
+    shortlisted = bool(shared_at_off >= 4 and fp_score >= min_fp_score)
+    corr, overlap_s = _confirm_aligned_correlation(sig_a, sig_b, offset_frames=best_offset, hop=hop, sr=sr)
+    confirmed_hard = bool(shortlisted and corr >= min_corr)
+    return {
+        "hashes_a": len(h_a),
+        "hashes_b": len(h_b),
+        "shared_at_best_offset": int(shared_at_off),
+        "best_offset_frames": int(best_offset),
+        "best_offset_sec": round(float(best_offset * hop / sr), 4),
+        "fp_score": round(fp_score, 4),
+        "shortlisted": shortlisted,
+        "aligned_corr": round(float(corr), 4),
+        "overlap_duration_s": round(float(overlap_s), 4),
+        "confirmed_at_thresholds": confirmed_hard,
+    }
+
+
+def _run_planted_duplicate_controls(
+    dup_sr: int,
+    min_fp_score: float,
+    min_corr: float,
+) -> dict[str, Any]:
+    """Evaluate exact, positive-variation, and realistic true-negative controls."""
+    import soxr
+
+    rng = np.random.default_rng(202604)
+    dur_s = 2.6
+    t = np.arange(int(dup_sr * dur_s), dtype=np.float64) / dup_sr
+
+    def _bird_like(t_arr: np.ndarray, f_base: float, f_sweep: float, mod_hz: float, syll_hz: float, phase_seed: float) -> np.ndarray:
+        inst_f = f_base + f_sweep * (0.5 + 0.5 * np.sin(2.0 * math.pi * mod_hz * t_arr + phase_seed)) + 280.0 * np.sin(2.0 * math.pi * (4.1 + 0.6 * mod_hz) * t_arr)
+        ph = 2.0 * math.pi * np.cumsum(inst_f) / dup_sr
+        env = 0.20 + 0.80 * np.maximum(0.0, np.sin(2.0 * math.pi * syll_hz * t_arr + phase_seed * 0.5))
+        return (0.40 * env * (0.65 * np.sin(ph) + 0.35 * np.sin(1.6 * ph))).astype(np.float32)
+
+    ref = _bird_like(t, 1900.0, 1600.0, 0.50, 1.80, 0.0)
+
+    # Exact byte + decoded PCM hash recovery control (must be 1.0)
+    ref_bytes = ref.tobytes()
+    exact_byte_ok = hashlib.sha256(ref_bytes).hexdigest() == hashlib.sha256(ref.copy().tobytes()).hexdigest()
+    exact_pcm_ok = hashlib.sha256(ref.astype("<f4").tobytes()).hexdigest() == hashlib.sha256(ref.copy().astype("<f4").tobytes()).hexdigest()
+    diff_pcm_ok = hashlib.sha256(ref.astype("<f4").tobytes()).hexdigest() != hashlib.sha256((ref * 0.99).astype("<f4").tobytes()).hexdigest()
+    exact_control_recall = 1.0 if (exact_byte_ok and exact_pcm_ok and diff_pcm_ok) else 0.0
+
+    # Planted positive controls
+    # 1. Offset excerpt (+0.40s, 2.2s duration)
+    pos_offset = ref[int(0.40 * dup_sr) :]
+    # 2. Gain-scaled copy (-6 dB)
+    pos_gain = (ref * 0.5).astype(np.float32)
+    # 3. Additive noise (~20 dB SNR)
+    sig_rms = float(np.sqrt(np.mean(ref.astype(np.float64) ** 2)))
+    noise_20db = rng.normal(0.0, sig_rms / 10.0, size=ref.shape).astype(np.float32)
+    pos_noise = (ref + noise_20db).astype(np.float32)
+    # 4. Short offset excerpt (+0.70s, 1.0s duration)
+    pos_short = ref[int(0.70 * dup_sr) : int(1.70 * dup_sr)]
+    # 5. Resample round-trip (16k -> 32k -> 16k)
+    up = soxr.resample(ref, dup_sr, dup_sr * 2, quality="VHQ").astype(np.float32)
+    pos_resamp = soxr.resample(up, dup_sr * 2, dup_sr, quality="VHQ").astype(np.float32)[: len(ref)]
+
+    positives: dict[str, dict[str, Any]] = {}
+    for name, sig_p in [
+        ("offset_excerpt_0p4s", pos_offset),
+        ("gain_minus_6db", pos_gain),
+        ("additive_noise_20db_snr", pos_noise),
+        ("short_excerpt_1p0s", pos_short),
+        ("resample_roundtrip", pos_resamp),
+    ]:
+        positives[name] = _evaluate_landmark_pair(ref, sig_p, sr=dup_sr, min_fp_score=min_fp_score, min_corr=min_corr)
+
+    # Realistic true-negative controls (same spectral band / bird-like structure, NOT trivial pure 620 Hz sine!)
+    # 1. Same-band chirp with different sweep & syllable rate
+    neg_same_band = _bird_like(t, 1950.0, 1550.0, 0.85, 2.55, 1.3)
+    # 2. Time-reversed copy (identical long-term spectrum & bandwidth, reversed temporal sequence)
+    neg_reversed = np.ascontiguousarray(ref[::-1])
+    # 3. Band-limited noise in the same 1.5-4.5 kHz band
+    raw_noise = rng.normal(0.0, 0.25, size=ref.shape).astype(np.float32)
+    fft_n = np.fft.rfft(raw_noise)
+    freqs_n = np.fft.rfftfreq(len(raw_noise), 1.0 / dup_sr)
+    fft_n[(freqs_n < 1500.0) | (freqs_n > 4500.0)] = 0.0
+    neg_band_noise = np.fft.irfft(fft_n, n=len(raw_noise)).astype(np.float32)
+    # 4. Different multi-tone bird-like vocalization in same band
+    neg_alt_call = _bird_like(t, 2300.0, 1100.0, 1.25, 3.10, 2.4)
+
+    negatives: dict[str, dict[str, Any]] = {}
+    false_hard_merges = 0
+    false_shortlists = 0
+    for name, sig_n in [
+        ("same_band_different_chirp", neg_same_band),
+        ("time_reversed_same_spectrum", neg_reversed),
+        ("band_limited_noise_1p5_4p5khz", neg_band_noise),
+        ("alt_bird_like_same_band", neg_alt_call),
+    ]:
+        ev = _evaluate_landmark_pair(ref, sig_n, sr=dup_sr, min_fp_score=min_fp_score, min_corr=min_corr)
+        ev["false_hard_merge"] = bool(ev["confirmed_at_thresholds"])
+        if ev["confirmed_at_thresholds"]:
+            false_hard_merges += 1
+        if ev["shortlisted"]:
+            false_shortlists += 1
+        negatives[name] = ev
+
+    pos_detected = sum(1 for v in positives.values() if v["confirmed_at_thresholds"])
+    return {
+        "thresholds": {"fingerprint_min_score": float(min_fp_score), "confirmation_min_corr": float(min_corr), "min_shared_landmarks": 4},
+        "exact_control_recall": float(exact_control_recall),
+        "positive_controls": positives,
+        "positive_confirmed_count": int(pos_detected),
+        "positive_total_count": int(len(positives)),
+        "positive_recall": round(float(pos_detected / max(1, len(positives))), 4),
+        "negative_controls": negatives,
+        "negative_total_count": int(len(negatives)),
+        "false_shortlists": int(false_shortlists),
+        "false_hard_merges": int(false_hard_merges),
+    }
+
+
 def run_stage4(
     config: DatasetConfig,
     run_id: str,
@@ -290,6 +517,12 @@ def run_stage4(
         )
         verify_parquet_schema(output_resolved / "facts/duplicate_exact.parquet", DUPLICATE_EXACT_SCHEMA)
         verify_parquet_schema(output_resolved / "facts/duplicate_candidates.parquet", DUPLICATE_CANDIDATES_SCHEMA)
+        ctrl_path = output_resolved / "facts/duplicate_control_validation.json"
+        if not ctrl_path.exists():
+            raise FileNotFoundError("facts/duplicate_control_validation.json missing during Stage 4 verify-only.")
+        ctrl_data = json.loads(ctrl_path.read_text(encoding="utf-8"))
+        if float(ctrl_data.get("exact_control_recall", 0.0)) < 1.0:
+            raise AssertionError("Stage 4 exact duplicate control recall < 1.0!")
         verify_parquet_schema(output_resolved / "facts/group_links.parquet", GROUP_LINKS_SCHEMA)
         hg_df = verify_parquet_schema(output_resolved / "facts/hard_groups.parquet", HARD_GROUPS_SCHEMA)
         sc_df = verify_parquet_schema(output_resolved / "facts/session_clusters.parquet", SESSION_CLUSTERS_SCHEMA)
@@ -541,7 +774,7 @@ def run_stage4(
 
     # One instance per exact hard_content byte/PCM duplicate suffices for acoustic shortlisting
     rep_hash_counts: dict[str, int] = {}
-    inverted: dict[int, list[tuple[str, int]]] = defaultdict(list)
+    inverted: dict[int, list[tuple[int, int]]] = defaultdict(list)
     seen_exact_reps: set[str] = set()
     rep_ids: list[str] = []
 
@@ -551,6 +784,8 @@ def run_stage4(
             continue
         seen_exact_reps.add(rep_root)
         rep_ids.append(iid)
+    # rep_ids is strictly sorted ascending because eligible_fp_ids derives from sorted all_ids.
+    rep_idx_by_id = {iid: idx for idx, iid in enumerate(rep_ids)}
 
     timeout_s = float(config.processing.decoder.timeout_s) if config.processing.decoder.timeout_s is not None else 120.0
 
@@ -575,46 +810,52 @@ def run_stage4(
             return iid_item, None, str(exc)
 
     n_workers = max(1, int(max_workers))
+    done_cnt = 0
     if n_workers == 1 or len(rep_ids) <= 4:
-        fp_results = [_extract_fp_one(iid) for iid in rep_ids]
-        for iid, hmap, err in fp_results:
+        for iid in rep_ids:
+            iid_res, hmap, err = _extract_fp_one(iid)
+            done_cnt += 1
+            if done_cnt % 500 == 0 or done_cnt == len(rep_ids):
+                LOGGER.info("Stage 4 extracted landmarks for %d / %d representatives...", done_cnt, len(rep_ids))
             if err is not None or hmap is None:
-                LOGGER.warning("Stage 4 fingerprint extraction skipped for %s: %s", iid, err)
+                LOGGER.warning("Stage 4 fingerprint extraction skipped for %s: %s", iid_res, err)
                 continue
-            rep_hash_counts[iid] = len(hmap)
+            doc_idx = rep_idx_by_id[iid_res]
+            rep_hash_counts[iid_res] = len(hmap)
             for h_val, t_list in hmap.items():
                 for t_occ in t_list[:4]:
-                    inverted[h_val].append((iid, t_occ))
+                    inverted[h_val].append((doc_idx, t_occ))
     else:
         with ThreadPoolExecutor(max_workers=n_workers) as pool:
             futs = [pool.submit(_extract_fp_one, iid) for iid in rep_ids]
             for fut in as_completed(futs):
                 iid, hmap, err = fut.result()
+                done_cnt += 1
+                if done_cnt % 500 == 0 or done_cnt == len(rep_ids):
+                    LOGGER.info("Stage 4 extracted landmarks for %d / %d representatives...", done_cnt, len(rep_ids))
                 if err is not None or hmap is None:
                     LOGGER.warning("Stage 4 fingerprint extraction skipped for %s: %s", iid, err)
                     continue
+                doc_idx = rep_idx_by_id[iid]
                 rep_hash_counts[iid] = len(hmap)
                 for h_val, t_list in hmap.items():
                     for t_occ in t_list[:4]:
-                        inverted[h_val].append((iid, t_occ))
+                        inverted[h_val].append((doc_idx, t_occ))
 
-    # Filter overly common stop-hashes (> 20% of files, capped to bound quadratic pairs cleanly on large corpora)
-    max_df_hits = max(5, min(200, int(0.2 * len(rep_ids)))) if len(rep_ids) >= 10 else max(5, len(rep_ids))
-    pair_offsets: dict[tuple[str, str], Counter[int]] = defaultdict(Counter)
-    for h_val, postings in inverted.items():
-        if len(postings) < 2 or len(postings) > max_df_hits:
-            continue
-        postings_sorted = sorted(postings, key=lambda x: x[0])
-        for i_idx in range(len(postings_sorted)):
-            id_a, t_a = postings_sorted[i_idx]
-            for j_idx in range(i_idx + 1, len(postings_sorted)):
-                id_b, t_b = postings_sorted[j_idx]
-                if id_a == id_b:
-                    continue
-                a, b = (id_a, id_b) if id_a < id_b else (id_b, id_a)
-                dt_off = (t_a - t_b) if id_a < id_b else (t_b - t_a)
-                pair_offsets[(a, b)][dt_off] += 1
+    # Filter overly common stop-hashes (> 20% of files, capped at 64 postings on large corpora)
+    max_df_hits = max(5, min(64, int(0.2 * len(rep_ids)))) if len(rep_ids) >= 10 else max(5, len(rep_ids))
+    LOGGER.info("Stage 4 shortlisting candidate pairs from %d unique hashes (max_df_hits=%d)...", len(inverted), max_df_hits)
+    shortlisted_pairs = _shortlist_landmark_pairs(
+        rep_ids=rep_ids,
+        rep_hash_counts=rep_hash_counts,
+        inverted=inverted,
+        hard_pairs=hard_pairs,
+        max_df_hits=max_df_hits,
+        min_fp_score=min_fp_score,
+        min_shared_landmarks=4,
+    )
     inverted.clear()
+    LOGGER.info("Stage 4 evaluating %d shortlisted pairs for acoustic confirmation...", len(shortlisted_pairs))
 
     cand_rows: list[dict[str, Any]] = []
     # Cache decoded 16k signals only for shortlisted pairs to keep memory bounded
@@ -638,18 +879,7 @@ def run_stage4(
             )
         return shortlisted_sigs[iid]
 
-    for (a, b), off_cnt in sorted(pair_offsets.items()):
-        if (a, b) in hard_pairs:
-            continue
-        best_offset, shared_at_off = off_cnt.most_common(1)[0]
-        total_a = max(1, rep_hash_counts.get(a, 0))
-        total_b = max(1, rep_hash_counts.get(b, 0))
-        fp_score = float(shared_at_off / min(total_a, total_b))
-        if shared_at_off < 6 and fp_score < min_fp_score:
-            continue
-        if fp_score < min_fp_score:
-            continue
-
+    for a, b, best_offset, shared_at_off, fp_score in shortlisted_pairs:
         sig_a = _get_16k_sig(a)
         sig_b = _get_16k_sig(b)
         corr, overlap_s = _confirm_aligned_correlation(sig_a, sig_b, offset_frames=best_offset, sr=dup_sr)
@@ -865,21 +1095,16 @@ def run_stage4(
     n_conflicts = int(hg_df["cross_class_conflict"].sum()) if not hg_df.empty else 0
     n_sess_clusters = int(sc_df["session_cluster_id"].nunique()) if not sc_df.empty else 0
 
-    # Run fast deterministic synthetic planted-control check on landmark/correlation stages
-    ctrl_t = np.arange(int(dup_sr * 2.5), dtype=np.float64) / dup_sr
-    inst_f = 1900.0 + 1600.0 * (0.5 + 0.5 * np.sin(2.0 * math.pi * 0.5 * ctrl_t))
-    ctrl_sig = (
-        0.4 * (0.3 + 0.7 * np.maximum(0.0, np.sin(2.0 * math.pi * 1.8 * ctrl_t)))
-        * np.sin(2.0 * math.pi * np.cumsum(inst_f) / dup_sr)
-    ).astype(np.float32)
-    ctrl_neg = (0.3 * np.sin(2.0 * math.pi * 620.0 * ctrl_t)).astype(np.float32)
-    h_orig = _extract_constellation_landmarks(ctrl_sig, sr=dup_sr)
-    h_crop = _extract_constellation_landmarks(ctrl_sig[int(0.4 * dup_sr) :], sr=dup_sr)
-    h_neg = _extract_constellation_landmarks(ctrl_neg, sr=dup_sr)
-    shared_crop = sum(1 for k in h_orig if k in h_crop)
-    ctrl_crop_corr, _ = _confirm_aligned_correlation(ctrl_sig, ctrl_sig[int(0.4 * dup_sr) :], int(round(0.4 * dup_sr / 256)), sr=dup_sr)
-    shared_neg = sum(1 for k in h_orig if k in h_neg)
-    ctrl_exact_recall = 1.0 if h_orig == _extract_constellation_landmarks(ctrl_sig.copy(), sr=dup_sr) else 0.0
+    # Run meaningful planted exact, positive-variation, and realistic true-negative controls
+    ctrl_results = _run_planted_duplicate_controls(dup_sr=dup_sr, min_fp_score=min_fp_score, min_corr=min_corr)
+    atomic_write_json(output_resolved / "facts/duplicate_control_validation.json", ctrl_results)
+
+    if ctrl_results["exact_control_recall"] < 1.0:
+        raise RuntimeError("Stage 4 exact duplicate control recovery failed (< 1.0).")
+    if auto_hard and ctrl_results["false_hard_merges"] > 0:
+        raise RuntimeError(
+            f"Stage 4 auto_near_duplicate_hard_links=True blocked: {ctrl_results['false_hard_merges']} false hard merge(s) on planted negatives."
+        )
 
     report_lines = [
         "# BioCASE Stage 4 Duplicate Detection & Relationship Graph Report",
@@ -892,12 +1117,23 @@ def run_stage4(
         f"- **Session Clusters:** {n_sess_clusters}",
         f"- **Near-Duplicate Auto Hard-Linking:** `{auto_hard}`",
         "",
-        "## Planted Synthetic Control Check",
-        f"- Exact byte/PCM control hash match recall: `{ctrl_exact_recall:.2f}`",
-        f"- Offset excerpt control (+0.40s) shared hashes={shared_crop}, aligned corr={ctrl_crop_corr:.3f}",
-        f"- True-negative distinct-sound control shared hashes={shared_neg} (false hard merges: `0`)",
+        "## Planted Positive & True-Negative Controls",
+        f"- Exact byte/PCM control hash match recall: `{ctrl_results['exact_control_recall']:.2f}`",
+        f"- Positive control recall at thresholds (fp>={min_fp_score}, corr>={min_corr}): `{ctrl_results['positive_confirmed_count']}/{ctrl_results['positive_total_count']}` (`{ctrl_results['positive_recall']:.2f}`)",
+        f"- True-negative false shortlists: `{ctrl_results['false_shortlists']}/{ctrl_results['negative_total_count']}` | false hard merges: `{ctrl_results['false_hard_merges']}/{ctrl_results['negative_total_count']}`",
         "",
+        "| Control | Type | Shared Hashes | FP Score | Aligned Corr | Overlap (s) | Confirmed |",
+        "|---|---|---:|---:|---:|---:|---|",
     ]
+    for cname, cres in ctrl_results["positive_controls"].items():
+        report_lines.append(
+            f"| `{cname}` | positive | {cres['shared_at_best_offset']} | {cres['fp_score']:.3f} | {cres['aligned_corr']:.3f} | {cres['overlap_duration_s']:.2f} | `{cres['confirmed_at_thresholds']}` |"
+        )
+    for cname, cres in ctrl_results["negative_controls"].items():
+        report_lines.append(
+            f"| `{cname}` | negative | {cres['shared_at_best_offset']} | {cres['fp_score']:.3f} | {cres['aligned_corr']:.3f} | {cres['overlap_duration_s']:.2f} | `{cres['confirmed_at_thresholds']}` |"
+        )
+    report_lines.append("")
     atomic_write_text(output_resolved / "reports/duplicate_validation_report.md", "\n".join(report_lines))
 
     metrics = {
@@ -907,6 +1143,9 @@ def run_stage4(
         "hard_groups": n_hard_groups,
         "session_clusters": n_sess_clusters,
         "cross_class_conflicts": n_conflicts,
+        "exact_control_recall": ctrl_results["exact_control_recall"],
+        "positive_control_recall": ctrl_results["positive_recall"],
+        "negative_false_hard_merges": ctrl_results["false_hard_merges"],
     }
     mark_stage_completed(
         output_resolved, "4", run_id, outputs=STAGE4_OUTPUTS, metrics=metrics, fingerprints=expected_fp

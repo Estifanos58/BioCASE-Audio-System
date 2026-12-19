@@ -459,12 +459,12 @@ def run_stage5b(
         if rwandan_runner is not None:
             pass
         elif rw_cfg.external_predictions_path:
-            ext_p = Path(rw_cfg.external_predictions_path)
+            ext_p = config.resolve_configured_path(rw_cfg.external_predictions_path)
             if not ext_p.exists():
                 raise FileNotFoundError(f"Rwandan external_predictions_path not found: {ext_p}")
             rw_ext_df = pd.read_csv(ext_p)
         elif rw_cfg.runner_path:
-            rwandan_runner = _RwandanRunner(Path(rw_cfg.runner_path))
+            rwandan_runner = _RwandanRunner(config.resolve_configured_path(rw_cfg.runner_path))
             own_rw = True
         else:
             raise ValueError(

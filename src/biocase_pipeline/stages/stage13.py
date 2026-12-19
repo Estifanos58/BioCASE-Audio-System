@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -47,6 +48,14 @@ def _check_unique(df: pd.DataFrame, col: str, name: str) -> tuple[bool, str]:
     return ok, f"{name}.{col} unique={ok} (rows={len(df)})"
 
 
+def _check_unique_composite(df: pd.DataFrame, cols: list[str], name: str) -> tuple[bool, str]:
+    missing = [c for c in cols if c not in df.columns]
+    if missing:
+        return False, f"{name} missing columns {missing}"
+    ok = not bool(df.duplicated(subset=cols).any())
+    return ok, f"{name}({','.join(cols)}) unique={ok} (rows={len(df)})"
+
+
 def run_stage13(
     config: DatasetConfig,
     run_id: str,
@@ -74,12 +83,34 @@ def run_stage13(
         verify_stage_checksums(output_resolved, "13", expected_fingerprints=expected_fp)
         verify_inventoried_files_integrity(files_df, dataset_resolved)
         val_json_p = output_resolved / "release/release_validation.json"
-        import json
-
         val_data = json.loads(val_json_p.read_text(encoding="utf-8"))
         if not val_data.get("overall_passed"):
             raise AssertionError(f"Release validation previously recorded failure: {val_data}")
-        return {"status": "verified", "overall_passed": True, "gates_checked": len(val_data.get("gates", {}))}
+        manifest_p = output_resolved / "release/release_manifest.json"
+        manifest_data = json.loads(manifest_p.read_text(encoding="utf-8"))
+        if not manifest_data.get("overall_passed"):
+            raise AssertionError("release_manifest.json overall_passed is not True!")
+        if manifest_data.get("config_hash") != config_hash:
+            raise AssertionError("release_manifest.json config_hash mismatch!")
+        if manifest_data.get("files_signature") != files_sig:
+            raise AssertionError("release_manifest.json files_signature mismatch!")
+        sha_p = output_resolved / "release/checksums.sha256"
+        for line in sha_p.read_text(encoding="utf-8").splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            digest, rel = s.split("  ", 1)
+            target = output_resolved / rel
+            if not target.exists():
+                raise FileNotFoundError(f"Release checksum artifact missing: {rel}")
+            if sha256_file(target) != digest:
+                raise AssertionError(f"Release checksum mismatch for {rel}")
+        return {
+            "status": "verified",
+            "overall_passed": True,
+            "gates_checked": len(val_data.get("gates", {})),
+            "artifacts_verified": len(manifest_data.get("artifacts_sha256", {})),
+        }
 
     for req in REQUIRED_UPSTREAM_STAGES:
         if not is_stage_completed(output_resolved, req):
@@ -157,6 +188,7 @@ def run_stage13(
     # Gate 2: Primary key uniqueness
     pk_checks = [
         _check_unique(files_df, "instance_id", "files"),
+        _check_unique(fh_df, "instance_id", "file_hashes"),
         _check_unique(dec_df, "instance_id", "decode_results"),
         _check_unique(meas_df, "instance_id", "audio_measurements"),
         _check_unique(sh_df, "instance_id", "signal_health"),
@@ -182,9 +214,13 @@ def run_stage13(
         _check_unique(sa_df, "instance_id", "split_assignments"),
         _check_unique(can_df, "derivative_id", "canonical_audio_manifest"),
         _check_unique(mev_df, "model_evidence_id", "model_evidence"),
+        _check_unique_composite(scr_df, ["instance_id", "model_name"], "model_screen_summary"),
+        _check_unique_composite(conc_df, ["instance_id", "target_id"], "model_concordance"),
+        _check_unique_composite(cont_df, ["instance_id", "target_id"], "target_contamination_candidates"),
         _check_unique(act_int_df, "activity_id", "activity_intervals"),
         _check_unique(act_sum_df, "instance_id", "activity_summary"),
         _check_unique(neg_df, "negative_record_id", "negative_strata"),
+        _check_unique_composite(el_df, ["instance_id", "window_length_s", "is_teacher_only_view"], "window_eligibility"),
         _check_unique(idx_df, "window_id", "evaluation_window_index"),
         _check_unique(wtl_df, "target_label_id", "window_target_labels"),
         _check_unique(swl_df, "silver_label_id", "silver_window_labels"),
@@ -258,8 +294,14 @@ def run_stage13(
             if not set(df_pair["right_instance_id"].astype(str)).issubset(audio_iids):
                 fk_errors.append(f"{tname}.right_instance_id invalid")
 
-    if not sm_df.empty and not set(sm_df["recording_id"].astype(str)).issubset(set(sr_df["recording_id"].astype(str))):
-        fk_errors.append("source_metadata.recording_id missing in source_recordings")
+    if not sm_df.empty and set(sm_df["recording_id"].astype(str)) != set(sr_df["recording_id"].astype(str)):
+        fk_errors.append("source_metadata.recording_id set does not match source_recordings.recording_id")
+    if not sr_df.empty and not set(sr_df["instance_id"].astype(str)).issubset(audio_iids):
+        fk_errors.append("source_recordings.instance_id invalid")
+    if not sa_df.empty and not set(sa_df["hard_group_id"].astype(str)).issubset(set(hg_df["hard_group_id"].astype(str))):
+        fk_errors.append("split_assignments.hard_group_id missing in hard_groups")
+    if not sa_df.empty and not set(sa_df["session_cluster_id"].astype(str)).issubset(set(sc_df["session_cluster_id"].astype(str))):
+        fk_errors.append("split_assignments.session_cluster_id missing in session_clusters")
     if not tl_df.empty:
         rec_tl = tl_df[tl_df["label_scope"] == "recording"]
         if not set(rec_tl["entity_id"].astype(str)).issubset(audio_iids):
@@ -285,20 +327,47 @@ def run_stage13(
         "detail": "; ".join(fk_errors) if fk_errors else f"All {len(fk_tables) + 10} FK/table checks passed cleanly.",
     }
 
-    # Gate 4: Split exclusivity, formal_use_status, and Stage 11 locked_test isolation
-    formal_sa = sa_df[sa_df["split_role"].isin(config.splits.roles)]
+    # Gate 4: Split exclusivity, formal_use_status, component guard, and Stage 11 locked_test isolation
+    allowed_statuses = set(config.formal_use.allowed_statuses_for_formal_splits)
+    formal_roles = set(config.splits.roles)
+    formal_sa = sa_df[sa_df["split_role"].isin(formal_roles)]
     split_errors: list[str] = []
-    if not formal_sa.empty:
-        if not (formal_sa["formal_use_status"] == "permitted").all():
+    if config.config_status != "owner_approved":
+        split_errors.append(f"config_status is '{config.config_status}', expected 'owner_approved'")
+    if formal_sa.empty:
+        split_errors.append("No permitted instances assigned to formal splits")
+    else:
+        if not formal_sa["formal_use_status"].isin(allowed_statuses).all():
             split_errors.append("Non-permitted instance found in formal splits")
         if (formal_sa.groupby("split_group_id")["split_role"].nunique() > 1).any():
             split_errors.append("split_group_id crosses formal split roles")
+        if (sa_df.groupby("split_group_id")["split_role"].nunique() > 1).any():
+            split_errors.append("split_group_id mixes formal and excluded split roles")
         if (formal_sa.groupby("hard_group_id")["split_role"].nunique() > 1).any():
             split_errors.append("hard_group_id crosses formal split roles")
         if (formal_sa.groupby("session_cluster_id")["split_role"].nunique() > 1).any():
             split_errors.append("session_cluster_id crosses formal split roles")
+        if not (sa_df.loc[sa_df["split_role"] == "locked_test", "development_fold"] == -1).all():
+            split_errors.append("locked_test row has development_fold != -1")
+        if not (sa_df.loc[sa_df["split_role"] == "excluded", "development_fold"] == -1).all():
+            split_errors.append("excluded row has development_fold != -1")
+        dev_sa = sa_df[sa_df["split_role"].isin(["train", "validation"])]
+        if not dev_sa.empty:
+            if not (dev_sa["development_fold"] >= 0).all():
+                split_errors.append("train/validation row has negative development_fold")
+            if (dev_sa.groupby("split_group_id")["development_fold"].nunique() > 1).any():
+                split_errors.append("split_group_id crosses development_fold values")
+    if not sg_df.empty and (sg_df["split_eligible"] & sg_df["oversized_component_flag"]).any():
+        split_errors.append("Oversized split_eligible component violates component_guard")
+    n_locked_actual = int((sa_df["split_role"] == "locked_test").sum())
+    n_dev_actual = int(sa_df["split_role"].isin(["train", "validation"]).sum())
     if probe_df.empty or "locked_test_excluded" not in probe_df.columns or not bool(probe_df["locked_test_excluded"].all()):
         split_errors.append("Stage 11 shortcut_probe_results missing locked_test_excluded=True verification")
+    else:
+        if "n_locked_test_excluded" in probe_df.columns and not (probe_df["n_locked_test_excluded"] == n_locked_actual).all():
+            split_errors.append("Stage 11 n_locked_test_excluded does not match split_assignments locked_test count")
+        if (probe_df["n_instances"] > n_dev_actual).any():
+            split_errors.append("Stage 11 probe n_instances exceeds permitted train+validation count")
     gates["split_exclusivity_and_formal_use"] = {
         "passed": len(split_errors) == 0,
         "detail": "; ".join(split_errors) if split_errors else f"Zero leakage across {len(formal_sa)} permitted split assignments and Stage 11 locked_test excluded.",
@@ -335,6 +404,22 @@ def run_stage13(
     wn_rows = tl_df[tl_df["weak_negative_eligible"]]
     if not wn_rows.empty and not (wn_rows["loss_mask"] == 0).all():
         lbl_errors.append("weak_negative_eligible row has non-zero loss_mask")
+    if ((tl_df["eval_label_basis"] == "unresolved_no_negative_evidence") & (tl_df["state"] == "0")).any():
+        lbl_errors.append("target_labels converted unresolved_no_negative_evidence row to state='0'")
+    if not neg_df.empty:
+        bad_clean_neg = neg_df[
+            neg_df["clean_negative_eligible"]
+            & (
+                (neg_df["bag_state"] != "0")
+                | (~neg_df["formal_use_status"].isin(allowed_statuses))
+                | neg_df["contamination_flagged_for_target"]
+            )
+        ]
+        if not bad_clean_neg.empty:
+            lbl_errors.append("negative_strata marks ineligible/positive/contaminated row clean_negative_eligible=True")
+        bad_unk_neg = neg_df[(neg_df["bag_state"] == "unknown") & (neg_df["negative_stratum"] != "unknown_not_negative")]
+        if not bad_unk_neg.empty:
+            lbl_errors.append("negative_strata converted unknown bag_state away from unknown_not_negative")
     if not config.paths.localized_annotations_manifest and not wtl_df.empty:
         if (wtl_df["state"] == "1").any():
             lbl_errors.append("window_target_labels fabricated positive state without localized_annotations_manifest")
@@ -408,10 +493,60 @@ def run_stage13(
         "detail": "; ".join(lbl_errors) if lbl_errors else "Three-state, evidence lineage, exposure gating, unlocalized-unknown & silver boundaries verified.",
     }
 
-    # Gate 6: Window no-padding & canonical WAV checksums
+    # Gate 6: Window no-padding, formal/permitted-only index & canonical WAV checksums
     win_errors: list[str] = []
-    if not idx_df.empty and idx_df["is_padded"].any():
-        win_errors.append("evaluation_window_index contains padded windows")
+    sa_role_by_iid = dict(zip(sa_df["instance_id"].astype(str), sa_df["split_role"].astype(str)))
+    sa_fu_by_iid = dict(zip(sa_df["instance_id"].astype(str), sa_df["formal_use_status"].astype(str)))
+    if not idx_df.empty:
+        if idx_df["is_padded"].any():
+            win_errors.append("evaluation_window_index contains padded windows")
+        if not idx_df["formal_use_status"].isin(allowed_statuses).all():
+            win_errors.append("evaluation_window_index contains non-permitted formal_use_status rows")
+        if not idx_df["split_role"].isin(formal_roles).all():
+            win_errors.append("evaluation_window_index contains excluded/non-formal split_role rows")
+        bad_idx_sa = [
+            i for i in idx_df["instance_id"].astype(str).unique()
+            if sa_role_by_iid.get(i) not in formal_roles or sa_fu_by_iid.get(i) not in allowed_statuses
+        ]
+        if bad_idx_sa:
+            win_errors.append(f"evaluation_window_index contains {len(bad_idx_sa)} excluded/non-permitted instance(s) per split_assignments")
+        dur_err = (idx_df["end_s"] - idx_df["start_s"] - idx_df["window_length_s"]).abs()
+        if (dur_err > 1e-4).any():
+            win_errors.append("evaluation_window_index has window duration mismatch (possible padding/truncation)")
+    if not wtl_df.empty:
+        bad_wtl = [
+            i for i in wtl_df["instance_id"].astype(str).unique()
+            if sa_role_by_iid.get(i) not in formal_roles or sa_fu_by_iid.get(i) not in allowed_statuses
+        ]
+        if bad_wtl:
+            win_errors.append(f"window_target_labels contains {len(bad_wtl)} excluded/non-permitted instance(s)")
+    if not swl_df.empty:
+        bad_swl = [
+            i for i in swl_df["instance_id"].astype(str).unique()
+            if sa_role_by_iid.get(i) not in formal_roles or sa_fu_by_iid.get(i) not in allowed_statuses
+        ]
+        if bad_swl:
+            win_errors.append(f"silver_window_labels contains {len(bad_swl)} excluded/non-permitted instance(s)")
+    if not el_df.empty:
+        bad_el = el_df[
+            el_df["is_eligible"]
+            & (
+                (~el_df["formal_use_status"].isin(allowed_statuses))
+                | (~el_df["split_role"].isin(formal_roles))
+                | (el_df["canonical_32k_duration_s"] + 1e-9 < el_df["window_length_s"])
+            )
+        ]
+        if not bad_el.empty:
+            win_errors.append("window_eligibility marks non-permitted, excluded, or under-length recording eligible")
+        bad_common = el_df[
+            el_df["common_eligible_all_student_lengths"]
+            & ((~el_df["formal_use_status"].isin(allowed_statuses)) | (~el_df["split_role"].isin(formal_roles)))
+        ]
+        if not bad_common.empty:
+            win_errors.append("window_eligibility marks non-permitted or excluded recording common_eligible")
+    expected_can_rows = len(audio_iids) * len(config.processing.resampler.target_rates_hz)
+    if len(can_df) != expected_can_rows:
+        win_errors.append(f"canonical_audio_manifest has {len(can_df)} rows, expected {expected_can_rows}")
     bad_wavs = 0
     for r in can_df[can_df["status"] == "ok"].itertuples(index=False):
         p = output_resolved / Path(str(r.relative_path))
@@ -421,17 +556,41 @@ def run_stage13(
         win_errors.append(f"{bad_wavs} canonical WAV(s) failed SHA-256 verification")
     gates["window_no_padding_and_audio_hashes"] = {
         "passed": len(win_errors) == 0,
-        "detail": "; ".join(win_errors) if win_errors else f"Verified {len(idx_df)} unpadded windows and all canonical WAV SHA-256 hashes.",
+        "detail": "; ".join(win_errors) if win_errors else f"Verified {len(idx_df)} unpadded permitted formal windows and all canonical WAV SHA-256 hashes.",
     }
 
-    # Gate 7: Augmentation split safety
+    # Gate 7: Augmentation split safety (cross-checked against frozen split_assignments)
     aug_ok = True
     aug_detail = f"Verified {len(pool_df)} pool rows strictly confined to train & permitted."
     if not pool_df.empty:
-        if not (pool_df["split_role"] == "train").all() or not (pool_df["formal_use_status"] == "permitted").all():
+        bad_pool_sa = [
+            i for i in pool_df["instance_id"].astype(str).unique()
+            if sa_role_by_iid.get(i) != "train" or sa_fu_by_iid.get(i) not in allowed_statuses
+        ]
+        if not (pool_df["split_role"] == "train").all() or not pool_df["formal_use_status"].isin(allowed_statuses).all() or bad_pool_sa:
             aug_ok = False
             aug_detail = "Non-train or non-permitted entry present in augmentation_pool_manifest"
     gates["augmentation_split_safety"] = {"passed": aug_ok, "detail": aug_detail}
+
+    # Gate 8: Stage 4 planted duplicate controls & hard-link safety
+    dup_ctrl_p = output_resolved / "facts/duplicate_control_validation.json"
+    dup_ctrl_errors: list[str] = []
+    if not dup_ctrl_p.exists():
+        dup_ctrl_errors.append("facts/duplicate_control_validation.json missing")
+    else:
+        dup_ctrl = json.loads(dup_ctrl_p.read_text(encoding="utf-8"))
+        if float(dup_ctrl.get("exact_control_recall", 0.0)) < 1.0:
+            dup_ctrl_errors.append(f"exact_control_recall={dup_ctrl.get('exact_control_recall')} < 1.0")
+        if int(dup_ctrl.get("negative_total_count", 0)) < 2:
+            dup_ctrl_errors.append("insufficient planted true-negative controls (<2)")
+        if int(dup_ctrl.get("positive_total_count", 0)) < 2:
+            dup_ctrl_errors.append("insufficient planted positive controls (<2)")
+        if bool(config.processing.duplicate_analysis.auto_near_duplicate_hard_links) and int(dup_ctrl.get("false_hard_merges", 1)) > 0:
+            dup_ctrl_errors.append(f"auto_near_duplicate_hard_links=True with false_hard_merges={dup_ctrl.get('false_hard_merges')}")
+    gates["duplicate_controls_and_hard_linking"] = {
+        "passed": len(dup_ctrl_errors) == 0,
+        "detail": "; ".join(dup_ctrl_errors) if dup_ctrl_errors else "Stage 4 exact & planted positive/negative duplicate controls verified.",
+    }
 
     overall_passed = all(g["passed"] for g in gates.values())
 
