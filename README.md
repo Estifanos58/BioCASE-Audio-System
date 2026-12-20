@@ -101,13 +101,14 @@ Implemented as a **separate, modular package** under `src/biocase_training/` fol
 - **Read-only audit commands (executable before policy approval):**
   ```powershell
   python -m biocase_training runtime-info
-  python -m biocase_training preflight --release-root ../biocase_dataset_v1_r2
+  python -m biocase_training preflight --release-root ../biocase_dataset_v1_r2 [--verify-audio]
   python -m biocase_training build-manifests --release-root ../biocase_dataset_v1_r2
   python -m biocase_training audit-policies --policy-dir configs/training
   python -m biocase_training phase-1-5-audit --release-root ../biocase_dataset_v1_r2 --run-shortcut-baselines
   ```
-- **Gated commands (block until owner policies/permits are approved):** `train-mil`, `benchmark-encoders`, `select-teacher`, `generate-oof`, `train-student`, `eval-locked-test`.
-- **Model-training tests:**
+- **Gated executable commands (implemented end-to-end; fail closed until owner policies/checkpoints/hardware permits are approved):** `train-mil`, `benchmark-encoders`, `select-teacher`, `generate-oof`, `train-student`, `export-student`, `eval-locked-test`.
+- **Supported acoustic features (`src/biocase_training/audio/features.py`):** `log_mel` (natural-log Mel power), `log_mel_db` (`10*log10` Mel power), and `ei_mfe` (Edge-Impulse-style pre-emphasized magnitude Mel filterbank energy clipped & normalized in dB).
+- **Model-training tests (PyTorch-optional tests skip cleanly when `torch` is absent):**
   ```powershell
   python -m pytest tests/training -v
   ```

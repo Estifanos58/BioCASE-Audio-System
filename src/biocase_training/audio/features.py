@@ -14,9 +14,16 @@ from biocase_training.registry.run_registry import atomic_write_json, sha256_byt
 
 @dataclass(frozen=True)
 class FeatureConfig:
-    """Explicitly recorded acoustic feature parameters (Master Plan Section 5.6)."""
+    """Explicitly recorded acoustic feature parameters (Master Plan Section 5.6).
 
-    feature_type: str = "log_mel"  # "log_mel" | "mfe"
+    Supported `feature_type` values:
+    - `log_mel`: natural-log Mel power spectrogram (`ln(max(power_mel, eps))`).
+    - `log_mel_db`: decibel-scaled Mel power spectrogram (`10 * log10(max(power_mel, eps))`).
+    - `ei_mfe`: Edge-Impulse-style Mel Filterbank Energy frontend with optional 0.97 pre-emphasis,
+      Hann window, magnitude/power spectrum, triangular Mel filterbank, and dB noise-floor clipping.
+    """
+
+    feature_type: str = "log_mel"  # "log_mel" | "log_mel_db" | "ei_mfe"
     sample_rate_hz: int = 32000
     channels: int = 1
     n_fft: int = 1024
@@ -26,6 +33,8 @@ class FeatureConfig:
     f_min_hz: float = 100.0
     f_max_hz: float = 14000.0
     eps: float = 1e-6
+    pre_emphasis: float = 0.0
+    ei_noise_floor_db: float = -52.0
     dtype: str = "float32"
 
     def fingerprint(self) -> str:
@@ -61,28 +70,48 @@ def build_mel_filterbank(sr: int, n_fft: int, n_mels: int, f_min: float, f_max: 
 
 
 def extract_features(wave: np.ndarray, cfg: FeatureConfig) -> np.ndarray:
-    """Extract deterministic [n_mels, n_frames] log-Mel or MFE spectrogram from mono waveform."""
+    """Extract deterministic [n_mels, n_frames] spectrogram from mono waveform."""
     x = np.asarray(wave, dtype=np.float32)
     if x.ndim != 1 or x.size == 0:
         raise ValueError(f"Expected non-empty 1D mono waveform, got shape {x.shape}.")
+    pre = float(cfg.pre_emphasis)
+    if cfg.feature_type == "ei_mfe" and pre == 0.0:
+        pre = 0.97
+    if pre > 0.0 and x.size > 1:
+        x = np.concatenate(([x[0]], x[1:] - pre * x[:-1])).astype(np.float32)
+
     _, _, zxx = stft(
         x,
         fs=cfg.sample_rate_hz,
+        window="hann",
         nperseg=cfg.win_length,
         noverlap=max(0, cfg.win_length - cfg.hop_length),
         nfft=cfg.n_fft,
         boundary=None,
         padded=False,
     )
-    power = (np.abs(zxx) ** 2).astype(np.float32)
+    mag = np.abs(zxx).astype(np.float32)
+    power = (mag**2).astype(np.float32)
     fb = build_mel_filterbank(cfg.sample_rate_hz, cfg.n_fft, cfg.n_mels, cfg.f_min_hz, cfg.f_max_hz)
-    mel = fb @ power
     if cfg.feature_type == "log_mel":
+        mel = fb @ power
         out = np.log(np.maximum(mel, cfg.eps))
-    elif cfg.feature_type == "mfe":
-        out = np.log10(np.maximum(mel, cfg.eps)) * 10.0
+    elif cfg.feature_type == "log_mel_db":
+        mel = fb @ power
+        out = 10.0 * np.log10(np.maximum(mel, cfg.eps))
+    elif cfg.feature_type == "ei_mfe":
+        # Edge-Impulse-style MFE: pre-emphasized magnitude spectrum -> triangular Mel filterbank ->
+        # log-energy in dB clipped at noise floor, normalized to [0, 1] over [-floor_db, 0].
+        mel = fb @ mag
+        energy_db = 20.0 * np.log10(np.maximum(mel, cfg.eps))
+        floor_db = float(cfg.ei_noise_floor_db)
+        clipped = np.clip(energy_db, floor_db, 0.0)
+        out = (clipped - floor_db) / max(1e-6, -floor_db)
     else:
-        raise ValueError(f"Unsupported feature_type: {cfg.feature_type}")
+        raise ValueError(
+            f"Unsupported feature_type: {cfg.feature_type!r} (expected 'log_mel', 'log_mel_db', or 'ei_mfe'; "
+            "note: ambiguous 'mfe' alias was removed)."
+        )
     return out.astype(np.dtype(cfg.dtype), copy=False)
 
 

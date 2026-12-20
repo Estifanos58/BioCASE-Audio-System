@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+from biocase_training.registry.run_registry import atomic_write_json, sha256_file
 
 
 class HardwareGateBlockedError(RuntimeError):
@@ -74,3 +78,77 @@ def compute_quantization_drift(
         "overall_max_abs_diff": round(float(diff.max()), 6),
         "per_target": per_target,
     }
+
+
+def export_and_measure_student(
+    model: Any,
+    sample_input: Any,
+    spec: HardwareDecisionSpec,
+    output_dir: Path,
+    target_names: list[str] | tuple[str, ...] = ("red_billed_quelea", "village_weaver", "common_bulbul"),
+    warmup_runs: int = 3,
+    timed_runs: int = 10,
+) -> dict[str, Any]:
+    """Phase 9 hardware-gated export, dynamic INT8 quantization, latency & drift measurement.
+
+    Fails closed when HardwareDecisionSpec is unset/unapproved or budgets are exceeded.
+    Note: CPU measurements are host benchmarks only; final acceptance requires on-board ESP32 runs.
+    """
+    import torch
+
+    spec.validate()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    model.eval()
+
+    with torch.no_grad():
+        for _ in range(max(1, int(warmup_runs))):
+            _ = model(sample_input)
+        t_fp32: list[float] = []
+        fp32_out = None
+        for _ in range(max(1, int(timed_runs))):
+            t0 = time.perf_counter()
+            fp32_out, _ = model(sample_input)
+            t_fp32.append((time.perf_counter() - t0) * 1000.0)
+        fp32_probs = torch.sigmoid(fp32_out).cpu().numpy()
+
+    fp32_path = output_dir / "student_fp32.pt"
+    torch.save(model.state_dict(), str(fp32_path))
+    fp32_kb = fp32_path.stat().st_size / 1024.0
+
+    # Dynamic INT8 quantization over Linear layers (safe on CPU PyTorch without extra native toolchains)
+    q_model = torch.quantization.quantize_dynamic(model, {torch.nn.Linear}, dtype=torch.qint8)
+    with torch.no_grad():
+        t_q: list[float] = []
+        q_out = None
+        for _ in range(max(1, int(timed_runs))):
+            t0 = time.perf_counter()
+            q_out, _ = q_model(sample_input)
+            t_q.append((time.perf_counter() - t0) * 1000.0)
+        q_probs = torch.sigmoid(q_out).cpu().numpy()
+
+    q_path = output_dir / "student_dynamic_int8.pt"
+    torch.save(q_model.state_dict(), str(q_path))
+    q_kb = q_path.stat().st_size / 1024.0
+
+    drift = compute_quantization_drift(fp32_probs, q_probs, target_names)
+    within_flash = q_kb <= float(spec.flash_budget_kb)
+    report = {
+        "board_variant": spec.board_variant,
+        "microphone_model": spec.microphone_model,
+        "inference_runtime": spec.inference_runtime,
+        "flash_budget_kb": spec.flash_budget_kb,
+        "tensor_arena_ram_kb": spec.tensor_arena_ram_kb,
+        "max_window_latency_ms": spec.max_window_latency_ms,
+        "fp32_size_kb": round(fp32_kb, 2),
+        "fp32_sha256": sha256_file(fp32_path),
+        "quant_int8_size_kb": round(q_kb, 2),
+        "quant_int8_sha256": sha256_file(q_path),
+        "host_fp32_latency_ms_p50": round(float(np.median(t_fp32)), 3),
+        "host_int8_latency_ms_p50": round(float(np.median(t_q)), 3),
+        "quantization_drift": drift,
+        "within_flash_budget_state_dict": bool(within_flash),
+        "on_device_measurement_required": True,
+        "note": "Host PyTorch latency/size is a proxy only; TFLite Micro / ESP-NN on-board profiling is required for Phase 9 sign-off.",
+    }
+    atomic_write_json(output_dir / "deployment_measurement_report.json", report)
+    return report

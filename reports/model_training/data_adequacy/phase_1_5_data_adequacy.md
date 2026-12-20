@@ -1,9 +1,9 @@
 # BioCASE Phase 1.5 — Data Adequacy, Fold Support & Shortcut Baseline Report
 
-- **Gate Status:** `preview_only_awaiting_owner_policy_approval`
-- **Label Policy Approved:** `False`
+- **Gate Status:** `blocked_incomplete_or_unapproved_policies`
+- **Label Policy Approved:** `False` | **All Required Policies Approved:** `False` (unresolved=`59`)
 - **Locked Test Excluded From All Diagnostics:** `True`
-- **All Target x Fold Have Both Classes:** `True`
+- **All Target x Fold Have Both Classes:** `True` | **Support Threshold Failures:** `0`
 - **Clean Cross-Target Negative Rows (Stage 9):** `0` (3-way species exclusivity NOT supported without separate owner policy)
 
 ## 1. Clean Negative Duration Budget (Stage 9 Target-Summed vs Physical Union)
@@ -73,12 +73,23 @@
 | `rwtrain` | 2058 | 6296.9 | 0.0855 | 3.0 | 2.999 | 2058 | 2058 |
 | `xeno-canto` | 1185 | 5124.9 | 0.081 | 32.235 | 45.532 | 1165 | 1165 |
 
-## 5. Task-Matched 3-Target Shortcut Baselines (Exploratory Diagnostic Preview)
+## 5. Shortcut Decomposition & Within-Cohort (`xeno-canto`) Diagnostics
 
-- **`metadata_plus_duration`:** macro-AP=`0.97691` (95% cluster-bootstrap CI: `[0.97272, 0.98134]`), OOF rows=`7038`
-- **`low_activity_ltas`:** macro-AP=`0.87232` (95% cluster-bootstrap CI: `[0.8542, 0.89233]`), OOF rows=`7029`
+> **Why pooled shortcuts are extreme:** `esc50` is negatives-only, `rwtrain`/`rwtest` are positives-only (3.0 s), and `xeno-canto` is the only cohort with both classes. Do NOT claim source-independent generalization from Dataset v1.
+
+| Diagnostic Probe | Scope | Macro-AP | 95% Cluster-Bootstrap CI | OOF Rows |
+|---|---|---:|---|---:|
+| `duration_only` | pooled dev | `0.83932` | `[0.82662, 0.85305]` | 7038 |
+| `source_only` | pooled dev | `0.95565` | `[0.94884, 0.96219]` | 7038 |
+| `codec_format_only` | pooled dev | `0.94596` | `[0.93599, 0.95562]` | 7038 |
+| `signal_chain_no_source_no_duration` | pooled dev | `0.7607` | `[0.73405, 0.78699]` | 7038 |
+| `metadata_plus_duration` | pooled dev | `0.97691` | `[0.97272, 0.98134]` | 7038 |
+| `low_activity_ltas` | pooled dev | `0.87232` | `[0.8542, 0.89233]` | 7029 |
+| `within_xc_metadata_plus_duration` | within `xeno-canto` | `0.35866` | `[0.30738, 0.44098]` | 2115 |
+| `within_xc_duration_only` | within `xeno-canto` | `0.19405` | `[0.16629, 0.24094]` | 2115 |
+| `within_xc_low_activity_ltas` | within `xeno-canto` | `0.44468` | `[0.38226, 0.51113]` | 2115 |
 
 ## 6. Proceed / Block Recommendation
 
 - **Pre-approval audit & synthetic tests:** PASS
-- **Real supervised neural training (Phases 4–8):** `BLOCKED` until owner approves `training_label_policy.yaml`, `development_cv_policy.yaml`, `selection_policy.yaml`, `shortcut_policy.yaml`, and `exposure_policy.yaml`.
+- **Real supervised neural training (Phases 4–8):** `BLOCKED` (`gate_status=blocked_incomplete_or_unapproved_policies`).

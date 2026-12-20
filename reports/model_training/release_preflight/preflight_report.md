@@ -5,5 +5,6 @@
 - **Release Manifest SHA-256:** `bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f`
 - **Overall Passed:** `True` | **Artifacts Listed:** `10949`
 - **Tables Checksummed & Schema-Verified:** `19`
-- **Canonical Audio Checksums Verified:** `0`
+- **Non-Audio Artifact Checksums Verified:** `111`
+- **Canonical Audio Checksums Verified:** `0` (`all_checksums_verified=False`)
 - **Kaggle Runtime Detected:** `False` | **GPU Available:** `False`

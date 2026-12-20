@@ -8,7 +8,6 @@ import numpy as np
 import pandas as pd
 import pytest
 import soundfile as sf
-import torch
 
 from biocase_training.audio.bags import build_recording_bags
 from biocase_training.audio.canonical import load_canonical_audio
@@ -68,10 +67,16 @@ def test_canonical_audio_bags_and_feature_cache(tmp_path: Path) -> None:
     assert bags1[0].window_ids == bags2[0].window_ids
     assert bags1[0].is_padded is False
 
-    # Feature cache invalidation on audio/checkpoint/preprocess hash change
-    fcfg = FeatureConfig(sample_rate_hz=16000, n_fft=512, win_length=512, hop_length=160, n_mels=40, f_max_hz=7500.0)
+    # Feature cache invalidation on audio/checkpoint/preprocess hash change + distinct log_mel / log_mel_db / ei_mfe
+    fcfg = FeatureConfig(feature_type="log_mel", sample_rate_hz=16000, n_fft=512, win_length=512, hop_length=160, n_mels=40, f_max_hz=7500.0)
     spec = extract_features(loaded[:16000], fcfg)
+    spec_db = extract_features(loaded[:16000], FeatureConfig(feature_type="log_mel_db", sample_rate_hz=16000, n_fft=512, win_length=512, hop_length=160, n_mels=40, f_max_hz=7500.0))
+    spec_ei = extract_features(loaded[:16000], FeatureConfig(feature_type="ei_mfe", sample_rate_hz=16000, n_fft=512, win_length=512, hop_length=160, n_mels=40, f_max_hz=7500.0))
     assert spec.shape[0] == 40
+    assert not np.allclose(spec, spec_db)
+    assert float(spec_ei.min()) >= 0.0 and float(spec_ei.max()) <= 1.0
+    with pytest.raises(ValueError, match="ambiguous 'mfe' alias"):
+        extract_features(loaded[:16000], FeatureConfig(feature_type="mfe", sample_rate_hz=16000, n_fft=512, win_length=512, hop_length=160, n_mels=40, f_max_hz=7500.0))
     cache = FingerprintedFeatureCache(tmp_path / "cache")
     cache.put("r1", "ah1", "ch1", fcfg.fingerprint(), spec)
     assert cache.get("r1", "ah1", "ch1", fcfg.fingerprint()) is not None
@@ -99,6 +104,7 @@ def test_mil_pooling_and_masked_bce() -> None:
     m = np.array([[1.0, 1.0, 0.0], [1.0, 0.0, 1.0]])
     loss_np, info = masked_bce_with_logits_numpy(logits, y, m)
     assert np.isfinite(loss_np) and info["active_entries"] == 4
+    torch = pytest.importorskip("torch")
     loss_t = masked_bce_with_logits_torch(
         torch.tensor(logits, dtype=torch.float32),
         torch.tensor(y, dtype=torch.float32),
@@ -154,6 +160,7 @@ def test_fold_specific_augmentation_and_adapters() -> None:
 
 
 def test_torch_models_and_checkpoint_resume(tmp_path: Path) -> None:
+    torch = pytest.importorskip("torch")
     # Linear mean-pool baseline
     lin = build_linear_mean_pool_baseline(input_dim=16, num_targets=3)
     out_l, w_l = lin(torch.randn(2, 4, 16))

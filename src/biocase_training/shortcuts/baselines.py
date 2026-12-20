@@ -18,6 +18,8 @@ from biocase_training.evaluation.metrics import (
     assert_locked_test_excluded,
     cluster_bootstrap_macro_ap,
     compute_binary_target_metrics,
+    compute_cohort_metrics,
+    evaluate_full_and_candidate_clean,
     select_oof_threshold,
 )
 from biocase_training.models.perch.adapter import summarize_perch_5s_coverage
@@ -186,12 +188,70 @@ def run_task_matched_shortcut_baseline(
     return oof_df, summary
 
 
+def run_shortcut_ablation_suite(
+    manifest_df: pd.DataFrame,
+    shortcut_features_df: pd.DataFrame,
+    allowed_roles: set[str] | None = None,
+    bootstrap_replicates: int = 500,
+    seed: int = 202604,
+) -> tuple[dict[str, pd.DataFrame], dict[str, dict[str, Any]]]:
+    """Decompose shortcut predictability into source, codec, duration, signal-chain, LTAS, and within-XC probes."""
+    roles = set(allowed_roles) if allowed_roles is not None else {"train", "validation"}
+    specs: list[tuple[str, list[str], list[str], str | None]] = [
+        ("duration_only", [], ["decoded_duration_s"], None),
+        ("source_only", ["source_site", "source_dataset"], [], None),
+        ("codec_format_only", ["container_format", "codec_name"], ["native_sample_rate_hz", "channels"], None),
+        (
+            "signal_chain_no_source_no_duration",
+            [],
+            ["rms_dbfs", "noise_floor_dbfs", "dynamic_range_db", "effective_bandwidth_hz", "clipping_fraction", "dc_offset", "near_silence_fraction"],
+            None,
+        ),
+        ("metadata_plus_duration", DEFAULT_META_CAT_COLS, DEFAULT_META_NUM_COLS, None),
+        ("low_activity_ltas", [], DEFAULT_LOW_ACT_LTAS_COLS, None),
+        # Within-cohort Xeno-canto only (ONLY cohort with both positive and clean negative rows!)
+        ("within_xc_metadata_plus_duration", DEFAULT_META_CAT_COLS, DEFAULT_META_NUM_COLS, "xeno-canto"),
+        ("within_xc_duration_only", [], ["decoded_duration_s"], "xeno-canto"),
+        ("within_xc_low_activity_ltas", [], DEFAULT_LOW_ACT_LTAS_COLS, "xeno-canto"),
+    ]
+    oofs: dict[str, pd.DataFrame] = {}
+    summaries: dict[str, dict[str, Any]] = {}
+    for name, ccols, ncols, cohort_filter in specs:
+        sub_mf = manifest_df if cohort_filter is None else manifest_df[manifest_df["source_cohort"] == cohort_filter].copy()
+        oof, summ = run_task_matched_shortcut_baseline(
+            sub_mf,
+            shortcut_features_df,
+            baseline_name=name,
+            cat_cols=ccols,
+            num_cols=ncols,
+            allowed_roles=roles,
+            bootstrap_replicates=bootstrap_replicates,
+            seed=seed,
+        )
+        if not oof.empty:
+            summ["cohort_breakdown"] = compute_cohort_metrics(oof, prob_col="prob")
+            cand_excl: set[str] = set()
+            if "possible_overlap_cross_split" in sub_mf.columns:
+                cand_excl = set(sub_mf.loc[sub_mf["possible_overlap_cross_split"].astype(bool), "instance_id"].astype(str))
+            summ["overlap_sensitivity"] = evaluate_full_and_candidate_clean(oof, prob_col="prob", candidate_excluded_ids=cand_excl)
+        oofs[name] = oof
+        summaries[name] = summ
+    return oofs, summaries
+
+
 def build_phase_1_5_data_adequacy_report(
     reader: DatasetV1Reader,
     manifest_df: pd.DataFrame,
     meta_baseline_summary: dict[str, Any] | None = None,
     ltas_baseline_summary: dict[str, Any] | None = None,
     approved_label_policy: bool = False,
+    all_required_policies_approved: bool = False,
+    policy_unresolved_count: int = 0,
+    min_pos_groups_per_fold: int | None = None,
+    min_neg_groups_per_fold: int | None = None,
+    min_pos_hours_per_fold: float | None = None,
+    min_neg_hours_per_fold: float | None = None,
+    ablation_summaries: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Generate Phase 1.5 data adequacy, per-fold support, cohort, Perch 5s, and 16k vs 32k audit."""
     dev = manifest_df[
@@ -256,14 +316,35 @@ def build_phase_1_5_data_adequacy_report(
     # Cross-target activation note (zero clean cross-target negatives in Dataset v1)
     ct_clean = int(((manifest_df["negative_stratum"] == "cross_target_weak_negative_clean") & manifest_df["clean_negative_eligible"]).sum())
 
+    # Check optional owner-supplied minimum support thresholds per target x fold
+    support_failures: list[str] = []
+    for r in fold_rows:
+        if min_pos_groups_per_fold is not None and r["pos_groups"] < int(min_pos_groups_per_fold):
+            support_failures.append(f"{r['target_id']} f{r['development_fold']}: pos_groups={r['pos_groups']}<{min_pos_groups_per_fold}")
+        if min_neg_groups_per_fold is not None and r["clean_neg_groups"] < int(min_neg_groups_per_fold):
+            support_failures.append(f"{r['target_id']} f{r['development_fold']}: neg_groups={r['clean_neg_groups']}<{min_neg_groups_per_fold}")
+        if min_pos_hours_per_fold is not None and r["pos_hours"] < float(min_pos_hours_per_fold):
+            support_failures.append(f"{r['target_id']} f{r['development_fold']}: pos_hours={r['pos_hours']}<{min_pos_hours_per_fold}")
+        if min_neg_hours_per_fold is not None and r["clean_neg_hours"] < float(min_neg_hours_per_fold):
+            support_failures.append(f"{r['target_id']} f{r['development_fold']}: neg_hours={r['clean_neg_hours']}<{min_neg_hours_per_fold}")
+
     all_folds_have_both = bool(fold_df["both_classes_present"].all()) if not fold_df.empty else False
-    gate_status = "preview_only_awaiting_owner_policy_approval" if not approved_label_policy else (
-        "ready_for_owner_threshold_approval" if all_folds_have_both else "blocked_missing_class_in_fold"
-    )
+    policies_ready = bool(approved_label_policy and all_required_policies_approved and int(policy_unresolved_count) == 0)
+    if not all_folds_have_both:
+        gate_status = "blocked_missing_class_in_fold"
+    elif support_failures:
+        gate_status = "blocked_below_minimum_fold_support"
+    elif not policies_ready:
+        gate_status = "blocked_incomplete_or_unapproved_policies"
+    else:
+        gate_status = "ready_for_supervised_phase_4"
 
     payload: dict[str, Any] = {
         "gate_status": gate_status,
         "approved_label_policy": bool(approved_label_policy),
+        "all_required_policies_approved": bool(all_required_policies_approved),
+        "policy_unresolved_count": int(policy_unresolved_count),
+        "support_failures": support_failures,
         "all_target_folds_have_both_classes": all_folds_have_both,
         "cross_target_clean_negative_rows": ct_clean,
         "negative_duration_budget": {
@@ -285,15 +366,16 @@ def build_phase_1_5_data_adequacy_report(
         "duration_bins_dev": {str(k): int(v) for k, v in dur_bins.items()},
         "metadata_duration_baseline": meta_baseline_summary,
         "low_activity_ltas_baseline": ltas_baseline_summary,
+        "shortcut_ablation_summaries": ablation_summaries or {},
     }
 
     lines = [
         "# BioCASE Phase 1.5 — Data Adequacy, Fold Support & Shortcut Baseline Report",
         "",
         f"- **Gate Status:** `{gate_status}`",
-        f"- **Label Policy Approved:** `{approved_label_policy}`",
+        f"- **Label Policy Approved:** `{approved_label_policy}` | **All Required Policies Approved:** `{all_required_policies_approved}` (unresolved=`{policy_unresolved_count}`)",
         f"- **Locked Test Excluded From All Diagnostics:** `True`",
-        f"- **All Target x Fold Have Both Classes:** `{all_folds_have_both}`",
+        f"- **All Target x Fold Have Both Classes:** `{all_folds_have_both}` | **Support Threshold Failures:** `{len(support_failures)}`",
         f"- **Clean Cross-Target Negative Rows (Stage 9):** `{ct_clean}` (3-way species exclusivity NOT supported without separate owner policy)",
         "",
         "## 1. Clean Negative Duration Budget (Stage 9 Target-Summed vs Physical Union)",
@@ -357,7 +439,25 @@ def build_phase_1_5_data_adequacy_report(
             f"{info['median_duration_s']} | {info['mean_duration_s']} | {info['canonical_32k_ok']} | {info['canonical_16k_ok']} |"
         )
 
-    if meta_baseline_summary or ltas_baseline_summary:
+    if ablation_summaries:
+        lines.extend(
+            [
+                "",
+                "## 5. Shortcut Decomposition & Within-Cohort (`xeno-canto`) Diagnostics",
+                "",
+                "> **Why pooled shortcuts are extreme:** `esc50` is negatives-only, `rwtrain`/`rwtest` are positives-only (3.0 s), and `xeno-canto` is the only cohort with both classes. Do NOT claim source-independent generalization from Dataset v1.",
+                "",
+                "| Diagnostic Probe | Scope | Macro-AP | 95% Cluster-Bootstrap CI | OOF Rows |",
+                "|---|---|---:|---|---:|",
+            ]
+        )
+        for name, s in ablation_summaries.items():
+            ci = s.get("cluster_bootstrap", {}).get("macro_ap", {}) if isinstance(s.get("cluster_bootstrap"), dict) else {}
+            scope = "within `xeno-canto`" if name.startswith("within_xc_") else "pooled dev"
+            lines.append(
+                f"| `{name}` | {scope} | `{s.get('macro_average_precision')}` | `[{ci.get('ci_low')}, {ci.get('ci_high')}]` | {s.get('oof_rows', 0)} |"
+            )
+    elif meta_baseline_summary or ltas_baseline_summary:
         lines.extend(["", "## 5. Task-Matched 3-Target Shortcut Baselines (Exploratory Diagnostic Preview)", ""])
         for s in (meta_baseline_summary, ltas_baseline_summary):
             if not s:
@@ -374,7 +474,7 @@ def build_phase_1_5_data_adequacy_report(
             "## 6. Proceed / Block Recommendation",
             "",
             "- **Pre-approval audit & synthetic tests:** PASS",
-            f"- **Real supervised neural training (Phases 4–8):** `BLOCKED` until owner approves `training_label_policy.yaml`, `development_cv_policy.yaml`, `selection_policy.yaml`, `shortcut_policy.yaml`, and `exposure_policy.yaml`.",
+            f"- **Real supervised neural training (Phases 4–8):** `{'UNBLOCKED' if gate_status == 'ready_for_supervised_phase_4' else 'BLOCKED'}` (`gate_status={gate_status}`).",
         ]
     )
     return payload, "\n".join(lines) + "\n"

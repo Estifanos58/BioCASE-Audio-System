@@ -226,6 +226,12 @@ REQUIRED_PARQUET_COLUMNS: dict[str, tuple[str, ...]] = {
 }
 
 
+def verified_all_audio_or_non(verify_audio: bool, artifacts_sha: dict[str, str], n_non_audio: int, n_audio: int) -> bool:
+    if not verify_audio:
+        return False
+    return (n_non_audio + n_audio) == len(artifacts_sha)
+
+
 def assert_output_outside_release(output_dir: Path, release_root: Path) -> None:
     """Block any training write targeting the immutable Dataset v1 release tree."""
     out_r = output_dir.resolve()
@@ -257,7 +263,9 @@ class ReleaseInfo:
     gates: dict[str, dict[str, Any]]
     schema_checks: dict[str, list[str]]
     verified_table_checksums: dict[str, str] = field(default_factory=dict)
+    verified_non_audio_checksums: int = 0
     verified_audio_checksums: int = 0
+    all_checksums_verified: bool = False
 
 
 class DatasetV1Reader:
@@ -320,7 +328,7 @@ class DatasetV1Reader:
         if val_expected and sha256_file(val_path) != val_expected:
             raise AssertionError("release/release_validation.json checksum mismatch against release_manifest.json.")
 
-        # Verify checksums.sha256 parses cleanly and lists all manifest entries
+        # Verify checksums.sha256 parses cleanly, has no duplicate paths, and matches every digest in release_manifest.json
         sha_txt = (self.release_root / "release/checksums.sha256").read_text(encoding="utf-8")
         listed_paths: dict[str, str] = {}
         for line in sha_txt.splitlines():
@@ -330,19 +338,41 @@ class DatasetV1Reader:
             parts = line.split("  ", 1)
             if len(parts) != 2:
                 raise AssertionError(f"Malformed line in release/checksums.sha256: {line!r}")
-            listed_paths[parts[1]] = parts[0]
+            digest_s, rel_s = parts[0].strip(), parts[1].strip()
+            if rel_s in listed_paths:
+                raise AssertionError(f"Duplicate entry in release/checksums.sha256: {rel_s!r}")
+            listed_paths[rel_s] = digest_s
         if set(listed_paths) != set(artifacts_sha):
             raise AssertionError("release/checksums.sha256 entries do not match release_manifest.json.")
+        digest_mismatches = [rel for rel, exp in artifacts_sha.items() if listed_paths[rel] != exp]
+        if digest_mismatches:
+            raise AssertionError(
+                f"release/checksums.sha256 digest mismatch vs release_manifest.json for {len(digest_mismatches)} file(s): "
+                f"{digest_mismatches[:5]}"
+            )
 
+        # Verify actual on-disk SHA-256 of EVERY non-audio listed artifact (tables, reports, configs, release docs)
+        verified_non_audio = 0
         verified_audio = 0
-        if verify_all_audio_checksums:
-            for rel, expected in artifacts_sha.items():
-                if not rel.startswith("canonical_audio/"):
+        for rel, expected in artifacts_sha.items():
+            if rel.startswith("canonical_audio/"):
+                if not verify_all_audio_checksums:
                     continue
                 p = self.release_root / rel
                 if not p.exists() or sha256_file(p) != expected:
                     raise AssertionError(f"Canonical audio checksum mismatch for '{rel}'.")
                 verified_audio += 1
+            else:
+                if rel in verified_tables:
+                    verified_non_audio += 1
+                    continue
+                p = self.release_root / rel
+                if not p.exists():
+                    raise FileNotFoundError(f"Listed release artifact missing: '{rel}'.")
+                actual = sha256_file(p)
+                if actual != expected:
+                    raise AssertionError(f"Artifact checksum mismatch for '{rel}': expected={expected}, actual={actual}")
+                verified_non_audio += 1
 
         info = ReleaseInfo(
             release_root=self.release_root,
@@ -358,7 +388,9 @@ class DatasetV1Reader:
             gates=dict(val_data.get("gates", {})),
             schema_checks=schema_checks,
             verified_table_checksums=verified_tables,
+            verified_non_audio_checksums=verified_non_audio,
             verified_audio_checksums=verified_audio,
+            all_checksums_verified=bool(verified_all_audio_or_non(verify_all_audio_checksums, artifacts_sha, verified_non_audio, verified_audio)),
         )
         self._info = info
         return info

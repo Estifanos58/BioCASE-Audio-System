@@ -1,7 +1,7 @@
 # Track C: Task-Trained Audio CRNN + MIL Configuration (Phase 4/5 — gated)
 architecture: "crnn_mil"
 feature_config:
-  feature_type: "log_mel"
+  feature_type: "log_mel" # Supported: log_mel | log_mel_db | ei_mfe (ambiguous 'mfe' alias removed)
   sample_rate_hz: 32000
   n_fft: 1024
   win_length: 1024

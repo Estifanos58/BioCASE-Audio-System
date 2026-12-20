@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 
 from biocase_training.labels.policy import DEFAULT_TARGETS
+from biocase_training.registry.run_registry import sha256_file
 
 
 class ModelContractError(RuntimeError):
@@ -91,3 +93,18 @@ def validate_segment_wave(
         )
     if n_samples < 1:
         raise ModelContractError("Empty audio segment supplied to model adapter.")
+
+
+def verify_local_checkpoint_file(checkpoint_path: Path, expected_sha256: str | None) -> str:
+    """Verify exact SHA-256 digest of a locally downloaded model checkpoint/archive before loading."""
+    if not expected_sha256:
+        raise ModelContractError("checkpoint_sha256 is unset; pin exact digest before verifying local archive.")
+    p = Path(checkpoint_path)
+    if not p.exists():
+        raise FileNotFoundError(f"Model checkpoint archive not found: {p}")
+    actual = sha256_file(p)
+    if actual != str(expected_sha256).strip():
+        raise ModelContractError(
+            f"Checkpoint SHA-256 mismatch for '{p}': expected={expected_sha256}, actual={actual}"
+        )
+    return actual

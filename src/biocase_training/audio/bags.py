@@ -29,6 +29,35 @@ class RecordingBag:
     is_padded: bool = False
     sampling_mode: str = "fixed_count"
     bag_seed: int = 0
+    temporal_coverage_fraction: float = 1.0
+
+
+def _sample_window_indices(n_elig: int, k: int, strategy: str, rng: np.random.Generator) -> list[int]:
+    """Sample k window indices deterministically.
+
+    `uniform_stratified` spreads picks evenly across the recording timeline (with small random jitter
+    per bin) to reduce sparse-call blind spots compared with purely random draws.
+    """
+    if k >= n_elig:
+        return list(range(n_elig))
+    if strategy == "uniform_stratified":
+        edges = np.linspace(0, n_elig, k + 1)
+        picked: list[int] = []
+        used: set[int] = set()
+        for i in range(k):
+            lo = int(np.floor(edges[i]))
+            hi = max(lo + 1, int(np.floor(edges[i + 1])))
+            hi = min(hi, n_elig)
+            cand = [j for j in range(lo, hi) if j not in used]
+            if not cand:
+                cand = [j for j in range(n_elig) if j not in used]
+            choice = int(cand[int(rng.integers(0, len(cand)))])
+            picked.append(choice)
+            used.add(choice)
+        return sorted(picked)
+    if strategy == "random":
+        return sorted(int(i) for i in rng.choice(n_elig, size=k, replace=False))
+    raise ValueError(f"Unsupported bag sampling strategy: {strategy!r} (expected 'uniform_stratified' or 'random').")
 
 
 def build_recording_bags(
@@ -39,6 +68,7 @@ def build_recording_bags(
     seed: int = 202604,
     teacher_view: bool = False,
     allowed_roles: set[str] | None = None,
+    sampling_strategy: str = "uniform_stratified",
 ) -> tuple[list[RecordingBag], dict[str, Any]]:
     """Build deterministic single-recording bags strictly honoring the no-padding contract.
 
@@ -67,13 +97,12 @@ def build_recording_bags(
                 skipped_too_few += 1
                 continue
             k = int(fixed_window_count)
-            # Deterministic sorted index sample for reproducible bag selection
-            idx_sel = sorted(int(i) for i in rng.choice(n_elig, size=k, replace=False))
-            mode = f"fixed_count_{k}"
+            idx_sel = _sample_window_indices(n_elig, k, sampling_strategy, rng)
+            mode = f"fixed_count_{k}_{sampling_strategy}"
         elif max_windows_per_bag is not None and n_elig > int(max_windows_per_bag):
             k = int(max_windows_per_bag)
-            idx_sel = sorted(int(i) for i in rng.choice(n_elig, size=k, replace=False))
-            mode = f"capped_max_{k}"
+            idx_sel = _sample_window_indices(n_elig, k, sampling_strategy, rng)
+            mode = f"capped_max_{k}_{sampling_strategy}"
         else:
             idx_sel = list(range(n_elig))
             mode = "variable_all"
@@ -84,6 +113,19 @@ def build_recording_bags(
         wids = tuple(str(x) for x in sub["window_id"].tolist())
         first = grp_s.iloc[0]
         rep_dur = float(sum(e - s for s, e in zip(starts, ends)))
+        total_span = max(1e-6, float(grp_s["end_s"].max() - grp_s["start_s"].min()))
+        # Union covered duration across selected windows to measure sparse-call timeline coverage
+        ivs = sorted(zip(starts, ends))
+        cs, ce = ivs[0]
+        union_s = 0.0
+        for a, b in ivs[1:]:
+            if a <= ce:
+                ce = max(ce, b)
+            else:
+                union_s += ce - cs
+                cs, ce = a, b
+        union_s += ce - cs
+        cov_frac = min(1.0, union_s / total_span)
         bags.append(
             RecordingBag(
                 instance_id=str(iid),
@@ -102,6 +144,7 @@ def build_recording_bags(
                 is_padded=False,
                 sampling_mode=mode,
                 bag_seed=int(seed),
+                temporal_coverage_fraction=round(float(cov_frac), 4),
             )
         )
 
@@ -110,8 +153,10 @@ def build_recording_bags(
         "teacher_view": bool(teacher_view),
         "fixed_window_count": fixed_window_count,
         "max_windows_per_bag": max_windows_per_bag,
+        "sampling_strategy": sampling_strategy,
         "bags_built": len(bags),
         "skipped_below_fixed_window_count": skipped_too_few,
         "mean_selected_windows": round(float(np.mean([b.selected_window_count for b in bags])), 3) if bags else 0.0,
+        "mean_temporal_coverage_fraction": round(float(np.mean([b.temporal_coverage_fraction for b in bags])), 4) if bags else 0.0,
     }
     return bags, stats

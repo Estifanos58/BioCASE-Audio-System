@@ -11,6 +11,7 @@ import numpy as np
 
 from biocase_training.labels.policy import (
     PolicyBlockedError,
+    load_cross_target_policy,
     load_development_cv_policy,
     load_exposure_policy,
     load_selection_policy,
@@ -23,20 +24,59 @@ from biocase_training.registry.run_registry import atomic_write_json, sha256_fil
 def verify_all_training_gates(policy_dir: Path) -> dict[str, str]:
     """Fail-closed check before ANY real supervised training command executes.
 
-    Returns dict of policy_name -> SHA-256 digest when all required owner policies are approved.
+    Validates all required owner decisions, cross-target policy whenever enabled, and cross-policy
+    consistency. Returns dict of policy_name -> SHA-256 digest when approved.
     """
-    _, lp_sha = load_training_label_policy(policy_dir / "training_label_policy.yaml", require_approved=True)
-    _, cv_sha = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=True)
-    _, sel_sha = load_selection_policy(policy_dir / "selection_policy.yaml", require_approved=True)
-    _, sh_sha = load_shortcut_policy(policy_dir / "shortcut_policy.yaml", require_approved=True)
-    _, ex_sha = load_exposure_policy(policy_dir / "exposure_policy.yaml", require_approved=True)
-    return {
+    lp, lp_sha = load_training_label_policy(policy_dir / "training_label_policy.yaml", require_approved=True)
+    cvp, cv_sha = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=True)
+    selp, sel_sha = load_selection_policy(policy_dir / "selection_policy.yaml", require_approved=True)
+    shp, sh_sha = load_shortcut_policy(policy_dir / "shortcut_policy.yaml", require_approved=True)
+    exp, ex_sha = load_exposure_policy(policy_dir / "exposure_policy.yaml", require_approved=True)
+
+    digests = {
         "training_label_policy": lp_sha,
         "development_cv_policy": cv_sha,
         "selection_policy": sel_sha,
         "shortcut_policy": sh_sha,
         "exposure_policy": ex_sha,
     }
+
+    ct_path = policy_dir / "cross_target_experiment_policy.yaml"
+    if lp.allow_cross_target_negatives:
+        ct_target = Path(lp.cross_target_policy_path) if lp.cross_target_policy_path else ct_path
+        if not ct_target.is_absolute():
+            ct_target = policy_dir / ct_target.name if (policy_dir / ct_target.name).exists() else ct_target
+        ctp, ct_sha = load_cross_target_policy(ct_target, require_approved_if_enabled=True)
+        if not ctp.enabled:
+            raise PolicyBlockedError(
+                "training_label_policy.allow_cross_target_negatives=true requires an enabled & approved cross-target policy."
+            )
+        digests["cross_target_experiment_policy"] = ct_sha
+    elif ct_path.exists():
+        ctp, ct_sha = load_cross_target_policy(ct_path, require_approved_if_enabled=True)
+        if ctp.enabled:
+            digests["cross_target_experiment_policy"] = ct_sha
+
+    # Cross-policy consistency checks
+    rids = {
+        "training_label_policy": lp.metadata.source_release_id,
+        "development_cv_policy": cvp.metadata.source_release_id,
+        "selection_policy": selp.metadata.source_release_id,
+        "shortcut_policy": shp.metadata.source_release_id,
+        "exposure_policy": exp.metadata.source_release_id,
+    }
+    if len(set(rids.values())) > 1:
+        raise PolicyBlockedError(f"source_release_id mismatch across policies: {rids}")
+    if (
+        selp.shortcut_gate.practical_delta_macro_ap is not None
+        and shp.practical_delta_macro_ap is not None
+        and abs(float(selp.shortcut_gate.practical_delta_macro_ap) - float(shp.practical_delta_macro_ap)) > 1e-9
+    ):
+        raise PolicyBlockedError(
+            f"practical_delta_macro_ap mismatch: selection_policy={selp.shortcut_gate.practical_delta_macro_ap} "
+            f"vs shortcut_policy={shp.practical_delta_macro_ap}"
+        )
+    return digests
 
 
 def deterministic_group_epoch_order(

@@ -29,6 +29,22 @@ class PolicyMetadata(BaseModel):
     source_release_id: str | None = None
     dataset_schema_version: str | None = None
 
+    def unresolved_metadata(self, prefix: str = "metadata") -> list[str]:
+        issues: list[str] = []
+        if not self.version:
+            issues.append(f"{prefix}.version is unset")
+        if not self.owner_approved:
+            issues.append(f"{prefix}.owner_approved is false")
+        if not self.approved_by:
+            issues.append(f"{prefix}.approved_by is unset")
+        if not self.approval_date:
+            issues.append(f"{prefix}.approval_date is unset")
+        if not self.source_release_id:
+            issues.append(f"{prefix}.source_release_id is unset")
+        if not self.rationale:
+            issues.append(f"{prefix}.rationale is unset")
+        return issues
+
 
 class PositiveLabelRule(BaseModel):
     model_config = ConfigDict(extra="allow")
@@ -83,17 +99,7 @@ class TrainingLabelPolicy(BaseModel):
     allow_human_localized_window_loss: bool = False
 
     def unresolved_decisions(self) -> list[str]:
-        issues: list[str] = []
-        if not self.metadata.version:
-            issues.append("metadata.version is unset")
-        if not self.metadata.owner_approved:
-            issues.append("metadata.owner_approved is false")
-        if not self.metadata.approved_by:
-            issues.append("metadata.approved_by is unset")
-        if not self.metadata.approval_date:
-            issues.append("metadata.approval_date is unset")
-        if not self.metadata.source_release_id:
-            issues.append("metadata.source_release_id is unset")
+        issues: list[str] = self.metadata.unresolved_metadata("metadata")
         if not self.allowed_development_roles:
             issues.append("allowed_development_roles is empty")
         if "locked_test" in self.allowed_development_roles or "excluded" in self.allowed_development_roles:
@@ -102,6 +108,8 @@ class TrainingLabelPolicy(BaseModel):
             issues.append("positives.join_column must be 'entity_id' per Dataset v1 Stage 5a schema")
         if not self.positives.allowed_label_origins:
             issues.append("positives.allowed_label_origins is empty")
+        if not self.positives.allowed_label_strengths:
+            issues.append("positives.allowed_label_strengths is empty")
         if not self.negatives.allowed_negative_strata:
             issues.append("negatives.allowed_negative_strata is empty")
         if not self.negatives.require_clean_negative_eligible:
@@ -117,8 +125,9 @@ class TrainingLabelPolicy(BaseModel):
         if self.balancing_strategy is None:
             issues.append("balancing_strategy is unset")
         for t in self.target_ids:
-            if self.per_target_loss_weights.get(t) is None:
-                issues.append(f"per_target_loss_weights.{t} is unset")
+            tw = self.per_target_loss_weights.get(t)
+            if tw is None or float(tw) <= 0.0:
+                issues.append(f"per_target_loss_weights.{t} must be a positive float")
         if self.allow_cross_target_negatives and not self.cross_target_policy_path:
             issues.append("allow_cross_target_negatives=true requires separate cross_target_policy_path")
         return issues
@@ -142,15 +151,13 @@ class CrossTargetExperimentPolicy(BaseModel):
     def unresolved_decisions(self) -> list[str]:
         if not self.enabled:
             return []
-        issues: list[str] = []
-        if not self.metadata.owner_approved:
-            issues.append("cross_target_experiment_policy.metadata.owner_approved is false")
-        if not self.metadata.version:
-            issues.append("cross_target_experiment_policy.metadata.version is unset")
+        issues: list[str] = self.metadata.unresolved_metadata("cross_target_experiment_policy.metadata")
         if not self.separate_from_primary_arm:
             issues.append("cross_target_experiment_policy.separate_from_primary_arm must be true")
         if not self.never_modify_locked_test_labels:
             issues.append("cross_target_experiment_policy.never_modify_locked_test_labels must be true")
+        if not self.require_explicit_exclusivity_evidence:
+            issues.append("cross_target_experiment_policy.require_explicit_exclusivity_evidence must be true")
         return issues
 
 
@@ -170,11 +177,7 @@ class DevelopmentCVPolicy(BaseModel):
     minimum_negative_hours_per_target_fold: float | None = None
 
     def unresolved_decisions(self) -> list[str]:
-        issues: list[str] = []
-        if not self.metadata.version:
-            issues.append("metadata.version is unset")
-        if not self.metadata.owner_approved:
-            issues.append("metadata.owner_approved is false")
+        issues: list[str] = self.metadata.unresolved_metadata("metadata")
         if self.protocol not in (
             "option_a_five_fold_combined_train_validation",
             "option_b_train_only_fixed_val",
@@ -184,10 +187,16 @@ class DevelopmentCVPolicy(BaseModel):
             issues.append("use_frozen_stage6_folds must be true (do not reshuffle Dataset v1)")
         if self.protocol == "option_a_five_fold_combined_train_validation" and self.validation_role_is_untouched_holdout is not False:
             issues.append("Option A requires explicitly acknowledging validation_role_is_untouched_holdout=false")
-        if self.minimum_positive_groups_per_target_fold is None:
-            issues.append("minimum_positive_groups_per_target_fold is unset")
-        if self.minimum_negative_groups_per_target_fold is None:
-            issues.append("minimum_negative_groups_per_target_fold is unset")
+        if self.protocol == "option_b_train_only_fixed_val" and self.validation_role_is_untouched_holdout is None:
+            issues.append("Option B requires explicitly setting validation_role_is_untouched_holdout")
+        if self.minimum_positive_groups_per_target_fold is None or int(self.minimum_positive_groups_per_target_fold) < 1:
+            issues.append("minimum_positive_groups_per_target_fold must be >= 1")
+        if self.minimum_negative_groups_per_target_fold is None or int(self.minimum_negative_groups_per_target_fold) < 1:
+            issues.append("minimum_negative_groups_per_target_fold must be >= 1")
+        if self.minimum_positive_hours_per_target_fold is None or float(self.minimum_positive_hours_per_target_fold) <= 0.0:
+            issues.append("minimum_positive_hours_per_target_fold must be > 0")
+        if self.minimum_negative_hours_per_target_fold is None or float(self.minimum_negative_hours_per_target_fold) <= 0.0:
+            issues.append("minimum_negative_hours_per_target_fold must be > 0")
         return issues
 
 
@@ -235,27 +244,27 @@ class SelectionPolicy(BaseModel):
     locked_test_one_final_report_only_event: bool = True
 
     def unresolved_decisions(self) -> list[str]:
-        issues: list[str] = []
-        if not self.metadata.version:
-            issues.append("metadata.version is unset")
-        if not self.metadata.owner_approved:
-            issues.append("metadata.owner_approved is false")
+        issues: list[str] = self.metadata.unresolved_metadata("metadata")
         if not self.development_protocol:
             issues.append("development_protocol is unset")
-        if self.shortcut_gate.practical_delta_macro_ap is None:
-            issues.append("shortcut_gate.practical_delta_macro_ap is unset (must be set after Phase 1.5)")
-        if self.minimum_support.per_target_per_fold_positive_groups is None:
-            issues.append("minimum_support.per_target_per_fold_positive_groups is unset")
-        if self.minimum_support.per_target_per_fold_negative_groups is None:
-            issues.append("minimum_support.per_target_per_fold_negative_groups is unset")
-        if self.minimum_support.per_target_per_cohort_both_classes is None:
-            issues.append("minimum_support.per_target_per_cohort_both_classes is unset")
-        if self.finalist_seeds is None:
-            issues.append("finalist_seeds is unset")
+        if self.shortcut_gate.practical_delta_macro_ap is None or float(self.shortcut_gate.practical_delta_macro_ap) < 0.0:
+            issues.append("shortcut_gate.practical_delta_macro_ap is unset or negative (must be set after Phase 1.5)")
+        if int(self.bootstrap.replicates) < 100:
+            issues.append("bootstrap.replicates must be >= 100")
+        if self.minimum_support.per_target_per_fold_positive_groups is None or int(self.minimum_support.per_target_per_fold_positive_groups) < 1:
+            issues.append("minimum_support.per_target_per_fold_positive_groups must be >= 1")
+        if self.minimum_support.per_target_per_fold_negative_groups is None or int(self.minimum_support.per_target_per_fold_negative_groups) < 1:
+            issues.append("minimum_support.per_target_per_fold_negative_groups must be >= 1")
+        if self.minimum_support.per_target_per_cohort_both_classes is None or int(self.minimum_support.per_target_per_cohort_both_classes) < 1:
+            issues.append("minimum_support.per_target_per_cohort_both_classes must be >= 1")
+        if self.finalist_seeds is None or int(self.finalist_seeds) < 1:
+            issues.append("finalist_seeds must be >= 1")
         if not self.threshold_method:
             issues.append("threshold_method is unset")
         if not self.calibration_method:
             issues.append("calibration_method is unset")
+        if not self.tie_breaking_rules:
+            issues.append("tie_breaking_rules is empty")
         if not self.locked_test_one_final_report_only_event:
             issues.append("locked_test_one_final_report_only_event must be true")
         return issues
@@ -290,11 +299,9 @@ class ShortcutPolicy(BaseModel):
     require_within_cohort_check: bool = True
 
     def unresolved_decisions(self) -> list[str]:
-        issues: list[str] = []
-        if not self.metadata.owner_approved:
-            issues.append("metadata.owner_approved is false")
-        if self.practical_delta_macro_ap is None:
-            issues.append("practical_delta_macro_ap is unset")
+        issues: list[str] = self.metadata.unresolved_metadata("metadata")
+        if self.practical_delta_macro_ap is None or float(self.practical_delta_macro_ap) < 0.0:
+            issues.append("practical_delta_macro_ap must be a non-negative float")
         if not self.disqualifying_outcomes:
             issues.append("disqualifying_outcomes is empty")
         return issues
@@ -315,9 +322,7 @@ class ExposurePolicy(BaseModel):
     approved_pretrained_checkpoints: list[str] = Field(default_factory=list)
 
     def unresolved_decisions(self) -> list[str]:
-        issues: list[str] = []
-        if not self.metadata.owner_approved:
-            issues.append("metadata.owner_approved is false")
+        issues: list[str] = self.metadata.unresolved_metadata("metadata")
         if self.allow_kaggle_private_audio_upload is None:
             issues.append("allow_kaggle_private_audio_upload is unset (verify license/terms before cloud upload)")
         return issues
@@ -577,7 +582,8 @@ def build_policy_decision_report(policy_dir: Path) -> tuple[dict[str, Any], str]
         ("shortcut_policy.yaml", "shortcut_policy", lambda p: load_shortcut_policy(p, False)),
         ("exposure_policy.yaml", "exposure_policy", lambda p: load_exposure_policy(p, False)),
     ]
-    summary: dict[str, Any] = {"all_required_approved": True, "policies": {}}
+    summary: dict[str, Any] = {"all_required_approved": True, "cross_policy_issues": [], "policies": {}}
+    loaded_objs: dict[str, Any] = {}
     lines = [
         "# BioCASE Model-Training Policy & Owner Decision Audit",
         "",
@@ -593,17 +599,49 @@ def build_policy_decision_report(policy_dir: Path) -> tuple[dict[str, Any], str]
             lines.append(f"| `{fname}` | `False` | `False` | `file_missing` | `-` |")
             continue
         pol, digest = loader(p)
+        loaded_objs[key] = pol
         unresolved = pol.unresolved_decisions()
         approved = bool(pol.metadata.owner_approved)
+        is_ct_enabled = key == "cross_target_experiment_policy" and bool(pol.enabled)
         if key != "cross_target_experiment_policy" and (not approved or unresolved):
+            summary["all_required_approved"] = False
+        if is_ct_enabled and (not approved or unresolved):
             summary["all_required_approved"] = False
         summary["policies"][key] = {
             "exists": True,
             "owner_approved": approved,
+            "enabled": bool(pol.enabled) if key == "cross_target_experiment_policy" else True,
             "sha256": digest,
             "unresolved": unresolved,
         }
         lines.append(f"| `{fname}` | `True` | `{approved}` | {len(unresolved)} | `{digest[:12]}` |")
+
+    # Cross-policy consistency checks
+    cp_issues: list[str] = []
+    lp = loaded_objs.get("training_label_policy")
+    ctp = loaded_objs.get("cross_target_experiment_policy")
+    selp = loaded_objs.get("selection_policy")
+    shp = loaded_objs.get("shortcut_policy")
+    if lp is not None and lp.allow_cross_target_negatives:
+        if ctp is None or not ctp.enabled:
+            cp_issues.append("training_label_policy.allow_cross_target_negatives=true requires enabled & approved cross_target_experiment_policy.yaml")
+        elif ctp.unresolved_decisions():
+            cp_issues.append("cross_target_experiment_policy.yaml is enabled but incomplete/unapproved")
+    if selp is not None and shp is not None:
+        m1 = selp.shortcut_gate.practical_delta_macro_ap
+        m2 = shp.practical_delta_macro_ap
+        if m1 is not None and m2 is not None and abs(float(m1) - float(m2)) > 1e-9:
+            cp_issues.append(f"practical_delta_macro_ap mismatch: selection_policy={m1} vs shortcut_policy={m2}")
+    release_ids = {
+        k: v.metadata.source_release_id
+        for k, v in loaded_objs.items()
+        if k != "cross_target_experiment_policy" and v.metadata.source_release_id
+    }
+    if len(set(release_ids.values())) > 1:
+        cp_issues.append(f"source_release_id mismatch across policies: {release_ids}")
+    if cp_issues:
+        summary["all_required_approved"] = False
+        summary["cross_policy_issues"] = cp_issues
 
     lines.extend(["", "## Unresolved Owner Decisions", ""])
     any_open = False
@@ -614,6 +652,12 @@ def build_policy_decision_report(policy_dir: Path) -> tuple[dict[str, Any], str]
             for u in info["unresolved"]:
                 lines.append(f"- {u}")
             lines.append("")
+    if cp_issues:
+        any_open = True
+        lines.append("### `cross_policy_consistency`")
+        for u in cp_issues:
+            lines.append(f"- {u}")
+        lines.append("")
     if not any_open:
         lines.append("All required policy decisions are approved and populated.")
     return summary, "\n".join(lines) + "\n"
