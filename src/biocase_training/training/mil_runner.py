@@ -308,6 +308,9 @@ def train_single_fold_mil(
             metadata={
                 "training_code_fingerprint": code_fp,
                 "data_manifest_hash": data_hash,
+                "held_out_fold": int(held_out_fold),
+                "train_split_groups": sorted({str(b.split_group_id) for b in train_samples}),
+                "val_split_groups": sorted({str(b.split_group_id) for b in val_samples}),
                 "best_val_ap": best_val_ap,
                 "best_epoch": best_epoch,
                 "history": history,

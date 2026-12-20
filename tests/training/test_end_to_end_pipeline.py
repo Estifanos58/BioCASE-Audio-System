@@ -9,7 +9,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from biocase_training.evaluation.locked_test import run_one_shot_locked_test_evaluation
+import biocase_training.evaluation.locked_test as locked_test_mod
+from biocase_training.audio.features import FingerprintedFeatureCache, compute_window_signature
+from biocase_training.distillation.oof_align import OOFLeakageError
+from biocase_training.evaluation.locked_test import (
+    compute_preprocessing_fingerprint_from_config,
+    run_one_shot_locked_test_evaluation,
+)
 from biocase_training.evaluation.metrics import FinalLockedTestPermit, LockedTestGuardError
 from biocase_training.export.deployment import (
     HardwareDecisionSpec,
@@ -22,10 +28,13 @@ from biocase_training.labels.policy import (
     BootstrapConfig,
     CrossTargetExperimentPolicy,
     MinimumSupportConfig,
+    NegativeLabelRule,
     PolicyBlockedError,
     PolicyMetadata,
+    PositiveLabelRule,
     SelectionPolicy,
     ShortcutGateConfig,
+    TrainingLabelPolicy,
     load_cross_target_policy,
 )
 from biocase_training.models.birdnet.adapter import load_local_birdnet_v3_adapter
@@ -45,6 +54,7 @@ from biocase_training.training.teacher_pipeline import (
     generate_fitted_teacher_oof_from_folds,
     package_and_audit_oof_teacher_predictions,
     select_research_teacher,
+    verify_teacher_oof_artifact,
 )
 from biocase_training.training.trainer import (
     save_torch_checkpoint,
@@ -52,6 +62,39 @@ from biocase_training.training.trainer import (
     verify_phase_1_5_readiness,
 )
 from tests.training.test_release_and_manifests import _make_synthetic_release
+
+
+def _make_approved_label_policy(**overrides: object) -> TrainingLabelPolicy:
+    kw: dict[str, object] = {
+        "metadata": PolicyMetadata(
+            version="1.0",
+            owner_approved=True,
+            approved_by="owner",
+            approval_date="2026-12-20",
+            source_release_id="rel_test",
+            rationale="synthetic test policy",
+        ),
+        "allowed_development_roles": ["train", "validation"],
+        "positives": PositiveLabelRule(
+            allowed_label_origins=["dataset_metadata"],
+            allowed_label_strengths=["weak_recording"],
+            required_release_loss_mask=1,
+            exclude_label_conflicts=True,
+        ),
+        "negatives": NegativeLabelRule(
+            allowed_negative_strata=["environment_clean", "other_bird_clean"],
+            require_clean_negative_eligible=True,
+            require_contamination_screen_complete=True,
+            authorize_downstream_training_mask_override=True,
+        ),
+        "per_target_loss_weights": {t: 1.0 for t in DEFAULT_TARGETS},
+        "balancing_strategy": "none",
+        "incomplete_screen_policy": "exclude",
+        "possible_overlap_exposure_policy": "flag_and_sensitivity",
+        "unknown_provenance_policy": "exclude",
+    }
+    kw.update(overrides)
+    return TrainingLabelPolicy(**kw)  # type: ignore[arg-type]
 
 
 def _make_synthetic_bags(n_per_fold: int = 8, feat_shape: tuple[int, ...] = (2, 16, 16), seed: int = 42) -> list[BagTensorSample]:
@@ -156,7 +199,7 @@ def test_policy_gates_validate_all_decisions_and_cross_target(tmp_path: Path) ->
     assert pay3["gate_status"] == "blocked_missing_class_in_fold"
 
 
-def test_e2e_mil_cv_resume_teacher_oof_distill_export_and_locked_test(tmp_path: Path) -> None:
+def test_e2e_mil_cv_resume_teacher_oof_distill_export_and_locked_test(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     torch = pytest.importorskip("torch")
     samples = _make_synthetic_bags(n_per_fold=8, feat_shape=(2, 16, 16))
     base_oof = pd.DataFrame(
@@ -290,10 +333,13 @@ def test_e2e_mil_cv_resume_teacher_oof_distill_export_and_locked_test(tmp_path: 
     lp_p.write_text("lp: 1\n", encoding="utf-8")
     sp_p = tmp_path / "sel_policy.yaml"
     sp_p.write_text("sp: 1\n", encoding="utf-8")
+    pp_cfg = tmp_path / "preprocess.yaml"
+    pp_cfg.write_text("feature_type: ei_mfe\nsample_rate_hz: 16000\nn_mels: 40\n", encoding="utf-8")
+    pp_fp = compute_preprocessing_fingerprint_from_config(pp_cfg)
     permit = FinalLockedTestPermit(
         code_fingerprint=get_training_code_fingerprint(),
         model_checkpoint_sha256=sha256_file(ck_p),
-        preprocessing_fingerprint="pp_v1",
+        preprocessing_fingerprint=pp_fp,
         label_policy_sha256=sha256_file(lp_p),
         selection_policy_sha256=sha256_file(sp_p),
         thresholds_by_target={t: 0.5 for t in DEFAULT_TARGETS},
@@ -301,6 +347,11 @@ def test_e2e_mil_cv_resume_teacher_oof_distill_export_and_locked_test(tmp_path: 
         owner_confirmed_one_shot=True,
     )
     lock_dir = tmp_path / "global_locks"
+    monkeypatch.setattr(
+        locked_test_mod,
+        "_default_release_lock_path",
+        lambda sha: lock_dir / f"locked_test_executed_{sha[:24]}.json",
+    )
     lt_res = run_one_shot_locked_test_evaluation(
         permit=permit,
         predictions_df=preds_lt,
@@ -311,12 +362,11 @@ def test_e2e_mil_cv_resume_teacher_oof_distill_export_and_locked_test(tmp_path: 
         checkpoint_path=ck_p,
         label_policy_path=lp_p,
         selection_policy_path=sp_p,
-        expected_preprocessing_fingerprint="pp_v1",
-        lock_root=lock_dir,
+        preprocessing_config_path=pp_cfg,
         bootstrap_replicates=20,
     )
     assert "full_and_candidate_overlap_sensitivity" in lt_res
-    with pytest.raises(LockedTestGuardError, match="ALREADY executed"):
+    with pytest.raises(LockedTestGuardError, match="already exists"):
         run_one_shot_locked_test_evaluation(
             permit=permit,
             predictions_df=preds_lt,
@@ -327,8 +377,7 @@ def test_e2e_mil_cv_resume_teacher_oof_distill_export_and_locked_test(tmp_path: 
             checkpoint_path=ck_p,
             label_policy_path=lp_p,
             selection_policy_path=sp_p,
-            expected_preprocessing_fingerprint="pp_v1",
-            lock_root=lock_dir,
+            preprocessing_config_path=pp_cfg,
             bootstrap_replicates=20,
         )
 
@@ -385,12 +434,23 @@ def test_encoder_benchmark_and_track_d_gate_with_pinned_mock(tmp_path: Path) -> 
             shas[iid] = f"sha_{iid}"
             win_meta[iid] = ((f"{iid}_w0", f"{iid}_w1"), (0.0, 1.0), (1.0, 2.0))
             for t in DEFAULT_TARGETS:
-                rows.append((iid, f"sg_{iid}", f"hg_{iid}", f"sc_{iid}", "train", f, "permitted", "xeno-canto", t, "1" if is_pos else "0", "1" if is_pos else "0", not is_pos, 4.0, False))
-    mf = pd.DataFrame(rows, columns=["instance_id", "split_group_id", "hard_group_id", "session_cluster_id", "split_role", "development_fold", "formal_use_status", "source_cohort", "target_id", "target_state", "bag_state", "clean_negative_eligible", "decoded_duration_s", "possible_overlap_cross_split"])
+                rows.append((
+                    iid, f"sg_{iid}", f"hg_{iid}", f"sc_{iid}", "train", f, "permitted", "xeno-canto", t,
+                    "1" if is_pos else "0", "1" if is_pos else "0", 1 if is_pos else 0,
+                    "dataset_metadata", "weak_recording", False, True, not is_pos,
+                    "not_negative" if is_pos else "environment_clean", "", 4.0, False,
+                ))
+    mf = pd.DataFrame(rows, columns=[
+        "instance_id", "split_group_id", "hard_group_id", "session_cluster_id", "split_role", "development_fold",
+        "formal_use_status", "source_cohort", "target_id", "target_state", "bag_state", "release_loss_mask",
+        "label_origin", "label_strength", "provenance_conflict_flag", "contamination_screen_complete",
+        "clean_negative_eligible", "negative_stratum", "concordance_state", "decoded_duration_s", "possible_overlap_cross_split",
+    ])
+    lp = _make_approved_label_policy()
 
     # Track D gate MUST block optional transformer (both omitted and incomplete gate)
     with pytest.raises(ModelContractError, match="requires OptionalTransformerGate"):
-        run_frozen_encoder_benchmark(_MockAdapter("optional_transformer"), wins, shas, mf, tmp_path / "cache", tmp_path / "opt", epochs=1, bootstrap_replicates=20, window_meta_by_instance=win_meta)
+        run_frozen_encoder_benchmark(_MockAdapter("optional_transformer"), wins, shas, mf, tmp_path / "cache", tmp_path / "opt", label_policy=lp, epochs=1, bootstrap_replicates=20, window_meta_by_instance=win_meta)
     with pytest.raises(ModelContractError, match="Track D optional transformer gate blocked"):
         run_frozen_encoder_benchmark(
             _MockAdapter("optional_transformer"),
@@ -399,13 +459,14 @@ def test_encoder_benchmark_and_track_d_gate_with_pinned_mock(tmp_path: Path) -> 
             mf,
             tmp_path / "cache",
             tmp_path / "opt",
+            label_policy=lp,
             epochs=1,
             bootstrap_replicates=20,
             optional_transformer_gate=OptionalTransformerGate(),
             window_meta_by_instance=win_meta,
         )
 
-    res = run_frozen_encoder_benchmark(_MockAdapter("pretrained_reference"), wins, shas, mf, tmp_path / "cache", tmp_path / "enc", epochs=1, bootstrap_replicates=20, pooling_mode="linear_mean_pool", window_meta_by_instance=win_meta)
+    res = run_frozen_encoder_benchmark(_MockAdapter("pretrained_reference"), wins, shas, mf, tmp_path / "cache", tmp_path / "enc", label_policy=lp, epochs=1, bootstrap_replicates=20, pooling_mode="linear_mean_pool", window_meta_by_instance=win_meta)
     assert res["zero_shot_native_summary"]["is_zero_shot_native"] is True
     assert res["zero_shot_native_summary"]["macro_average_precision"] == 1.0
     assert res["fitted_head_cv_summary"]["macro_average_precision"] is not None
@@ -622,7 +683,7 @@ def test_local_birdnet_tflite_and_perch_savedmodel_loaders_and_sha_enforcement(t
 
 
 def test_generate_fitted_teacher_oof_from_folds_provenance_and_leakage_audit(tmp_path: Path) -> None:
-    pytest.importorskip("torch")
+    torch = pytest.importorskip("torch")
     samples = _make_synthetic_bags(n_per_fold=6, feat_shape=(2, 16, 16), seed=11)
     mil_dir = tmp_path / "teacher_mil"
     run_mil_cross_validation(
@@ -633,28 +694,62 @@ def test_generate_fitted_teacher_oof_from_folds_provenance_and_leakage_audit(tmp
     )
     fit_groups = {int(k): set(v) for k, v in json.loads((mil_dir / "fit_groups_by_fold.json").read_text()).items()}
     sa_df = pd.DataFrame(
-        [(s.instance_id, s.split_group_id, s.split_role) for s in samples],
-        columns=["instance_id", "split_group_id", "split_role"],
+        [(s.instance_id, s.split_group_id, s.split_role, s.development_fold, "permitted") for s in samples],
+        columns=["instance_id", "split_group_id", "split_role", "development_fold", "formal_use_status"],
     )
     oof_dir = tmp_path / "oof_from_folds"
     res = generate_fitted_teacher_oof_from_folds(
         samples=samples,
         model_factory=lambda: build_task_trained_crnn_mil(n_mels=16, base_channels=4, rnn_hidden=8, pooling_mode="mean"),
         fold_checkpoints_dir=mil_dir,
-        fit_groups_by_fold=fit_groups,
         teacher_checkpoint_sha256="teacher_ckpt_abc",
         split_assignments_df=sa_df,
         output_dir=oof_dir,
+        dataset_manifest_sha256="rel_sha_123",
     )
     assert res["status"] == "passed"
+    assert res["fit_groups_source"] == "frozen_split_assignments_verified_against_checkpoint_metadata"
     assert set(res["fitted_head_sha256_by_fold"].keys()) == {"0", "1"}
     oof_df = pd.read_parquet(res["oof_teacher_path"])
     assert (oof_df["is_zero_shot_native"] == False).all()  # noqa: E712
     assert set(oof_df["window_id"]) == {wid for s in samples for wid in s.window_ids}
     assert set(oof_df["fitted_head_sha256"]) == set(res["fitted_head_sha256_by_fold"].values())
 
+    # Disagreeing external fit_groups JSON MUST be rejected (not trusted blindly!)
+    bad_ext = {0: set(fit_groups[0]) | {"sg_fake"}, 1: set(fit_groups[1])}
+    with pytest.raises(OOFLeakageError, match="disagrees with checkpoint metadata"):
+        generate_fitted_teacher_oof_from_folds(
+            samples=samples,
+            model_factory=lambda: build_task_trained_crnn_mil(n_mels=16, base_channels=4, rnn_hidden=8, pooling_mode="mean"),
+            fold_checkpoints_dir=mil_dir,
+            teacher_checkpoint_sha256="teacher_ckpt_abc",
+            split_assignments_df=sa_df,
+            output_dir=tmp_path / "oof_bad_ext",
+            fit_groups_by_fold=bad_ext,
+        )
 
-def test_locked_test_verifies_all_hashes_exact_targets_and_release_level_lock(tmp_path: Path) -> None:
+    # Tamper fold 0 best_model.pt metadata to leak a held-out group -> MUST fail closed!
+    ckpt0_dir = mil_dir / "fold_0" / "checkpoints"
+    lat0 = json.loads((ckpt0_dir / "latest.json").read_text(encoding="utf-8"))
+    best0_p = ckpt0_dir / lat0["best_model_file"]
+    p0 = torch.load(str(best0_p), map_location="cpu", weights_only=False)
+    leaked_grp = samples[0].split_group_id  # fold 0 held-out group!
+    p0["metadata"]["train_split_groups"] = list(set(p0["metadata"]["train_split_groups"]) | {leaked_grp})
+    torch.save(p0, str(best0_p))
+    lat0["best_model_sha256"] = sha256_file(best0_p)
+    (ckpt0_dir / "latest.json").write_text(json.dumps(lat0), encoding="utf-8")
+    with pytest.raises(OOFLeakageError, match="leaks .* held-out group"):
+        generate_fitted_teacher_oof_from_folds(
+            samples=samples,
+            model_factory=lambda: build_task_trained_crnn_mil(n_mels=16, base_channels=4, rnn_hidden=8, pooling_mode="mean"),
+            fold_checkpoints_dir=mil_dir,
+            teacher_checkpoint_sha256="teacher_ckpt_abc",
+            split_assignments_df=sa_df,
+            output_dir=tmp_path / "oof_leaked",
+        )
+
+
+def test_locked_test_verifies_all_hashes_exact_targets_and_release_level_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rel = _make_synthetic_release(tmp_path / "rel_lt2")
     reader = DatasetV1Reader(rel)
     info = reader.preflight(verify_all_audio_checksums=False)
@@ -669,13 +764,23 @@ def test_locked_test_verifies_all_hashes_exact_targets_and_release_level_lock(tm
     lp_p.write_text("a: 1\n", encoding="utf-8")
     sp_p = tmp_path / "sp.yaml"
     sp_p.write_text("b: 1\n", encoding="utf-8")
+    pp_cfg = tmp_path / "pp.yaml"
+    pp_cfg.write_text("feature_type: ei_mfe\nsample_rate_hz: 16000\n", encoding="utf-8")
+    pp_fp = compute_preprocessing_fingerprint_from_config(pp_cfg)
     live_fp = get_training_code_fingerprint()
+
+    lock_dir = tmp_path / "locks2"
+    monkeypatch.setattr(
+        locked_test_mod,
+        "_default_release_lock_path",
+        lambda sha: lock_dir / f"locked_test_executed_{sha[:24]}.json",
+    )
 
     def _base_permit(**overrides: object) -> FinalLockedTestPermit:
         kw = dict(
             code_fingerprint=live_fp,
             model_checkpoint_sha256=sha256_file(ck_p),
-            preprocessing_fingerprint="pp_ok",
+            preprocessing_fingerprint=pp_fp,
             label_policy_sha256=sha256_file(lp_p),
             selection_policy_sha256=sha256_file(sp_p),
             thresholds_by_target={t: 0.5 for t in DEFAULT_TARGETS},
@@ -685,22 +790,199 @@ def test_locked_test_verifies_all_hashes_exact_targets_and_release_level_lock(tm
         kw.update(overrides)
         return FinalLockedTestPermit(**kw)
 
-    lock_dir = tmp_path / "locks2"
     # Wrong code fingerprint
     with pytest.raises(LockedTestGuardError, match="code_fingerprint mismatch"):
-        run_one_shot_locked_test_evaluation(_base_permit(code_fingerprint="deadbeef"), preds_lt, mf, cs_df, tmp_path / "o1", info.manifest_sha256, ck_p, lp_p, sp_p, "pp_ok", lock_root=lock_dir, bootstrap_replicates=10)
+        run_one_shot_locked_test_evaluation(_base_permit(code_fingerprint="deadbeef"), preds_lt, mf, cs_df, tmp_path / "o1", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10)
     # Wrong checkpoint hash
     with pytest.raises(LockedTestGuardError, match="model_checkpoint SHA-256 mismatch"):
-        run_one_shot_locked_test_evaluation(_base_permit(model_checkpoint_sha256="0" * 64), preds_lt, mf, cs_df, tmp_path / "o2", info.manifest_sha256, ck_p, lp_p, sp_p, "pp_ok", lock_root=lock_dir, bootstrap_replicates=10)
-    # Wrong preprocessing fingerprint
+        run_one_shot_locked_test_evaluation(_base_permit(model_checkpoint_sha256="0" * 64), preds_lt, mf, cs_df, tmp_path / "o2", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10)
+    # Wrong preprocessing fingerprint (computed from actual config file!)
     with pytest.raises(LockedTestGuardError, match="preprocessing_fingerprint mismatch"):
-        run_one_shot_locked_test_evaluation(_base_permit(preprocessing_fingerprint="wrong"), preds_lt, mf, cs_df, tmp_path / "o3", info.manifest_sha256, ck_p, lp_p, sp_p, "pp_ok", lock_root=lock_dir, bootstrap_replicates=10)
+        run_one_shot_locked_test_evaluation(_base_permit(preprocessing_fingerprint="wrong"), preds_lt, mf, cs_df, tmp_path / "o3", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10)
+    # Tampering config file invalidates previously valid permit!
+    pp_cfg_bad = tmp_path / "pp_bad.yaml"
+    pp_cfg_bad.write_text("feature_type: log_mel\nsample_rate_hz: 32000\n", encoding="utf-8")
+    with pytest.raises(LockedTestGuardError, match="preprocessing_fingerprint mismatch"):
+        run_one_shot_locked_test_evaluation(_base_permit(), preds_lt, mf, cs_df, tmp_path / "o3b", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg_bad, bootstrap_replicates=10)
     # Missing target threshold (must be EXACT 3 targets)
     with pytest.raises(LockedTestGuardError, match="EXACTLY"):
-        run_one_shot_locked_test_evaluation(_base_permit(thresholds_by_target={"red_billed_quelea": 0.5}), preds_lt, mf, cs_df, tmp_path / "o4", info.manifest_sha256, ck_p, lp_p, sp_p, "pp_ok", lock_root=lock_dir, bootstrap_replicates=10)
+        run_one_shot_locked_test_evaluation(_base_permit(thresholds_by_target={"red_billed_quelea": 0.5}), preds_lt, mf, cs_df, tmp_path / "o4", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10)
     # Threshold out of (0, 1)
     with pytest.raises(LockedTestGuardError, match="strictly in"):
-        run_one_shot_locked_test_evaluation(_base_permit(thresholds_by_target={**{t: 0.5 for t in DEFAULT_TARGETS}, "common_bulbul": 1.0}), preds_lt, mf, cs_df, tmp_path / "o5", info.manifest_sha256, ck_p, lp_p, sp_p, "pp_ok", lock_root=lock_dir, bootstrap_replicates=10)
+        run_one_shot_locked_test_evaluation(_base_permit(thresholds_by_target={**{t: 0.5 for t in DEFAULT_TARGETS}, "common_bulbul": 1.0}), preds_lt, mf, cs_df, tmp_path / "o5", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10)
+
+    # Atomic lock creation blocks concurrent/existing lock even via BIOCASE_LOCK_DIR env var attempt
+    monkeypatch.setenv("BIOCASE_LOCK_DIR", str(tmp_path / "ignored_env_override"))
+    res_ok = run_one_shot_locked_test_evaluation(_base_permit(), preds_lt, mf, cs_df, tmp_path / "o_ok", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10)
+    assert res_ok["release_lock_path"].startswith(str(lock_dir))
+    with pytest.raises(LockedTestGuardError, match="already exists"):
+        run_one_shot_locked_test_evaluation(_base_permit(), preds_lt, mf, cs_df, tmp_path / "o_dup", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10)
+
+
+def test_encoder_benchmark_applies_label_policy_and_window_cache_keys(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
+    calls = {"emb": 0, "nat": 0}
+
+    class _CountingAdapter:
+        def __init__(self) -> None:
+            self.entry = ModelRegistryEntry(
+                model_name="CountEnc",
+                version="1.0",
+                family="mock",
+                role="pretrained_reference",
+                official_source_url="https://example.org/model",
+                license_name="Apache-2.0",
+                declared_pretraining_corpora="synthetic",
+                checkpoint_sha256="a" * 64,
+                sample_rate_hz=16000,
+                segment_length_s=1.0,
+                variable_length_supported=True,
+                channels=1,
+                embedding_dim=4,
+                backend="mock",
+                finetuning_supported=False,
+                target_label_mapping={t: t for t in DEFAULT_TARGETS},
+                cohort_exposure={"xeno-canto": "possible_overlap"},
+            )
+
+        def validate_input(self, wave: np.ndarray, sr_hz: int) -> None:
+            assert sr_hz == 16000
+
+        def extract_embeddings(self, windows: np.ndarray, sr_hz: int) -> np.ndarray:
+            calls["emb"] += 1
+            return np.ones((windows.shape[0], 4), dtype=np.float32) * float(windows.mean())
+
+        def predict_native_scores(self, windows: np.ndarray, sr_hz: int) -> np.ndarray:
+            calls["nat"] += 1
+            return np.full((windows.shape[0], 3), 0.8 if float(windows.mean()) > 0 else 0.2, dtype=np.float32)
+
+    rows = []
+    wins = {}
+    shas = {}
+    win_meta = {}
+    for f in (0, 1):
+        for i in range(6):
+            iid = f"p{f}_{i}"
+            is_pos = i % 2 == 0
+            wins[iid] = np.full((2, 16000), 0.5 if is_pos else -0.5, dtype=np.float32)
+            shas[iid] = f"sha_{iid}"
+            win_meta[iid] = ((f"{iid}_w0", f"{iid}_w1"), (0.0, 1.0), (1.0, 2.0))
+            for t in DEFAULT_TARGETS:
+                rows.append((
+                    iid, f"sg_{iid}", f"hg_{iid}", f"sc_{iid}", "train", f, "permitted", "xeno-canto", t,
+                    "1" if is_pos else "0", "1" if is_pos else "0", 1 if is_pos else 0,
+                    "dataset_metadata", "weak_recording", False, True, not is_pos,
+                    "not_negative" if is_pos else "environment_clean", "", 4.0, False,
+                ))
+    # Add 3 policy-disallowed instances: conflict positive, disallowed origin positive, disallowed negative stratum
+    extras = [
+        ("bad_conflict", "1", "1", 1, "dataset_metadata", True, False, "not_negative"),
+        ("bad_origin", "1", "1", 1, "unapproved_origin", False, False, "not_negative"),
+        ("bad_stratum", "0", "0", 0, "dataset_metadata", False, True, "cross_target_weak_negative_clean"),
+    ]
+    for iid, ts, bs, rlm, orig, conf, cneg, strat in extras:
+        wins[iid] = np.full((2, 16000), 0.3, dtype=np.float32)
+        shas[iid] = f"sha_{iid}"
+        win_meta[iid] = ((f"{iid}_w0", f"{iid}_w1"), (0.0, 1.0), (1.0, 2.0))
+        for t in DEFAULT_TARGETS:
+            rows.append((
+                iid, f"sg_{iid}", f"hg_{iid}", f"sc_{iid}", "train", 0, "permitted", "xeno-canto", t,
+                ts, bs, rlm, orig, "weak_recording", conf, True, cneg, strat, "", 4.0, False,
+            ))
+    mf = pd.DataFrame(rows, columns=[
+        "instance_id", "split_group_id", "hard_group_id", "session_cluster_id", "split_role", "development_fold",
+        "formal_use_status", "source_cohort", "target_id", "target_state", "bag_state", "release_loss_mask",
+        "label_origin", "label_strength", "provenance_conflict_flag", "contamination_screen_complete",
+        "clean_negative_eligible", "negative_stratum", "concordance_state", "decoded_duration_s", "possible_overlap_cross_split",
+    ])
+    lp = _make_approved_label_policy()
+    cache_dir = tmp_path / "enc_cache"
+
+    # Unapproved policy MUST fail closed
+    with pytest.raises(PolicyBlockedError, match="unapproved / incomplete"):
+        run_frozen_encoder_benchmark(_CountingAdapter(), wins, shas, mf, cache_dir, tmp_path / "unapp", label_policy=TrainingLabelPolicy(), epochs=1, bootstrap_replicates=10, window_meta_by_instance=win_meta)
+
+    run_frozen_encoder_benchmark(_CountingAdapter(), wins, shas, mf, cache_dir, tmp_path / "e1", label_policy=lp, epochs=1, bootstrap_replicates=10, window_meta_by_instance=win_meta)
+    zs = pd.read_parquet(tmp_path / "e1" / "zero_shot_native_predictions.parquet")
+    assert set(zs["instance_id"]).isdisjoint({"bad_conflict", "bad_origin", "bad_stratum"})
+    oof = pd.read_parquet(tmp_path / "e1" / "fitted_head_cv" / "oof_predictions.parquet")
+    assert set(oof["instance_id"]).isdisjoint({"bad_conflict", "bad_origin", "bad_stratum"})
+
+    # Re-run with identical window IDs/timestamps -> 100% cache hit (0 new adapter calls)
+    before_calls = dict(calls)
+    run_frozen_encoder_benchmark(_CountingAdapter(), wins, shas, mf, cache_dir, tmp_path / "e2", label_policy=lp, epochs=1, bootstrap_replicates=10, window_meta_by_instance=win_meta)
+    assert calls == before_calls
+
+    # Shift ONE timestamp by 1 ms -> MUST miss cache and recompute for that instance!
+    win_meta_shifted = dict(win_meta)
+    win_meta_shifted["p0_0"] = (("p0_0_w0", "p0_0_w1"), (0.001, 1.0), (1.001, 2.0))
+    run_frozen_encoder_benchmark(_CountingAdapter(), wins, shas, mf, cache_dir, tmp_path / "e3", label_policy=lp, epochs=1, bootstrap_replicates=10, window_meta_by_instance=win_meta_shifted)
+    assert calls["emb"] == before_calls["emb"] + 1
+    assert calls["nat"] == before_calls["nat"] + 1
+
+    # Direct FingerprintedFeatureCache test: changing window_id invalidates cache
+    fc = FingerprintedFeatureCache(tmp_path / "fc")
+    sig_a = compute_window_signature(("w0", "w1"), (0.0, 1.5), (1.5, 3.0))
+    sig_b = compute_window_signature(("w0", "w2"), (0.0, 1.5), (1.5, 3.0))
+    assert sig_a != sig_b
+    fc.put("i1", "asha", "csha", "pp", np.ones((2, 4), dtype=np.float32), window_signature=sig_a)
+    assert fc.get("i1", "asha", "csha", "pp", window_signature=sig_a) is not None
+    assert fc.get("i1", "asha", "csha", "pp", window_signature=sig_b) is None
+
+
+def test_verify_teacher_oof_artifact_enforces_audit_checksum_and_provenance(tmp_path: Path) -> None:
+    samples = _make_synthetic_bags(n_per_fold=4, feat_shape=(2, 8, 8), seed=3)
+    sa_df = pd.DataFrame(
+        [(s.instance_id, s.split_group_id, s.split_role, s.development_fold, "permitted") for s in samples],
+        columns=["instance_id", "split_group_id", "split_role", "development_fold", "formal_use_status"],
+    )
+    oof_rows = [
+        {
+            "window_id": wid,
+            "instance_id": s.instance_id,
+            "development_fold": s.development_fold,
+            "start_s": s_s,
+            "end_s": e_s,
+            "prob_red_billed_quelea": 0.5,
+            "prob_village_weaver": 0.5,
+            "prob_common_bulbul": 0.5,
+        }
+        for s in samples
+        for wid, s_s, e_s in zip(s.window_ids, s.window_starts_s, s.window_ends_s)
+    ]
+    oof_raw = pd.DataFrame(oof_rows)
+    fit_groups = {
+        0: {s.split_group_id for s in samples if s.development_fold != 0},
+        1: {s.split_group_id for s in samples if s.development_fold != 1},
+    }
+    pkg_dir = tmp_path / "pkg"
+    info = package_and_audit_oof_teacher_predictions(
+        oof_raw, sa_df, fit_groups, teacher_checkpoint_sha256="tsha", fitted_head_sha256="hsha", output_dir=pkg_dir, dataset_manifest_sha256="msha_ok"
+    )
+    oof_p = Path(info["oof_teacher_path"])
+    audit_p = pkg_dir / "oof_teacher_audit.json"
+
+    df_ok, _ = verify_teacher_oof_artifact(oof_p, audit_p, sa_df, expected_dataset_manifest_sha256="msha_ok")
+    assert len(df_ok) == len(oof_raw)
+
+    # Missing audit report
+    with pytest.raises(OOFLeakageError, match="audit report missing"):
+        verify_teacher_oof_artifact(oof_p, tmp_path / "nope.json", sa_df, expected_dataset_manifest_sha256="msha_ok")
+    # Wrong release manifest SHA
+    with pytest.raises(OOFLeakageError, match="dataset_manifest_sha256 mismatch"):
+        verify_teacher_oof_artifact(oof_p, audit_p, sa_df, expected_dataset_manifest_sha256="msha_wrong")
+    # Tampered parquet checksum
+    oof_bad = tmp_path / "tampered.parquet"
+    pd.read_parquet(oof_p).head(2).to_parquet(oof_bad, index=False)
+    with pytest.raises(OOFLeakageError, match="SHA-256 mismatch"):
+        verify_teacher_oof_artifact(oof_bad, audit_p, sa_df, expected_dataset_manifest_sha256="msha_ok")
+    # Zero-shot native rejected for student distillation when require_fitted_oof=True
+    zs_dir = tmp_path / "zs_pkg"
+    zs_info = package_and_audit_oof_teacher_predictions(
+        oof_raw, sa_df, fit_groups, teacher_checkpoint_sha256="tsha", fitted_head_sha256=None, output_dir=zs_dir, is_zero_shot_native=True, dataset_manifest_sha256="msha_ok"
+    )
+    with pytest.raises(OOFLeakageError, match="is_zero_shot_native=true"):
+        verify_teacher_oof_artifact(Path(zs_info["oof_teacher_path"]), zs_dir / "oof_teacher_audit.json", sa_df, expected_dataset_manifest_sha256="msha_ok")
 
 
 def test_deployment_distinguishes_host_proxy_from_blocked_esp32_export(tmp_path: Path) -> None:

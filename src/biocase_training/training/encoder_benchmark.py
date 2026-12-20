@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from biocase_training.audio.features import FingerprintedFeatureCache
+from biocase_training.audio.features import FingerprintedFeatureCache, compute_window_signature
 from biocase_training.evaluation.metrics import (
     assert_locked_test_excluded,
     cluster_bootstrap_macro_ap,
@@ -17,7 +17,7 @@ from biocase_training.evaluation.metrics import (
     evaluate_full_and_candidate_clean,
     select_oof_threshold,
 )
-from biocase_training.labels.policy import DEFAULT_TARGETS
+from biocase_training.labels.policy import DEFAULT_TARGETS, PolicyBlockedError, TrainingLabelPolicy, derive_training_masks
 from biocase_training.models.interfaces import AudioEncoderAdapter, ModelContractError
 from biocase_training.models.optional_transformer.adapter import OptionalTransformerGate
 from biocase_training.models.task_trained.models import build_linear_mean_pool_baseline
@@ -32,6 +32,7 @@ def run_frozen_encoder_benchmark(
     manifest_df: pd.DataFrame,
     cache_dir: Path,
     output_dir: Path,
+    label_policy: TrainingLabelPolicy,
     pooling_mode: str = "mean",
     epochs: int = 5,
     seed: int = 202604,
@@ -42,11 +43,18 @@ def run_frozen_encoder_benchmark(
 ) -> dict[str, Any]:
     """Run zero-shot native reference + frozen-embedding linear/MIL CV benchmark.
 
+    - Enforces approved `TrainingLabelPolicy` via `derive_training_masks` (positive-source rules,
+      conflict exclusions, and permitted negative strata) for BOTH zero-shot eval and fitted head CV.
     - Requires pinned checkpoint_sha256 & verified license on adapter.entry.
     - Enforces OptionalTransformerGate when adapter.entry.role == 'optional_transformer'.
-    - Caches embeddings/native scores under (instance_id, audio_sha256, checkpoint_sha256, preprocess_fp).
+    - Caches embeddings/native scores under (instance_id, audio_sha256, checkpoint_sha256, preprocess_fp, window_signature).
     - Separates zero-shot native scores (`is_zero_shot_native=True`) from fitted head OOF scores (`False`).
     """
+    issues = label_policy.unresolved_decisions()
+    if issues:
+        raise PolicyBlockedError(
+            "Encoder benchmark blocked by unapproved / incomplete training_label_policy: " + "; ".join(issues)
+        )
     entry = adapter.entry
     entry.validate_pinned(require_checkpoint_sha256=True)
     if entry.role == "optional_transformer":
@@ -58,38 +66,67 @@ def run_frozen_encoder_benchmark(
     cache = FingerprintedFeatureCache(cache_dir)
     preprocess_fp = f"{entry.model_name}_{entry.version}_{entry.sample_rate_hz}_{entry.segment_length_s}"
 
-    dev = manifest_df[
-        manifest_df["split_role"].isin(["train", "validation"]) & (manifest_df["formal_use_status"] == "permitted")
-    ].copy()
+    # Apply the EXACT approved training-label policy (no raw target_state/clean_negative_eligible shortcuts!)
+    masked = derive_training_masks(manifest_df, label_policy, held_out_fold=None, role_filter="eval_only")
+    allowed_roles = set(label_policy.allowed_development_roles) - set(label_policy.forbidden_roles) - {"locked_test", "excluded"}
+    dev = masked[masked["split_role"].isin(allowed_roles)].copy()
     assert_locked_test_excluded(dev["split_role"], f"encoder_benchmark:{entry.model_name}")
 
     target_ids = list(DEFAULT_TARGETS)
     rec_ids = sorted(i for i in dev["instance_id"].astype(str).unique() if i in windows_by_instance)
     skipped_ids = sorted(set(dev["instance_id"].astype(str).unique()) - set(rec_ids))
 
-    # Extract/cache frozen embeddings & native scores
+    # Extract/cache frozen embeddings & native scores WITH exact window ID/timestamp signature
     emb_by_iid: dict[str, np.ndarray] = {}
     native_by_iid: dict[str, np.ndarray] = {}
     for iid in rec_ids:
         a_sha = str(audio_sha_by_instance.get(iid, ""))
         if not a_sha:
             raise ValueError(f"Missing audio_sha256 for '{iid}' in encoder benchmark cache.")
+        if window_meta_by_instance is None or iid not in window_meta_by_instance:
+            raise ValueError(
+                f"Missing exact Dataset v1 window IDs/timestamps for instance '{iid}' in run_frozen_encoder_benchmark. "
+                "Supply window_meta_by_instance={iid: (window_ids, starts_s, ends_s)}."
+            )
+        w_ids, w_starts, w_ends = window_meta_by_instance[iid]
         wins = windows_by_instance[iid]
+        if not (len(w_ids) == len(w_starts) == len(w_ends) == int(wins.shape[0])):
+            raise ValueError(
+                f"Window metadata length mismatch for '{iid}': wins={wins.shape[0]}, "
+                f"ids={len(w_ids)}, starts={len(w_starts)}, ends={len(w_ends)}."
+            )
+        win_sig = compute_window_signature(w_ids, w_starts, w_ends)
         adapter.validate_input(wins, entry.sample_rate_hz)
 
-        emb = cache.get(iid, a_sha, str(entry.checkpoint_sha256), f"{preprocess_fp}_emb")
+        emb = cache.get(iid, a_sha, str(entry.checkpoint_sha256), f"{preprocess_fp}_emb", window_signature=win_sig)
         if emb is None:
             emb = adapter.extract_embeddings(wins, entry.sample_rate_hz)
-            cache.put(iid, a_sha, str(entry.checkpoint_sha256), f"{preprocess_fp}_emb", emb)
+            cache.put(
+                iid,
+                a_sha,
+                str(entry.checkpoint_sha256),
+                f"{preprocess_fp}_emb",
+                emb,
+                window_signature=win_sig,
+                extra_meta={"window_ids": list(w_ids), "starts_s": list(w_starts), "ends_s": list(w_ends)},
+            )
         emb_by_iid[iid] = emb
 
-        nat = cache.get(iid, a_sha, str(entry.checkpoint_sha256), f"{preprocess_fp}_native")
+        nat = cache.get(iid, a_sha, str(entry.checkpoint_sha256), f"{preprocess_fp}_native", window_signature=win_sig)
         if nat is None:
             nat = adapter.predict_native_scores(wins, entry.sample_rate_hz)
-            cache.put(iid, a_sha, str(entry.checkpoint_sha256), f"{preprocess_fp}_native", nat)
+            cache.put(
+                iid,
+                a_sha,
+                str(entry.checkpoint_sha256),
+                f"{preprocess_fp}_native",
+                nat,
+                window_signature=win_sig,
+                extra_meta={"window_ids": list(w_ids), "starts_s": list(w_starts), "ends_s": list(w_ends)},
+            )
         native_by_iid[iid] = nat
 
-    # 1. Evaluate zero-shot native target scores (mean across recording windows; NOT Dataset-v1-fitted!)
+    # 1. Evaluate zero-shot native target scores strictly on policy-masked rows (NOT Dataset-v1-fitted!)
     zs_rows: list[dict[str, Any]] = []
     by_iid_target = dev.set_index(["instance_id", "target_id"])
     for iid in rec_ids:
@@ -98,9 +135,7 @@ def run_frozen_encoder_benchmark(
             if (iid, tid) not in by_iid_target.index:
                 continue
             r = by_iid_target.loc[(iid, tid)]
-            is_pos = str(r["target_state"]) == "1"
-            is_cneg = str(r["bag_state"]) == "0" and bool(r["clean_negative_eligible"])
-            if not (is_pos or is_cneg):
+            if float(r["training_loss_mask"]) <= 0.0:
                 continue
             zs_rows.append(
                 {
@@ -110,7 +145,7 @@ def run_frozen_encoder_benchmark(
                     "split_role": str(r["split_role"]),
                     "source_cohort": str(r["source_cohort"]),
                     "target_id": tid,
-                    "y": 1 if is_pos else 0,
+                    "y": int(round(float(r["training_y"]))),
                     "prob": float(bag_nat[c]),
                     "decoded_duration_s": float(r["decoded_duration_s"]) if pd.notna(r["decoded_duration_s"]) else 0.0,
                     "possible_overlap_cross_split": bool(r.get("possible_overlap_cross_split", False)),
@@ -159,18 +194,13 @@ def run_frozen_encoder_benchmark(
             if tr.empty:
                 continue
             r = tr.iloc[0]
-            if str(r["target_state"]) == "1":
-                y[c], m[c] = 1.0, 1.0
-            elif str(r["bag_state"]) == "0" and bool(r["clean_negative_eligible"]):
-                y[c], m[c] = 0.0, 1.0
+            if float(r["training_loss_mask"]) > 0.0:
+                y[c] = float(r["training_y"])
+                m[c] = 1.0
+                w[c] = float(r["training_target_weight"])
         if m.sum() == 0:
             continue
-        if window_meta_by_instance is None or iid not in window_meta_by_instance:
-            raise ValueError(
-                f"Missing exact Dataset v1 window IDs/timestamps for instance '{iid}' in run_frozen_encoder_benchmark. "
-                "Supply window_meta_by_instance={iid: (window_ids, starts_s, ends_s)}."
-            )
-        w_ids, w_starts, w_ends = window_meta_by_instance[iid]
+        w_ids, w_starts, w_ends = window_meta_by_instance[iid]  # type: ignore[index]
         samples.append(
             BagTensorSample(
                 instance_id=iid,

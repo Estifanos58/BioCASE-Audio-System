@@ -13,7 +13,12 @@ import yaml
 
 from biocase_training.audio.bags import build_recording_bags
 from biocase_training.audio.canonical import load_canonical_audio
-from biocase_training.audio.features import FeatureConfig, FingerprintedFeatureCache, extract_features
+from biocase_training.audio.features import (
+    FeatureConfig,
+    FingerprintedFeatureCache,
+    compute_window_signature,
+    extract_features,
+)
 from biocase_training.augmentation.fold_pool import build_fold_augmentation_pool
 from biocase_training.cohorts.exposure import exposure_matrix_as_records
 from biocase_training.data.manifests import (
@@ -23,6 +28,7 @@ from biocase_training.data.manifests import (
     reconcile_manifest_counts,
     summarize_cross_target_candidates,
 )
+from biocase_training.distillation.oof_align import OOFLeakageError
 from biocase_training.evaluation.locked_test import run_one_shot_locked_test_evaluation
 from biocase_training.evaluation.metrics import FinalLockedTestPermit, LockedTestGuardError
 from biocase_training.export.deployment import (
@@ -65,6 +71,7 @@ from biocase_training.training.teacher_pipeline import (
     generate_fitted_teacher_oof_from_folds,
     package_and_audit_oof_teacher_predictions,
     select_research_teacher,
+    verify_teacher_oof_artifact,
 )
 from biocase_training.training.trainer import require_gate_or_raise, verify_phase_1_5_readiness
 
@@ -128,7 +135,14 @@ def _load_bag_samples_from_release(
                 w[c] = float(r["training_target_weight"])
         if m.sum() == 0:
             continue
-        cached = cache.get(bag.instance_id, a_sha, "raw_wave", f"{f_fp}_{bag.window_length_s}_{bag.selected_window_count}")
+        win_sig = compute_window_signature(bag.window_ids, bag.start_s, bag.end_s)
+        cached = cache.get(
+            bag.instance_id,
+            a_sha,
+            "raw_wave",
+            f"{f_fp}_{bag.window_length_s}_{bag.selected_window_count}",
+            window_signature=win_sig,
+        )
         if cached is None:
             wave, sr = load_canonical_audio(reader.release_root, rel_p, expected_sr_hz=sample_rate_hz, expected_sha256=a_sha or None)
             specs = []
@@ -136,7 +150,19 @@ def _load_bag_samples_from_release(
                 i0, i1 = int(round(s_s * sr)), int(round(e_s * sr))
                 specs.append(extract_features(wave[i0:i1], feature_cfg))
             cached = np.stack(specs, axis=0)
-            cache.put(bag.instance_id, a_sha, "raw_wave", f"{f_fp}_{bag.window_length_s}_{bag.selected_window_count}", cached)
+            cache.put(
+                bag.instance_id,
+                a_sha,
+                "raw_wave",
+                f"{f_fp}_{bag.window_length_s}_{bag.selected_window_count}",
+                cached,
+                window_signature=win_sig,
+                extra_meta={
+                    "window_ids": [str(w) for w in bag.window_ids],
+                    "starts_s": [float(s_s) for s_s in bag.start_s],
+                    "ends_s": [float(e_s) for e_s in bag.end_s],
+                },
+            )
         for wid, s_s, e_s in zip(bag.window_ids, bag.start_s, bag.end_s):
             win_records.append({"window_id": wid, "instance_id": bag.instance_id, "start_s": s_s, "end_s": e_s})
         samples.append(
@@ -168,7 +194,7 @@ class _CleanGateGroup(click.Group):
     def invoke(self, ctx: click.Context) -> object:
         try:
             return super().invoke(ctx)
-        except (PolicyBlockedError, HardwareGateBlockedError, LockedTestGuardError, ModelContractError) as exc:
+        except (PolicyBlockedError, HardwareGateBlockedError, LockedTestGuardError, ModelContractError, OOFLeakageError) as exc:
             raise click.ClickException(str(exc)) from None
 
 
@@ -582,6 +608,7 @@ def benchmark_encoders_cmd(
         manifest_df=manifest_df,
         cache_dir=cache_dir,
         output_dir=output_dir,
+        label_policy=lp,
         pooling_mode=pooling_mode,
         epochs=epochs,
         bootstrap_replicates=bootstrap_replicates,
@@ -612,7 +639,7 @@ def select_teacher_cmd(policy_dir: Path, summaries: tuple[Path, ...], output_dir
 @click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"))
 @click.option("--oof-windows", type=click.Path(path_type=Path), default=None, help="Existing OOF window parquet to package & audit.")
 @click.option("--fold-checkpoints-dir", type=click.Path(path_type=Path), default=None, help="Generate fitted-head OOF from fold_*/checkpoints/best_model.pt.")
-@click.option("--fit-groups", type=click.Path(path_type=Path), required=True)
+@click.option("--fit-groups", type=click.Path(path_type=Path), default=None, help="Optional fit_groups_by_fold.json to cross-check (required only in --oof-windows mode).")
 @click.option("--teacher-checkpoint-sha256", type=str, required=True)
 @click.option("--fitted-head-sha256", type=str, default=None)
 @click.option("--zero-shot-native", is_flag=True, default=False)
@@ -628,7 +655,7 @@ def generate_oof_cmd(
     policy_dir: Path,
     oof_windows: Path | None,
     fold_checkpoints_dir: Path | None,
-    fit_groups: Path,
+    fit_groups: Path | None,
     teacher_checkpoint_sha256: str,
     fitted_head_sha256: str | None,
     zero_shot_native: bool,
@@ -649,13 +676,18 @@ def generate_oof_cmd(
         raise click.UsageError("Cannot combine `--fold-checkpoints-dir` with `--zero-shot-native`; keep zero-shot native predictions separate.")
 
     reader = DatasetV1Reader(release_root)
+    info = reader.preflight(verify_all_audio_checksums=False)
     sa_df = reader.read_table("policy/split_assignments.parquet")
-    raw_fg = json.loads(fit_groups.read_text(encoding="utf-8"))
-    fg_map = {int(k): set(v) for k, v in raw_fg.items()}
+    manifest_df = build_recording_target_manifest(reader)
+    status_lut = manifest_df[["instance_id", "formal_use_status"]].drop_duplicates(subset=["instance_id"])
+    sa_with_status = sa_df.merge(status_lut, on="instance_id", how="left")
+    fg_map = None
+    if fit_groups is not None:
+        raw_fg = json.loads(fit_groups.read_text(encoding="utf-8"))
+        fg_map = {int(k): set(v) for k, v in raw_fg.items()}
 
     if fold_checkpoints_dir is not None:
         lp, _ = load_training_label_policy(policy_dir / "training_label_policy.yaml", require_approved=True)
-        manifest_df = build_recording_target_manifest(reader)
         if model_family == "dscnn_student":
             fcfg = FeatureConfig(feature_type="ei_mfe", sample_rate_hz=sample_rate_hz, n_mels=40, f_max_hz=min(7500.0, sample_rate_hz / 2.0 - 200.0))
             factory = lambda: build_dscnn_student(n_mels=fcfg.n_mels)  # noqa: E731
@@ -669,24 +701,28 @@ def generate_oof_cmd(
             samples=samples,
             model_factory=factory,
             fold_checkpoints_dir=fold_checkpoints_dir,
-            fit_groups_by_fold=fg_map,
             teacher_checkpoint_sha256=teacher_checkpoint_sha256,
-            split_assignments_df=sa_df,
+            split_assignments_df=sa_with_status,
             output_dir=output_dir,
+            fit_groups_by_fold=fg_map,
+            dataset_manifest_sha256=info.manifest_sha256,
             batch_size=batch_size,
         )
         click.echo(f"Phase 7 fitted-head OOF generated & audited: {res['rows_audited']} rows persisted.")
         return
 
+    if fg_map is None:
+        raise click.UsageError("`--fit-groups` is required when packaging precomputed `--oof-windows`.")
     oof_df = pd.read_parquet(oof_windows)  # type: ignore[arg-type]
     res = package_and_audit_oof_teacher_predictions(
         oof_df,
-        sa_df,
+        sa_with_status,
         fit_groups_by_fold=fg_map,
         teacher_checkpoint_sha256=teacher_checkpoint_sha256,
         fitted_head_sha256=fitted_head_sha256,
         output_dir=output_dir,
         is_zero_shot_native=zero_shot_native,
+        dataset_manifest_sha256=info.manifest_sha256,
     )
     click.echo(f"Phase 7 OOF teacher audit passed: {res['rows_audited']} rows persisted.")
 
@@ -696,6 +732,7 @@ def generate_oof_cmd(
 @click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"))
 @click.option("--phase-1-5-report", type=click.Path(path_type=Path), default=Path("reports/model_training/data_adequacy/phase_1_5_data_adequacy.json"))
 @click.option("--teacher-oof", type=click.Path(path_type=Path), required=True)
+@click.option("--teacher-oof-audit", type=click.Path(path_type=Path), default=None, help="Path to oof_teacher_audit.json (defaults to <teacher-oof dir>/oof_teacher_audit.json).")
 @click.option("--output-dir", type=click.Path(path_type=Path), default=Path("reports/model_training/distillation"))
 @click.option("--sample-rate-hz", type=int, default=16000)
 @click.option("--window-length-s", type=float, default=1.5)
@@ -709,6 +746,7 @@ def train_student_cmd(
     policy_dir: Path,
     phase_1_5_report: Path,
     teacher_oof: Path,
+    teacher_oof_audit: Path | None,
     output_dir: Path,
     sample_rate_hz: int,
     window_length_s: float,
@@ -727,11 +765,21 @@ def train_student_cmd(
     info = reader.preflight(verify_all_audio_checksums=False)
     verify_phase_1_5_readiness(phase_1_5_report, info.manifest_sha256, policy_hashes, cvp)
     manifest_df = build_recording_target_manifest(reader)
+    sa_df = reader.read_table("policy/split_assignments.parquet")
+    status_lut = manifest_df[["instance_id", "formal_use_status"]].drop_duplicates(subset=["instance_id"])
+    sa_with_status = sa_df.merge(status_lut, on="instance_id", how="left")
+    audit_path = teacher_oof_audit if teacher_oof_audit is not None else teacher_oof.parent / "oof_teacher_audit.json"
+    t_oof, _ = verify_teacher_oof_artifact(
+        teacher_oof_path=teacher_oof,
+        audit_report_path=audit_path,
+        split_assignments_df=sa_with_status,
+        expected_dataset_manifest_sha256=info.manifest_sha256,
+        require_fitted_oof=True,
+    )
     fcfg = FeatureConfig(feature_type="ei_mfe", sample_rate_hz=sample_rate_hz, n_mels=40, f_max_hz=min(7500.0, sample_rate_hz / 2.0 - 200.0))
     base_samples, win_df = _load_bag_samples_from_release(
         reader, manifest_df, lp, window_length_s, sample_rate_hz, fixed_window_count, fcfg, output_dir / "feature_cache"
     )
-    t_oof = pd.read_parquet(teacher_oof)
     dist_samples, align_stats = attach_aligned_teacher_targets_to_student_bags(base_samples, win_df, t_oof)
     atomic_write_json(output_dir / "teacher_student_alignment.json", align_stats)
     base_cfg = MILTrainConfig(experiment_id="dscnn_student", model_family="dscnn_student", epochs=epochs)
@@ -781,8 +829,7 @@ def export_student_cmd(student_config: Path, checkpoint: Path, mode: str, output
 @click.option("--checkpoint", type=click.Path(path_type=Path), required=True)
 @click.option("--label-policy", type=click.Path(path_type=Path), default=Path("configs/training/training_label_policy.yaml"))
 @click.option("--selection-policy", type=click.Path(path_type=Path), default=Path("configs/training/selection_policy.yaml"))
-@click.option("--preprocessing-fingerprint", type=str, required=True)
-@click.option("--lock-dir", type=click.Path(path_type=Path), default=None, help="Optional override directory for release-level lockfile.")
+@click.option("--preprocessing-config", type=click.Path(path_type=Path), required=True, help="Actual YAML/JSON preprocessing config artifact used to compute the fingerprint.")
 @click.option("--output-dir", type=click.Path(path_type=Path), default=Path("reports/model_training/final_locked_test"))
 def eval_locked_test_cmd(
     release_root: Path,
@@ -791,11 +838,10 @@ def eval_locked_test_cmd(
     checkpoint: Path,
     label_policy: Path,
     selection_policy: Path,
-    preprocessing_fingerprint: str,
-    lock_dir: Path | None,
+    preprocessing_config: Path,
     output_dir: Path,
 ) -> None:
-    """Phase 10: One-shot pre-registered report-only locked-test evaluation (artifact-verified & release-locked)."""
+    """Phase 10: One-shot pre-registered report-only locked-test evaluation (atomic, non-overridable release lock)."""
     assert_output_outside_release(output_dir, release_root)
     if not permit_file.exists():
         raise click.ClickException(f"Locked-test permit file missing: {permit_file}")
@@ -815,8 +861,7 @@ def eval_locked_test_cmd(
         checkpoint_path=checkpoint,
         label_policy_path=label_policy,
         selection_policy_path=selection_policy,
-        expected_preprocessing_fingerprint=preprocessing_fingerprint,
-        lock_root=lock_dir,
+        preprocessing_config_path=preprocessing_config,
     )
     click.echo(
         f"Phase 10 one-shot locked-test evaluation complete: "

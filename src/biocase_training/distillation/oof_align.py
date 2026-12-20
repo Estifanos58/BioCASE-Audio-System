@@ -26,6 +26,34 @@ class AlignedDistillationTarget:
     alignment_method: str = "overlap_weighted_mean"
 
 
+def derive_expected_fit_groups_by_fold(
+    split_assignments_df: pd.DataFrame,
+    allowed_roles: set[str] | None = None,
+) -> tuple[dict[int, set[str]], dict[int, set[str]]]:
+    """Derive expected (fit_groups_by_fold, held_out_groups_by_fold) directly from frozen Dataset v1 folds.
+
+    Strictly excludes `locked_test` and `excluded` (and non-permitted rows when `formal_use_status` is present).
+    """
+    required = {"split_group_id", "split_role", "development_fold"}
+    missing = [c for c in required if c not in split_assignments_df.columns]
+    if missing:
+        raise ValueError(f"split_assignments_df missing required columns to derive fold groups: {missing}")
+    roles = set(allowed_roles or {"train", "validation"}) - {"locked_test", "excluded"}
+    df = split_assignments_df[split_assignments_df["split_role"].astype(str).isin(roles)].copy()
+    if "formal_use_status" in df.columns:
+        df = df[df["formal_use_status"].astype(str) == "permitted"].copy()
+    df["development_fold"] = df["development_fold"].astype(int)
+    df = df[df["development_fold"] >= 0].copy()
+
+    folds = sorted(int(f) for f in df["development_fold"].unique())
+    fit_by_fold: dict[int, set[str]] = {}
+    val_by_fold: dict[int, set[str]] = {}
+    for f in folds:
+        fit_by_fold[f] = set(df.loc[df["development_fold"] != f, "split_group_id"].astype(str))
+        val_by_fold[f] = set(df.loc[df["development_fold"] == f, "split_group_id"].astype(str))
+    return fit_by_fold, val_by_fold
+
+
 def audit_oof_teacher_predictions(
     oof_df: pd.DataFrame,
     split_assignments_df: pd.DataFrame,

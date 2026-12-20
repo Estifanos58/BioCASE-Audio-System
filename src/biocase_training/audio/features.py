@@ -115,8 +115,26 @@ def extract_features(wave: np.ndarray, cfg: FeatureConfig) -> np.ndarray:
     return out.astype(np.dtype(cfg.dtype), copy=False)
 
 
+def compute_window_signature(
+    window_ids: tuple[str, ...] | list[str],
+    starts_s: tuple[float, ...] | list[float],
+    ends_s: tuple[float, ...] | list[float],
+) -> str:
+    """Deterministic SHA-256 fingerprint over exact ordered window IDs and start/end timestamps."""
+    if not (len(window_ids) == len(starts_s) == len(ends_s)) or len(window_ids) == 0:
+        raise ValueError(
+            f"Window signature requires non-empty equal-length sequences "
+            f"(got ids={len(window_ids)}, starts={len(starts_s)}, ends={len(ends_s)})."
+        )
+    entries = [
+        {"window_id": str(w), "start_s": round(float(s), 6), "end_s": round(float(e), 6)}
+        for w, s, e in zip(window_ids, starts_s, ends_s)
+    ]
+    return sha256_json(entries)[:24]
+
+
 class FingerprintedFeatureCache:
-    """Cache invalidated automatically whenever audio hash, model checkpoint hash, or preprocess hash changes."""
+    """Cache invalidated automatically whenever audio, checkpoint, preprocess, or window IDs/timestamps change."""
 
     def __init__(self, cache_dir: Path) -> None:
         self.cache_dir = Path(cache_dir)
@@ -128,8 +146,11 @@ class FingerprintedFeatureCache:
         audio_sha256: str,
         checkpoint_sha256: str,
         preprocessing_fingerprint: str,
+        window_signature: str = "",
     ) -> str:
-        raw = f"{instance_id}|{audio_sha256}|{checkpoint_sha256}|{preprocessing_fingerprint}".encode("utf-8")
+        raw = f"{instance_id}|{audio_sha256}|{checkpoint_sha256}|{preprocessing_fingerprint}|{window_signature}".encode(
+            "utf-8"
+        )
         return sha256_bytes(raw)[:24]
 
     def _paths(self, key: str) -> tuple[Path, Path]:
@@ -141,8 +162,11 @@ class FingerprintedFeatureCache:
         audio_sha256: str,
         checkpoint_sha256: str,
         preprocessing_fingerprint: str,
+        window_signature: str = "",
     ) -> np.ndarray | None:
-        key = self.compute_key(instance_id, audio_sha256, checkpoint_sha256, preprocessing_fingerprint)
+        key = self.compute_key(
+            instance_id, audio_sha256, checkpoint_sha256, preprocessing_fingerprint, window_signature=window_signature
+        )
         arr_p, meta_p = self._paths(key)
         if not arr_p.exists() or not meta_p.exists():
             return None
@@ -153,6 +177,7 @@ class FingerprintedFeatureCache:
             meta.get("audio_sha256") != audio_sha256
             or meta.get("checkpoint_sha256") != checkpoint_sha256
             or meta.get("preprocessing_fingerprint") != preprocessing_fingerprint
+            or meta.get("window_signature", "") != window_signature
         ):
             return None
         return np.load(arr_p, allow_pickle=False)
@@ -164,9 +189,12 @@ class FingerprintedFeatureCache:
         checkpoint_sha256: str,
         preprocessing_fingerprint: str,
         array: np.ndarray,
+        window_signature: str = "",
         extra_meta: dict[str, Any] | None = None,
     ) -> Path:
-        key = self.compute_key(instance_id, audio_sha256, checkpoint_sha256, preprocessing_fingerprint)
+        key = self.compute_key(
+            instance_id, audio_sha256, checkpoint_sha256, preprocessing_fingerprint, window_signature=window_signature
+        )
         arr_p, meta_p = self._paths(key)
         tmp_p = arr_p.with_suffix(".tmp.npy")
         np.save(tmp_p, np.asarray(array), allow_pickle=False)
@@ -177,6 +205,7 @@ class FingerprintedFeatureCache:
             "audio_sha256": audio_sha256,
             "checkpoint_sha256": checkpoint_sha256,
             "preprocessing_fingerprint": preprocessing_fingerprint,
+            "window_signature": window_signature,
             "shape": list(array.shape),
             "dtype": str(array.dtype),
             **(extra_meta or {}),

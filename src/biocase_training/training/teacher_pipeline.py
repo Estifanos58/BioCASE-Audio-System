@@ -8,7 +8,12 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 
-from biocase_training.distillation.oof_align import align_teacher_to_student_windows, audit_oof_teacher_predictions
+from biocase_training.distillation.oof_align import (
+    OOFLeakageError,
+    align_teacher_to_student_windows,
+    audit_oof_teacher_predictions,
+    derive_expected_fit_groups_by_fold,
+)
 from biocase_training.evaluation.metrics import (
     evaluate_shortcut_gate,
     paired_cluster_bootstrap_delta_ap,
@@ -118,6 +123,7 @@ def package_and_audit_oof_teacher_predictions(
     fitted_head_sha256: str | None,
     output_dir: Path,
     is_zero_shot_native: bool = False,
+    dataset_manifest_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Attach provenance hashes, audit OOF teacher separation, and persist checksummed targets (Phase 7)."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -139,8 +145,10 @@ def package_and_audit_oof_teacher_predictions(
         **audit,
         "oof_teacher_path": str(out_p),
         "oof_teacher_sha256": sha256_file(out_p),
+        "dataset_manifest_sha256": str(dataset_manifest_sha256) if dataset_manifest_sha256 else None,
         "teacher_checkpoint_sha256": str(teacher_checkpoint_sha256),
         "fitted_head_sha256": str(fitted_head_sha256) if not is_zero_shot_native else None,
+        "fit_groups_source": "external_supplied_verified_against_split_assignments",
     }
     atomic_write_json(output_dir / "oof_teacher_audit.json", res)
     return res
@@ -150,18 +158,22 @@ def generate_fitted_teacher_oof_from_folds(
     samples: list[BagTensorSample],
     model_factory: Callable[[], Any],
     fold_checkpoints_dir: Path,
-    fit_groups_by_fold: dict[int, set[str]],
     teacher_checkpoint_sha256: str,
     split_assignments_df: pd.DataFrame,
     output_dir: Path,
+    fit_groups_by_fold: dict[int, set[str]] | None = None,
+    dataset_manifest_sha256: str | None = None,
     target_ids: tuple[str, ...] = DEFAULT_TARGETS,
     batch_size: int = 8,
 ) -> dict[str, Any]:
     """Generate genuine OOF window predictions directly from each fold's verified best_model.pt (Phase 7).
 
-    - Loads each fold's `best_model.pt`, verifies its recorded SHA-256 & provenance, and runs inference
-      STRICTLY on held-out fold validation bags (zero locked_test access, zero artificial timestamps).
-    - Records actual per-fold `fitted_head_sha256` and audits zero split_group_id leakage.
+    - Derives expected training/held-out groups directly from frozen `split_assignments_df` folds
+      (NEVER trusts an external JSON file alone).
+    - Verifies each fold's `best_model.pt` SHA-256 AND compares the checkpoint's recorded
+      `train_split_groups` / `val_split_groups` / `held_out_fold` metadata against the frozen folds.
+    - Cross-checks optional `fit_groups_by_fold` if supplied and rejects any mismatch.
+    - Runs inference STRICTLY on held-out fold validation bags with exact Dataset v1 window IDs/timestamps.
     """
     import json
     import torch
@@ -172,11 +184,15 @@ def generate_fitted_teacher_oof_from_folds(
     output_dir.mkdir(parents=True, exist_ok=True)
     assert_locked_test_excluded(pd.Series([b.split_role for b in samples]), "generate_fitted_teacher_oof_from_folds")
 
+    expected_fit_by_fold, expected_val_by_fold = derive_expected_fit_groups_by_fold(split_assignments_df)
     folds = sorted({int(b.development_fold) for b in samples if int(b.development_fold) >= 0})
     all_rows: list[dict[str, Any]] = []
     head_shas_by_fold: dict[str, str] = {}
+    verified_fit_groups: dict[int, set[str]] = {}
 
     for f in folds:
+        if f not in expected_fit_by_fold or f not in expected_val_by_fold:
+            raise OOFLeakageError(f"Fold {f} not present in frozen split_assignments_df.")
         ckpt_dir = fold_checkpoints_dir / f"fold_{f}" / "checkpoints"
         latest_p = ckpt_dir / "latest.json"
         if not latest_p.exists():
@@ -192,8 +208,39 @@ def generate_fitted_teacher_oof_from_folds(
             raise AssertionError(f"Fold {f} best_model.pt SHA-256 mismatch: expected={best_sha}, actual={actual_sha}")
         head_shas_by_fold[str(f)] = actual_sha
 
-        model = model_factory()
         payload = torch.load(str(best_p), map_location="cpu", weights_only=False)
+        ck_meta = payload.get("metadata") or {}
+        if ck_meta.get("held_out_fold") is None or int(ck_meta["held_out_fold"]) != int(f):
+            raise OOFLeakageError(
+                f"Fold {f} checkpoint metadata held_out_fold mismatch: got {ck_meta.get('held_out_fold')!r}."
+            )
+        if "train_split_groups" not in ck_meta or not ck_meta["train_split_groups"]:
+            raise OOFLeakageError(
+                f"Fold {f} checkpoint metadata missing 'train_split_groups'; cannot verify OOF separation."
+            )
+        ck_fit_groups = {str(g) for g in ck_meta["train_split_groups"]}
+        held_out_overlap = ck_fit_groups & expected_val_by_fold[f]
+        if held_out_overlap:
+            raise OOFLeakageError(
+                f"Fold {f} checkpoint train_split_groups leaks {len(held_out_overlap)} held-out group(s): "
+                f"{sorted(held_out_overlap)[:5]}"
+            )
+        unexpected_groups = ck_fit_groups - expected_fit_by_fold[f]
+        if unexpected_groups:
+            raise OOFLeakageError(
+                f"Fold {f} checkpoint train_split_groups contains {len(unexpected_groups)} unexpected/forbidden "
+                f"group(s) outside frozen fold fit set: {sorted(unexpected_groups)[:5]}"
+            )
+        if fit_groups_by_fold is not None:
+            ext_fg = {str(g) for g in fit_groups_by_fold.get(f, set())}
+            if ext_fg != ck_fit_groups:
+                raise OOFLeakageError(
+                    f"Fold {f} external fit_groups JSON disagrees with checkpoint metadata "
+                    f"(external={len(ext_fg)} vs checkpoint={len(ck_fit_groups)})."
+                )
+        verified_fit_groups[f] = ck_fit_groups
+
+        model = model_factory()
         model.load_state_dict(payload["model_state_dict"])
 
         va_samples = [b for b in samples if int(b.development_fold) == f]
@@ -229,7 +276,7 @@ def generate_fitted_teacher_oof_from_folds(
     audit = audit_oof_teacher_predictions(
         oof_df,
         split_assignments_df,
-        teacher_fit_groups_by_fold=fit_groups_by_fold,
+        teacher_fit_groups_by_fold=verified_fit_groups,
         is_zero_shot_native=False,
     )
     out_p = output_dir / "oof_teacher_predictions.parquet"
@@ -238,11 +285,109 @@ def generate_fitted_teacher_oof_from_folds(
         **audit,
         "oof_teacher_path": str(out_p),
         "oof_teacher_sha256": sha256_file(out_p),
+        "dataset_manifest_sha256": str(dataset_manifest_sha256) if dataset_manifest_sha256 else None,
         "teacher_checkpoint_sha256": str(teacher_checkpoint_sha256),
         "fitted_head_sha256_by_fold": head_shas_by_fold,
+        "fit_groups_source": "frozen_split_assignments_verified_against_checkpoint_metadata",
     }
     atomic_write_json(output_dir / "oof_teacher_audit.json", res)
     return res
+
+
+def verify_teacher_oof_artifact(
+    teacher_oof_path: Path,
+    audit_report_path: Path,
+    split_assignments_df: pd.DataFrame,
+    expected_dataset_manifest_sha256: str | None = None,
+    require_fitted_oof: bool = True,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Verify OOF teacher audit report, parquet SHA-256, release match, fold provenance & zero leakage."""
+    import json
+
+    if not Path(audit_report_path).exists():
+        raise OOFLeakageError(
+            f"OOF teacher audit report missing: {audit_report_path}. Run `generate-oof` before student training."
+        )
+    if not Path(teacher_oof_path).exists():
+        raise FileNotFoundError(f"OOF teacher predictions parquet missing: {teacher_oof_path}")
+
+    audit = json.loads(Path(audit_report_path).read_text(encoding="utf-8"))
+    if str(audit.get("status")) != "passed":
+        raise OOFLeakageError(f"OOF teacher audit did not pass (status={audit.get('status')!r}).")
+
+    expected_sha = str(audit.get("oof_teacher_sha256") or "")
+    actual_sha = sha256_file(Path(teacher_oof_path))
+    if not expected_sha or actual_sha != expected_sha:
+        raise OOFLeakageError(
+            f"OOF teacher parquet SHA-256 mismatch: audit={expected_sha!r}, actual={actual_sha!r}."
+        )
+
+    if not str(audit.get("teacher_checkpoint_sha256") or "").strip():
+        raise OOFLeakageError("OOF teacher audit missing teacher_checkpoint_sha256 provenance.")
+
+    is_zs = bool(audit.get("is_zero_shot_native", False))
+    if require_fitted_oof and is_zs:
+        raise OOFLeakageError(
+            "Student distillation requires fitted OOF teacher predictions; audit is marked is_zero_shot_native=true."
+        )
+
+    if expected_dataset_manifest_sha256:
+        rec_sha = str(audit.get("dataset_manifest_sha256") or "")
+        if rec_sha != str(expected_dataset_manifest_sha256):
+            raise OOFLeakageError(
+                f"OOF teacher dataset_manifest_sha256 mismatch: audit={rec_sha!r}, current={expected_dataset_manifest_sha256!r}."
+            )
+
+    oof_df = pd.read_parquet(teacher_oof_path)
+    if oof_df.empty:
+        raise OOFLeakageError("OOF teacher predictions table is empty.")
+
+    # Verify per-row provenance & fold alignment against frozen split_assignments_df
+    expected_fit_by_fold, _ = derive_expected_fit_groups_by_fold(split_assignments_df)
+    audit_oof_teacher_predictions(
+        oof_df,
+        split_assignments_df,
+        teacher_fit_groups_by_fold=expected_fit_by_fold,
+        is_zero_shot_native=is_zs,
+    )
+
+    if not is_zs:
+        by_fold_shas = audit.get("fitted_head_sha256_by_fold")
+        single_sha = audit.get("fitted_head_sha256")
+        if by_fold_shas and isinstance(by_fold_shas, dict):
+            for f_val, grp in oof_df.groupby("development_fold"):
+                exp_h = str(by_fold_shas.get(str(int(f_val))) or "")
+                actual_hs = set(grp["fitted_head_sha256"].astype(str))
+                if not exp_h or actual_hs != {exp_h}:
+                    raise OOFLeakageError(
+                        f"OOF teacher fold {int(f_val)} fitted_head_sha256 mismatch vs audit: "
+                        f"expected={exp_h!r}, found={sorted(actual_hs)}."
+                    )
+        elif single_sha:
+            actual_hs = set(oof_df["fitted_head_sha256"].astype(str))
+            if actual_hs != {str(single_sha)}:
+                raise OOFLeakageError(
+                    f"OOF teacher fitted_head_sha256 mismatch vs audit: expected={single_sha!r}, found={sorted(actual_hs)}."
+                )
+        else:
+            raise OOFLeakageError("OOF teacher audit missing fitted_head_sha256 provenance.")
+
+    actual_folds = sorted(int(f) for f in oof_df["development_fold"].unique())
+    if audit.get("folds_present") is not None and sorted(int(f) for f in audit["folds_present"]) != actual_folds:
+        raise OOFLeakageError(
+            f"OOF teacher folds_present mismatch: audit={audit.get('folds_present')}, parquet={actual_folds}."
+        )
+    if "development_fold" in split_assignments_df.columns:
+        sa_folds = split_assignments_df[["instance_id", "development_fold"]].rename(
+            columns={"development_fold": "frozen_fold"}
+        )
+        chk = oof_df[["instance_id", "development_fold"]].merge(sa_folds, on="instance_id", how="left", validate="many_to_one")
+        if (chk["development_fold"].astype(int) != chk["frozen_fold"].astype(int)).any():
+            raise OOFLeakageError("OOF teacher development_fold disagrees with frozen split_assignments_df.")
+    if "is_zero_shot_native" in oof_df.columns and (oof_df["is_zero_shot_native"].astype(bool) != is_zs).any():
+        raise OOFLeakageError("OOF teacher parquet mixes zero-shot native and fitted-head predictions.")
+
+    return oof_df, audit
 
 
 def attach_aligned_teacher_targets_to_student_bags(
