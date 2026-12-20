@@ -1,0 +1,22 @@
+# BioCASE Development Cross-Validation Policy (FAIL-CLOSED TEMPLATE)
+# Recommended Option A: five_fold_combined_train_validation (validation role is NOT an untouched holdout under Option A).
+
+metadata:
+  version: null
+  owner_approved: false
+  approved_by: null
+  approval_date: null
+  rationale: null
+  source_release_id: null
+  dataset_schema_version: "1.4"
+
+protocol: null # option_a_five_fold_combined_train_validation | option_b_train_only_fixed_val
+use_frozen_stage6_folds: true
+group_key: "split_group_id"
+validation_role_is_untouched_holdout: null # Under Option A must be explicitly set to false.
+allow_validation_role_in_augmentation_pool: false
+fold_specific_augmentation_required: true
+minimum_positive_groups_per_target_fold: null
+minimum_negative_groups_per_target_fold: null
+minimum_positive_hours_per_target_fold: null
+minimum_negative_hours_per_target_fold: null

@@ -1,0 +1,15 @@
+# Training-Only Fold-Specific Augmentation Configuration (Master Plan Section 8)
+training_only: true
+fold_specific_filtering_required: true
+allow_validation_role_sources: false
+synthetic_mixing_enabled: false # Opt-in only under separate reviewed policy (foreground_purity=unverified).
+seed: 202604
+transforms:
+  gain_db_range: [-6.0, 6.0]
+  max_time_shift_ms: 250.0
+  spec_augment:
+    enabled: true
+    max_freq_mask: 8
+    max_time_mask: 16
+    num_freq_masks: 1
+    num_time_masks: 1

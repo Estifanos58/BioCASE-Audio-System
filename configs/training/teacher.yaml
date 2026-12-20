@@ -1,0 +1,10 @@
+# Phase 6/7 Research Teacher Freeze Template (unset until selection criteria pass)
+frozen: false
+selected_model_name: null
+selected_model_version: null
+checkpoint_sha256: null
+fitted_head_sha256: null
+is_zero_shot_native: null
+requires_oof_for_distillation: true
+selection_policy_sha256: null
+shortcut_gate_passed: false

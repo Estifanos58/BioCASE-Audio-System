@@ -1,0 +1,22 @@
+# Optional Exploratory Cross-Target Negative Policy (DISABLED BY DEFAULT)
+# Never enables cross-target negatives in the primary clean-negative arm or locked-test evaluation.
+
+metadata:
+  version: null
+  owner_approved: false
+  approved_by: null
+  approval_date: null
+  rationale: "Disabled by default; Dataset v1 lacks exclusivity proof for target-folder recordings."
+  source_release_id: null
+  dataset_schema_version: "1.4"
+
+enabled: false
+separate_from_primary_arm: true
+never_modify_locked_test_labels: true
+require_explicit_exclusivity_evidence: true
+exclude_also_species: true
+exclude_conflicts: true
+exclude_unresolved_taxonomy: true
+exclude_contamination_flags: true
+exclude_incomplete_screens: true
+label_description: "heuristic_weak_supervision_experimental_only"

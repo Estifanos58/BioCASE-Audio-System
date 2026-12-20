@@ -1,0 +1,10 @@
+# Track D: Optional Bird-MAE / BEATs Transformer Family (DEFERRED & GATED per Section 6.5)
+enabled: false
+baseline_complete: false
+birdnet_benchmark_complete: false
+perch_benchmark_complete: false
+checkpoint_license_verified: false
+exposure_documented: false
+coverage_quantified: false
+distinct_research_question: null
+note: "Bird-MAE/BirdSet pretraining overlaps Xeno-canto; cannot serve as independent Xeno-canto estimate."

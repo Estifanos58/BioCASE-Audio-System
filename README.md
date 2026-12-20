@@ -91,3 +91,30 @@ python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml 
 python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --resume
 python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --verify-only
 ```
+
+## Downstream Model-Training Pipeline (`biocase_training`)
+
+Implemented as a **separate, modular package** under `src/biocase_training/` following [docs/Model_Training_Master_Plan.md](file:///d:/Thesis/BioCASE-Audio-System/docs/Model_Training_Master_Plan.md) (v1.2). It treats the frozen Dataset v1 release (`../biocase_dataset_v1_r2`) strictly **read-only** and does not modify `src/biocase_pipeline/` (Stages `0–13`).
+
+- **Fail-closed governance policies:** `configs/training/` contains all 16 templates with explicit `null` / `owner_approved: false` fields for unresolved owner decisions (cross-target negatives and silver window loss remain disabled by default).
+- **Thin Kaggle orchestration notebooks:** `notebooks/kaggle/00_release_preflight.ipynb` through `07_final_evaluation.ipynb`.
+- **Read-only audit commands (executable before policy approval):**
+  ```powershell
+  python -m biocase_training runtime-info
+  python -m biocase_training preflight --release-root ../biocase_dataset_v1_r2 [--verify-audio]
+  python -m biocase_training build-manifests --release-root ../biocase_dataset_v1_r2
+  python -m biocase_training audit-policies --policy-dir configs/training
+  python -m biocase_training phase-1-5-audit --release-root ../biocase_dataset_v1_r2 --run-shortcut-baselines
+  ```
+- **Gated executable commands (implemented end-to-end; fail closed until owner policies, Phase 1.5 report freshness, verified checkpoints/labels, or hardware permits are approved):** `train-mil`, `benchmark-encoders`, `select-teacher`, `generate-oof`, `train-student`, `export-student`, `eval-locked-test`.
+  - **Phase 1.5 gate:** `train-mil`, `benchmark-encoders`, and `train-student` require an up-to-date passing `phase_1_5_data_adequacy.json` matching the live Dataset v1 manifest SHA-256, policy hashes, and approved minimum group/hour fold thresholds.
+  - **Exact OOF timestamps, leakage audit & resume:** MIL CV and Phase 7 fitted-head OOF generation (`generate-oof --fold-checkpoints-dir ...`) preserve exact Dataset v1 `window_id`, `start_s`, and `end_s` (never fabricating timestamps), derive expected training/held-out groups directly from frozen `split_assignments.parquet` folds and verify them against checkpoint metadata (never trusting an external JSON alone), keep zero-shot native scores separate, and restore verified `best_model.pt` weights and history on `--resume`.
+  - **Local encoder loaders & label policy:** `benchmark-encoders` loads verified local BirdNET+ V3.0.1 (`.tflite`) and Perch v2 (TF SavedModel) backends with SHA-256, license, taxonomy, and output-shape checks, applies the exact approved `TrainingLabelPolicy` (positive origins/strengths, conflict exclusions, and permitted negative strata) to both zero-shot and fitted-head evaluation, and keys feature/embedding/native caches by exact window IDs and timestamps; real official checkpoints remain external prerequisites.
+  - **Verified distillation inputs:** `train-student` requires and verifies `oof_teacher_audit.json`, parquet SHA-256 checksum, Dataset v1 release match, per-fold `fitted_head_sha256` provenance, and zero leakage before accepting teacher predictions.
+  - **Phase 9 export distinction:** `export-student --mode esp32` (default) explicitly gates real ESP32-compatible TFLite Micro INT8 export behind toolchain, calibration audio, and on-board profiling (not yet implemented/runnable until target toolchain & hardware are supplied); `--mode host-proxy` runs a host-side PyTorch dynamic INT8 Linear check clearly flagged `esp32_deployable: false`.
+  - **One-shot locked test:** `eval-locked-test` enforces strict sequencing: (1) validates permit hashes, computed `--preprocessing-config` fingerprint, exact 3 target thresholds in `(0, 1)`, and prediction schema/duplicates/numeric ranges *without* reading locked-test labels; (2) atomically acquires (`O_CREAT | O_EXCL`) the local release-level lock at `~/.biocase_locks/locked_test_executed_<sha>.json`; (3) only *after* lock acquisition reads locked-test labels/eligibility, rejects foreign IDs, and enforces exact 1:1 coverage of every eligible `(instance_id, target_id)` pair; (4) evaluates and persists results. Any failure after lock acquisition permanently leaves the lock occupied (`status="failed_after_access"`). **Lock limitation:** `~/.biocase_locks` only enforces single-host, same-OS-user one-shot protection; it does **not** guarantee cross-machine, multi-user, or ephemeral-container (e.g., fresh Kaggle kernel) uniqueness unless backed by external shared persistent storage.
+- **Supported acoustic features (`src/biocase_training/audio/features.py`):** `log_mel` (natural-log Mel power), `log_mel_db` (`10*log10` Mel power), and `ei_mfe` (Edge-Impulse-style pre-emphasized magnitude Mel filterbank energy clipped & normalized in dB).
+- **Model-training tests (PyTorch-optional tests skip cleanly when `torch` is absent):**
+  ```powershell
+  python -m pytest tests/training -v
+  ```

@@ -1,0 +1,77 @@
+{
+  "phase": "phase_0_preflight",
+  "release_root": "D:\\Thesis\\biocase_dataset_v1_r2",
+  "dataset_version": "1.0.0",
+  "schema_version": "1.4",
+  "dataset_run_id": "run_20261220T071549Z",
+  "dataset_code_fingerprint": "9cad300e0ff7b13b",
+  "dataset_config_hash": "41091df574405a7329d1ac78399117524cdf87e8583c77318c10ab894ebd5882",
+  "dataset_manifest_sha256": "bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f",
+  "overall_passed": true,
+  "artifact_count": 10949,
+  "verified_tables": 19,
+  "verified_non_audio_checksums": 111,
+  "verified_audio_checksums": 0,
+  "all_checksums_verified": false,
+  "gates": {
+    "source_immutability": {
+      "passed": true,
+      "detail": "Verified 5445 source entries unchanged."
+    },
+    "primary_key_uniqueness": {
+      "passed": true,
+      "detail": "All 38 PK checks passed."
+    },
+    "foreign_keys_and_audio_only": {
+      "passed": true,
+      "detail": "All 37 FK/table checks passed cleanly."
+    },
+    "split_exclusivity_and_formal_use": {
+      "passed": true,
+      "detail": "Zero leakage across 5426 permitted split assignments and Stage 11 locked_test excluded."
+    },
+    "label_and_silver_contract": {
+      "passed": true,
+      "detail": "Three-state, evidence lineage, exposure gating, unlocalized-unknown & silver boundaries verified."
+    },
+    "window_no_padding_and_audio_hashes": {
+      "passed": true,
+      "detail": "Verified 376927 unpadded permitted formal windows and all canonical WAV SHA-256 hashes."
+    },
+    "augmentation_split_safety": {
+      "passed": true,
+      "detail": "Verified 3605 pool rows strictly confined to train & permitted."
+    },
+    "duplicate_controls_and_hard_linking": {
+      "passed": true,
+      "detail": "Stage 4 exact & planted positive/negative duplicate controls verified."
+    }
+  },
+  "runtime": {
+    "timestamp_utc": "2026-12-20T13:08:33.755138+00:00",
+    "is_kaggle": false,
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.14.7",
+    "cpu_count": 4,
+    "ram_total_gb": 7.88,
+    "ram_available_gb": 3.89,
+    "disk_free_gb": 52.86,
+    "gpu": {
+      "available": false,
+      "backend": null,
+      "devices": []
+    },
+    "packages": {
+      "numpy": "2.5.5",
+      "pandas": "3.1.1",
+      "pyarrow": "26.0.1",
+      "scipy": "1.18.1",
+      "sklearn": "1.9.1",
+      "soundfile": "0.14.0",
+      "soxr": "1.1.0",
+      "torch": "2.15.0+cpu",
+      "tensorflow": "2.22.0-rc1",
+      "onnxruntime": null
+    }
+  }
+}

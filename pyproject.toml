@@ -28,9 +28,15 @@ dependencies = [
 dev = [
     "pytest>=8.0.0",
 ]
+ml = [
+    "torch>=2.2.0",
+    "librosa>=0.10.0",
+    "matplotlib>=3.8.0",
+]
 
 [project.scripts]
 biocase-pipeline = "biocase_pipeline.cli:main"
+biocase-training = "biocase_training.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

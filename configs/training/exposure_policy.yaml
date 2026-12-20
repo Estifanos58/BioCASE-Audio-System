@@ -1,0 +1,27 @@
+# BioCASE Pretrained-Model & Cloud Exposure Policy (Master Plan Section 6.6 & 10.2)
+
+metadata:
+  version: null
+  owner_approved: false
+  approved_by: null
+  approval_date: null
+  rationale: null
+  source_release_id: null
+  dataset_schema_version: "1.4"
+
+required_cohorts:
+  - esc50
+  - xeno-canto
+  - rwtrain
+  - rwtest
+  - other_untagged
+
+allowed_exposure_labels:
+  - documented_overlap
+  - possible_overlap
+  - unknown
+  - documented_disjoint
+
+require_evidence_for_disjoint: true
+allow_kaggle_private_audio_upload: null # Owner must verify source licenses & Kaggle terms before uploading audio.
+approved_pretrained_checkpoints: []

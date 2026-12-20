@@ -1,0 +1,16 @@
+# Track A: BirdNET+ V3.0.1 Reference & Frozen-Embedding MIL (Phase 5 — gated)
+model_name: "BirdNET+_V3.0.1"
+version: "3.0.1"
+official_source_url: "https://zenodo.org/records/24362980"
+license_name: null        # Verify archive license before enabling.
+checkpoint_sha256: null   # Pin downloaded archive SHA-256 on Kaggle.
+sample_rate_hz: 32000
+segment_length_s: 3.0
+variable_length_supported: true
+embedding_dim: 1280
+frozen_encoder_only: true
+finetuning_supported: false
+target_label_mapping:
+  red_billed_quelea: "Quelea quelea_Red-billed Quelea"
+  village_weaver: "Ploceus cucullatus_Village Weaver"
+  common_bulbul: "Pycnonotus barbatus_Common Bulbul"

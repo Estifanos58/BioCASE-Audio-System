@@ -1,0 +1,17 @@
+# Track B: Google Perch v2 Reference & Frozen-Embedding MIL (Phase 5 — gated)
+model_name: "Google_Perch_v2"
+version: "2.0"
+official_source_url: "https://www.kaggle.com/models/google/bird-vocalization-classifier"
+license_name: null        # Verify Kaggle model license before enabling.
+checkpoint_sha256: null   # Pin downloaded checkpoint SHA-256 on Kaggle.
+sample_rate_hz: 32000
+segment_length_s: 5.0
+variable_length_supported: false
+embedding_dim: 1536
+frozen_encoder_only: true
+finetuning_supported: false
+note: "Stage 10 5s unpadded view covers only 2,325 recordings; report common-subset and full-5s results separately."
+target_label_mapping:
+  red_billed_quelea: "Quelea quelea"
+  village_weaver: "Ploceus cucullatus"
+  common_bulbul: "Pycnonotus barbatus"

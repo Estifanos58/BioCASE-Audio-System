@@ -1,0 +1,400 @@
+{
+  "phase": "phase_1_manifests",
+  "dataset_run_id": "run_20261220T071549Z",
+  "reconciliation": {
+    "total_target_label_rows": 16335,
+    "unique_instances": 5445,
+    "unique_split_groups": 5046,
+    "unique_hard_groups": 5441,
+    "unique_session_clusters": 5046,
+    "total_decoded_hours": 21.5807,
+    "split_role_instances": {
+      "excluded": 19,
+      "locked_test": 814,
+      "train": 3798,
+      "validation": 814
+    },
+    "formal_use_status_instances": {
+      "permitted": 5445
+    },
+    "source_cohort_instances": {
+      "esc50": 920,
+      "other_untagged": 80,
+      "rwtest": 600,
+      "rwtrain": 2431,
+      "xeno-canto": 1414
+    },
+    "target_state_rows": {
+      "0": 4917,
+      "1": 3591,
+      "unknown": 7827
+    },
+    "negative_stratum_rows": {
+      "environment_clean": 2760,
+      "other_bird_clean": 1920,
+      "quarantined_contaminated": 210,
+      "screen_incomplete": 27,
+      "target_positive": 3591,
+      "unknown_not_negative": 7827
+    },
+    "clean_negative_eligible_rows": 4680,
+    "cross_target_clean_negative_rows": 0,
+    "birdnet_screen_ok_instances": 5419,
+    "birdnet_exposure_instances": {
+      "possible_public_training_archive_overlap": 2334,
+      "unknown_exposure": 3111
+    },
+    "canonical_32k_ok_instances": 5419,
+    "canonical_16k_ok_instances": 5419,
+    "possible_overlap_cross_split_instances": 3022
+  },
+  "negative_duration_budget": {
+    "target_summed_hours_all": 26.4822,
+    "target_summed_hours_formal": 26.1165,
+    "union_unique_instances_all": 1560,
+    "union_unique_hard_groups_all": 1556,
+    "union_unique_hours_all": 8.8273,
+    "union_unique_instances_formal": 1551,
+    "union_unique_hard_groups_formal": 1547,
+    "union_unique_hours_formal": 8.7054,
+    "union_by_split_role": {
+      "excluded": {
+        "unique_instances": 9,
+        "unique_hard_groups": 9,
+        "union_dedup_hours": 0.1219
+      },
+      "locked_test": {
+        "unique_instances": 221,
+        "unique_hard_groups": 221,
+        "union_dedup_hours": 1.0341
+      },
+      "train": {
+        "unique_instances": 1104,
+        "unique_hard_groups": 1100,
+        "union_dedup_hours": 6.6646
+      },
+      "validation": {
+        "unique_instances": 226,
+        "unique_hard_groups": 226,
+        "union_dedup_hours": 1.0067
+      }
+    },
+    "identity_rule": "one_row_per_unique_hard_group_id_using_max_decoded_duration_s"
+  },
+  "cross_target_candidate_audit": {
+    "policy_default_enabled": false,
+    "existing_stage9_cross_target_clean_rows": 0,
+    "hypothetical_other_target_unknown_rows": 7161,
+    "hypothetical_heuristic_candidates_without_exclusivity_proof": 0,
+    "note": "Disabled by default; absence of also_species is NOT proof of target absence."
+  },
+  "development_folds": [
+    {
+      "fold": 0,
+      "train_instances": 3681,
+      "val_instances": 931,
+      "train_groups": 3377,
+      "val_groups": 845,
+      "fold_manifest_sha256": "6a79655463f695e17c8f4601a94b483bf2d4fde05eb2736c411fd47ed8cd8dd5",
+      "soft_overlap_audit": {
+        "held_out_fold": 0,
+        "total_soft_links_in_release": 0,
+        "total_cross_split_candidates_in_release": 0,
+        "crossing_fold_edges": 0,
+        "held_out_instances_flagged": 0,
+        "evidence_note": "no_soft_links_present_in_release_candidate_exclusion_is_vacuous"
+      },
+      "fold_augmentation_pool": {
+        "held_out_fold": 0,
+        "raw_stage12_entries": 3605,
+        "fold_safe_entries": 2874,
+        "foreground_entries": 2000,
+        "background_entries": 874,
+        "unique_split_groups": 2592,
+        "allow_validation_role_sources": false,
+        "pool_manifest_sha256": "c16331d640008bea24f72cbfdb4d711cfbfcf8ef8b992d956cf21662d38738a6"
+      }
+    },
+    {
+      "fold": 1,
+      "train_instances": 3705,
+      "val_instances": 907,
+      "train_groups": 3377,
+      "val_groups": 845,
+      "fold_manifest_sha256": "a1e0ab626e93b4ff27ca91fee5471e58acefbeb30a923e4add259058b1327d71",
+      "soft_overlap_audit": {
+        "held_out_fold": 1,
+        "total_soft_links_in_release": 0,
+        "total_cross_split_candidates_in_release": 0,
+        "crossing_fold_edges": 0,
+        "held_out_instances_flagged": 0,
+        "evidence_note": "no_soft_links_present_in_release_candidate_exclusion_is_vacuous"
+      },
+      "fold_augmentation_pool": {
+        "held_out_fold": 1,
+        "raw_stage12_entries": 3605,
+        "fold_safe_entries": 2905,
+        "foreground_entries": 2008,
+        "background_entries": 897,
+        "unique_split_groups": 2593,
+        "allow_validation_role_sources": false,
+        "pool_manifest_sha256": "e9baa1fb52b0b347197c7017cd5560a7f5fb6dd8011e90eb4e4b22f1f11c6ba6"
+      }
+    },
+    {
+      "fold": 2,
+      "train_instances": 3685,
+      "val_instances": 927,
+      "train_groups": 3378,
+      "val_groups": 844,
+      "fold_manifest_sha256": "613ec22fdbf6cf2c7625ade877553a3b9bf17ac1f38284e6e59e124166fa993a",
+      "soft_overlap_audit": {
+        "held_out_fold": 2,
+        "total_soft_links_in_release": 0,
+        "total_cross_split_candidates_in_release": 0,
+        "crossing_fold_edges": 0,
+        "held_out_instances_flagged": 0,
+        "evidence_note": "no_soft_links_present_in_release_candidate_exclusion_is_vacuous"
+      },
+      "fold_augmentation_pool": {
+        "held_out_fold": 2,
+        "raw_stage12_entries": 3605,
+        "fold_safe_entries": 2874,
+        "foreground_entries": 1984,
+        "background_entries": 890,
+        "unique_split_groups": 2590,
+        "allow_validation_role_sources": false,
+        "pool_manifest_sha256": "23803e65e072902fa8fea464bc9d938c7587d1fd567212a9e5ef0dee0b71ed1b"
+      }
+    },
+    {
+      "fold": 3,
+      "train_instances": 3698,
+      "val_instances": 914,
+      "train_groups": 3378,
+      "val_groups": 844,
+      "fold_manifest_sha256": "cc06a0eec37da7c5f94e4af03fc690bdb83e60379724b59f4deb7f0dc813410f",
+      "soft_overlap_audit": {
+        "held_out_fold": 3,
+        "total_soft_links_in_release": 0,
+        "total_cross_split_candidates_in_release": 0,
+        "crossing_fold_edges": 0,
+        "held_out_instances_flagged": 0,
+        "evidence_note": "no_soft_links_present_in_release_candidate_exclusion_is_vacuous"
+      },
+      "fold_augmentation_pool": {
+        "held_out_fold": 3,
+        "raw_stage12_entries": 3605,
+        "fold_safe_entries": 2880,
+        "foreground_entries": 2006,
+        "background_entries": 874,
+        "unique_split_groups": 2588,
+        "allow_validation_role_sources": false,
+        "pool_manifest_sha256": "d1df9772ae4d13f98dd50250897ebed66fbabaafd3ed16d22e547d0a4f8334f2"
+      }
+    },
+    {
+      "fold": 4,
+      "train_instances": 3679,
+      "val_instances": 933,
+      "train_groups": 3378,
+      "val_groups": 844,
+      "fold_manifest_sha256": "a7c1a7e61898f388f620b2184c575d0965245b4808bc39f38646e4d6e09eed6c",
+      "soft_overlap_audit": {
+        "held_out_fold": 4,
+        "total_soft_links_in_release": 0,
+        "total_cross_split_candidates_in_release": 0,
+        "crossing_fold_edges": 0,
+        "held_out_instances_flagged": 0,
+        "evidence_note": "no_soft_links_present_in_release_candidate_exclusion_is_vacuous"
+      },
+      "fold_augmentation_pool": {
+        "held_out_fold": 4,
+        "raw_stage12_entries": 3605,
+        "fold_safe_entries": 2887,
+        "foreground_entries": 2006,
+        "background_entries": 881,
+        "unique_split_groups": 2609,
+        "allow_validation_role_sources": false,
+        "pool_manifest_sha256": "7446821d71cfa8803f1a709d2849463d836b6295ae0c4535c3e5bdaecb970435"
+      }
+    }
+  ],
+  "model_exposure_matrix": [
+    {
+      "model_name": "BirdNET+_V3.0.1",
+      "cohort": "esc50",
+      "exposure_label": "possible_overlap",
+      "citation": "https://zenodo.org/records/24362980",
+      "rationale": "Broad public audio pretraining; Freesound-derived ESC-50 clips may overlap."
+    },
+    {
+      "model_name": "BirdNET+_V3.0.1",
+      "cohort": "xeno-canto",
+      "exposure_label": "possible_overlap",
+      "citation": "https://github.com/birdnet-team/birdnet-V3.0-dev",
+      "rationale": "Public bird-recording archives including Xeno-canto are major BirdNET data sources."
+    },
+    {
+      "model_name": "BirdNET+_V3.0.1",
+      "cohort": "rwtrain",
+      "exposure_label": "unknown",
+      "citation": "https://github.com/birdnet-team/birdnet-V3.0-dev",
+      "rationale": "Non-public/local source token; exact archive overlap cannot be verified."
+    },
+    {
+      "model_name": "BirdNET+_V3.0.1",
+      "cohort": "rwtest",
+      "exposure_label": "unknown",
+      "citation": "https://github.com/birdnet-team/birdnet-V3.0-dev",
+      "rationale": "Same Rwandan project campaign token; exact archive overlap cannot be verified."
+    },
+    {
+      "model_name": "BirdNET+_V3.0.1",
+      "cohort": "other_untagged",
+      "exposure_label": "unknown",
+      "citation": "https://github.com/birdnet-team/birdnet-V3.0-dev",
+      "rationale": "Unresolved provenance; exposure cannot be established."
+    },
+    {
+      "model_name": "Google_Perch_v2",
+      "cohort": "esc50",
+      "exposure_label": "possible_overlap",
+      "citation": "https://www.kaggle.com/models/google/bird-vocalization-classifier",
+      "rationale": "Public environmental audio sources may overlap; exact clip exclusion unverified."
+    },
+    {
+      "model_name": "Google_Perch_v2",
+      "cohort": "xeno-canto",
+      "exposure_label": "documented_overlap",
+      "citation": "https://www.kaggle.com/models/google/bird-vocalization-classifier",
+      "rationale": "Perch declares public bird-recording pretraining including Xeno-canto."
+    },
+    {
+      "model_name": "Google_Perch_v2",
+      "cohort": "rwtrain",
+      "exposure_label": "unknown",
+      "citation": "https://www.kaggle.com/models/google/bird-vocalization-classifier",
+      "rationale": "Local project token; exact overlap unverified."
+    },
+    {
+      "model_name": "Google_Perch_v2",
+      "cohort": "rwtest",
+      "exposure_label": "unknown",
+      "citation": "https://www.kaggle.com/models/google/bird-vocalization-classifier",
+      "rationale": "Local project token; exact overlap unverified."
+    },
+    {
+      "model_name": "Google_Perch_v2",
+      "cohort": "other_untagged",
+      "exposure_label": "unknown",
+      "citation": "https://www.kaggle.com/models/google/bird-vocalization-classifier",
+      "rationale": "Unresolved provenance."
+    },
+    {
+      "model_name": "BirdNET_v2.4.0",
+      "cohort": "esc50",
+      "exposure_label": "possible_overlap",
+      "citation": "Stage 5b model_screen_summary",
+      "rationale": "Freesound/ESC-50 listed in potential_training_archive_sources."
+    },
+    {
+      "model_name": "BirdNET_v2.4.0",
+      "cohort": "xeno-canto",
+      "exposure_label": "possible_overlap",
+      "citation": "Stage 5b model_screen_summary",
+      "rationale": "Xeno-canto listed in potential_training_archive_sources."
+    },
+    {
+      "model_name": "BirdNET_v2.4.0",
+      "cohort": "rwtrain",
+      "exposure_label": "unknown",
+      "citation": "Stage 5b model_screen_summary",
+      "rationale": "Local project token; Stage 5b marks unknown_exposure."
+    },
+    {
+      "model_name": "BirdNET_v2.4.0",
+      "cohort": "rwtest",
+      "exposure_label": "unknown",
+      "citation": "Stage 5b model_screen_summary",
+      "rationale": "Local project token; Stage 5b marks unknown_exposure."
+    },
+    {
+      "model_name": "BirdNET_v2.4.0",
+      "cohort": "other_untagged",
+      "exposure_label": "unknown",
+      "citation": "Stage 5b model_screen_summary",
+      "rationale": "Unresolved provenance; Stage 5b marks unknown_exposure."
+    },
+    {
+      "model_name": "Bird-MAE_optional",
+      "cohort": "esc50",
+      "exposure_label": "unknown",
+      "citation": "https://github.com/DBD-research-group/Bird-MAE",
+      "rationale": "Optional deferred track; verify exact checkpoint license & data disclosure."
+    },
+    {
+      "model_name": "Bird-MAE_optional",
+      "cohort": "xeno-canto",
+      "exposure_label": "documented_overlap",
+      "citation": "https://github.com/DBD-research-group/Bird-MAE",
+      "rationale": "Published BirdSet/XCL pretraining is closely tied to Xeno-canto."
+    },
+    {
+      "model_name": "Bird-MAE_optional",
+      "cohort": "rwtrain",
+      "exposure_label": "unknown",
+      "citation": "https://github.com/DBD-research-group/Bird-MAE",
+      "rationale": "Local project token; unverified."
+    },
+    {
+      "model_name": "Bird-MAE_optional",
+      "cohort": "rwtest",
+      "exposure_label": "unknown",
+      "citation": "https://github.com/DBD-research-group/Bird-MAE",
+      "rationale": "Local project token; unverified."
+    },
+    {
+      "model_name": "Bird-MAE_optional",
+      "cohort": "other_untagged",
+      "exposure_label": "unknown",
+      "citation": "https://github.com/DBD-research-group/Bird-MAE",
+      "rationale": "Unresolved provenance."
+    },
+    {
+      "model_name": "FarmMonitoring_2024_Cloned_v9",
+      "cohort": "esc50",
+      "exposure_label": "unknown",
+      "citation": "docs/dataset_v1_schema.md",
+      "rationale": "Closed-set OOD spikes observed; not a primary teacher candidate."
+    },
+    {
+      "model_name": "FarmMonitoring_2024_Cloned_v9",
+      "cohort": "xeno-canto",
+      "exposure_label": "unknown",
+      "citation": "docs/dataset_v1_schema.md",
+      "rationale": "Not a primary teacher candidate."
+    },
+    {
+      "model_name": "FarmMonitoring_2024_Cloned_v9",
+      "cohort": "rwtrain",
+      "exposure_label": "documented_overlap",
+      "citation": "docs/dataset_v1_schema.md",
+      "rationale": "Direct training-source exposure (__rwtrain__)."
+    },
+    {
+      "model_name": "FarmMonitoring_2024_Cloned_v9",
+      "cohort": "rwtest",
+      "exposure_label": "possible_overlap",
+      "citation": "docs/dataset_v1_schema.md",
+      "rationale": "Same Rwandan project capture campaign (__rwtest__)."
+    },
+    {
+      "model_name": "FarmMonitoring_2024_Cloned_v9",
+      "cohort": "other_untagged",
+      "exposure_label": "unknown",
+      "citation": "docs/dataset_v1_schema.md",
+      "rationale": "Unresolved provenance."
+    }
+  ]
+}

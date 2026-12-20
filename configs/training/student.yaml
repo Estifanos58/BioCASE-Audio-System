@@ -1,0 +1,20 @@
+# Phase 8/9 Deployment Student & Hardware Decision Gate (Master Plan Section 11)
+architecture: "dscnn_student"
+sample_rate_hz: 16000 # Benchmark 16000 vs 32000 before hardware lock.
+window_length_s: 1.5  # Candidate only; not locked until Phase 9.
+n_mels: 40
+feature_type: "ei_mfe" # Supported: log_mel | log_mel_db | ei_mfe (Edge-Impulse-style pre-emphasized dB-clipped MFE)
+width: 48
+num_blocks: 3
+pooling_mode: "mean"
+dropout: 0.15
+compare_direct_vs_distilled: true
+hardware_decision:
+  owner_approved: false
+  board_variant: null
+  flash_budget_kb: null
+  tensor_arena_ram_kb: null
+  psram_available_kb: null
+  microphone_model: null
+  inference_runtime: null
+  max_window_latency_ms: null

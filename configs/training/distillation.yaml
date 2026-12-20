@@ -1,0 +1,8 @@
+# Phase 8 Teacher-Student Distillation Configuration (Master Plan Section 10.5 & 11.1)
+enabled: false
+alignment_method: "overlap_weighted_mean" # overlap_weighted_mean | max_overlap_window
+min_overlap_fraction: 0.5
+temperature: 2.0
+kd_weight: 0.5
+require_oof_audit_pass: true
+exclude_locked_test_from_targets: true

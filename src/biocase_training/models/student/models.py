@@ -1,0 +1,79 @@
+"""Deployment student architecture (configurable DS-CNN) kept separate from research teacher."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from biocase_training.mil.pooling import build_torch_mil_head
+
+
+def build_dscnn_student(
+    n_mels: int = 40,
+    num_targets: int = 3,
+    width: int = 48,
+    num_blocks: int = 3,
+    pooling_mode: str = "mean",
+    dropout: float = 0.15,
+) -> Any:
+    """Build a compact depthwise-separable CNN (DS-CNN) deployment student.
+
+    Produces per-window logits [B, N, 3] and bag-pooled logits [B, 3] with independent sigmoid heads.
+    Hardware target, sample rate (16 kHz / 32 kHz), and window length remain configurable until
+    Phase 9 hardware decision gate is approved.
+    """
+    import torch
+    import torch.nn as nn
+
+    class _DSBlock(nn.Module):
+        def __init__(self, in_ch: int, out_ch: int, stride: int = 1) -> None:
+            super().__init__()
+            self.net = nn.Sequential(
+                nn.Conv2d(in_ch, in_ch, kernel_size=3, stride=stride, padding=1, groups=in_ch, bias=False),
+                nn.BatchNorm2d(in_ch),
+                nn.ReLU(inplace=True),
+                nn.Conv2d(in_ch, out_ch, kernel_size=1, bias=False),
+                nn.BatchNorm2d(out_ch),
+                nn.ReLU(inplace=True),
+            )
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.net(x)
+
+    class _DSCNNStudent(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            layers: list[nn.Module] = [
+                nn.Conv2d(1, width, kernel_size=3, stride=2, padding=1, bias=False),
+                nn.BatchNorm2d(width),
+                nn.ReLU(inplace=True),
+            ]
+            ch = width
+            for i in range(max(1, int(num_blocks))):
+                out_ch = min(width * 2, ch * 2) if i == 1 else ch
+                layers.append(_DSBlock(ch, out_ch, stride=2 if i == 0 else 1))
+                ch = out_ch
+            self.backbone = nn.Sequential(*layers)
+            self.pool_hw = nn.AdaptiveAvgPool2d((1, 1))
+            self.mil_head = build_torch_mil_head(
+                input_dim=ch,
+                num_targets=num_targets,
+                mode=pooling_mode,
+                hidden_dim=min(64, ch),
+                dropout=dropout,
+            )
+
+        def forward_windows(self, specs: torch.Tensor) -> torch.Tensor:
+            # specs: [B, N, n_mels, n_frames] -> embeddings [B, N, C]
+            b, n, f, t = specs.shape
+            h = self.pool_hw(self.backbone(specs.reshape(b * n, 1, f, t))).flatten(1)
+            return h.reshape(b, n, -1)
+
+        def forward(
+            self,
+            specs: torch.Tensor,
+            valid_mask: torch.Tensor | None = None,
+        ) -> tuple[torch.Tensor, torch.Tensor]:
+            emb = self.forward_windows(specs)
+            return self.mil_head(emb, valid_mask=valid_mask)
+
+    return _DSCNNStudent()
