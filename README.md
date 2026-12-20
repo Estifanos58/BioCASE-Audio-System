@@ -91,3 +91,23 @@ python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml 
 python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --resume
 python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --verify-only
 ```
+
+## Downstream Model-Training Pipeline (`biocase_training`)
+
+Implemented as a **separate, modular package** under `src/biocase_training/` following [docs/Model_Training_Master_Plan.md](file:///d:/Thesis/BioCASE-Audio-System/docs/Model_Training_Master_Plan.md) (v1.2). It treats the frozen Dataset v1 release (`../biocase_dataset_v1_r2`) strictly **read-only** and does not modify `src/biocase_pipeline/` (Stages `0–13`).
+
+- **Fail-closed governance policies:** `configs/training/` contains all 16 templates with explicit `null` / `owner_approved: false` fields for unresolved owner decisions (cross-target negatives and silver window loss remain disabled by default).
+- **Thin Kaggle orchestration notebooks:** `notebooks/kaggle/00_release_preflight.ipynb` through `07_final_evaluation.ipynb`.
+- **Read-only audit commands (executable before policy approval):**
+  ```powershell
+  python -m biocase_training runtime-info
+  python -m biocase_training preflight --release-root ../biocase_dataset_v1_r2
+  python -m biocase_training build-manifests --release-root ../biocase_dataset_v1_r2
+  python -m biocase_training audit-policies --policy-dir configs/training
+  python -m biocase_training phase-1-5-audit --release-root ../biocase_dataset_v1_r2 --run-shortcut-baselines
+  ```
+- **Gated commands (block until owner policies/permits are approved):** `train-mil`, `benchmark-encoders`, `select-teacher`, `generate-oof`, `train-student`, `eval-locked-test`.
+- **Model-training tests:**
+  ```powershell
+  python -m pytest tests/training -v
+  ```

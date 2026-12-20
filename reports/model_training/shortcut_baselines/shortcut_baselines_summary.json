@@ -1,0 +1,271 @@
+{
+  "metadata_plus_duration": {
+    "baseline_name": "metadata_plus_duration",
+    "status": "ok",
+    "allowed_roles": [
+      "train",
+      "validation"
+    ],
+    "locked_test_excluded": true,
+    "features_used": {
+      "categorical": [
+        "source_site",
+        "source_dataset",
+        "container_format",
+        "codec_name"
+      ],
+      "numeric": [
+        "native_sample_rate_hz",
+        "channels",
+        "decoded_duration_s",
+        "rms_dbfs",
+        "noise_floor_dbfs",
+        "dynamic_range_db",
+        "effective_bandwidth_hz",
+        "clipping_fraction",
+        "dc_offset",
+        "near_silence_fraction"
+      ]
+    },
+    "oof_rows": 7038,
+    "macro_average_precision": 0.97691,
+    "per_target": {
+      "common_bulbul": {
+        "status": "ok",
+        "n_instances": 2231,
+        "n_groups": 1920,
+        "eligible_hours": 11.7284,
+        "positives": 901,
+        "negatives": 1330,
+        "prevalence": 0.40385,
+        "average_precision": 0.95392,
+        "roc_auc": 0.96167,
+        "brier_score": 0.07259,
+        "ece": 0.01671,
+        "ece_caveat": "binned_ece_with_fixed_bins",
+        "threshold": 0.42,
+        "precision": 0.91793,
+        "recall": 0.80688,
+        "f1": 0.85883,
+        "specificity": 0.95113,
+        "tp": 727,
+        "fp": 65,
+        "tn": 1265,
+        "fn": 174
+      },
+      "red_billed_quelea": {
+        "status": "ok",
+        "n_instances": 2424,
+        "n_groups": 2158,
+        "eligible_hours": 9.1754,
+        "positives": 1094,
+        "negatives": 1330,
+        "prevalence": 0.45132,
+        "average_precision": 0.99445,
+        "roc_auc": 0.99427,
+        "brier_score": 0.01849,
+        "ece": 0.00363,
+        "ece_caveat": "binned_ece_with_fixed_bins",
+        "threshold": 0.93,
+        "precision": 0.99621,
+        "recall": 0.96161,
+        "f1": 0.9786,
+        "specificity": 0.99699,
+        "tp": 1052,
+        "fp": 4,
+        "tn": 1326,
+        "fn": 42
+      },
+      "village_weaver": {
+        "status": "ok",
+        "n_instances": 2383,
+        "n_groups": 2081,
+        "eligible_hours": 10.2589,
+        "positives": 1053,
+        "negatives": 1330,
+        "prevalence": 0.44188,
+        "average_precision": 0.98235,
+        "roc_auc": 0.98264,
+        "brier_score": 0.04442,
+        "ece": 0.01026,
+        "ece_caveat": "binned_ece_with_fixed_bins",
+        "threshold": 0.66,
+        "precision": 0.98938,
+        "recall": 0.88509,
+        "f1": 0.93434,
+        "specificity": 0.99248,
+        "tp": 932,
+        "fp": 10,
+        "tn": 1320,
+        "fn": 121
+      }
+    },
+    "cluster_bootstrap": {
+      "status": "ok",
+      "cluster_key": "split_group_id",
+      "confidence_level": 0.95,
+      "n_groups": 4010,
+      "replicates_requested": 500,
+      "macro_ap": {
+        "mean": 0.9772,
+        "ci_low": 0.97272,
+        "ci_high": 0.98134,
+        "replicates_valid": 500
+      },
+      "per_target_ap": {
+        "common_bulbul": {
+          "mean": 0.95441,
+          "ci_low": 0.94505,
+          "ci_high": 0.96385,
+          "replicates_valid": 500
+        },
+        "red_billed_quelea": {
+          "mean": 0.99454,
+          "ci_low": 0.99221,
+          "ci_high": 0.99657,
+          "replicates_valid": 500
+        },
+        "village_weaver": {
+          "mean": 0.98264,
+          "ci_low": 0.9761,
+          "ci_high": 0.9876,
+          "replicates_valid": 500
+        }
+      }
+    },
+    "skipped_folds": [],
+    "note": "Diagnostic shortcut baseline only; NOT a species-acoustic detector candidate."
+  },
+  "low_activity_ltas": {
+    "baseline_name": "low_activity_ltas",
+    "status": "ok",
+    "allowed_roles": [
+      "train",
+      "validation"
+    ],
+    "locked_test_excluded": true,
+    "features_used": {
+      "categorical": [],
+      "numeric": [
+        "low_act_ltas_b0",
+        "low_act_ltas_b1",
+        "low_act_ltas_b2",
+        "low_act_ltas_b3",
+        "low_act_ltas_b4",
+        "low_act_ltas_b5",
+        "low_act_ltas_b6",
+        "low_act_ltas_b7",
+        "low_act_centroid_hz",
+        "low_act_flatness"
+      ]
+    },
+    "oof_rows": 7029,
+    "macro_average_precision": 0.87232,
+    "per_target": {
+      "common_bulbul": {
+        "status": "ok",
+        "n_instances": 2225,
+        "n_groups": 1917,
+        "eligible_hours": 11.6505,
+        "positives": 895,
+        "negatives": 1330,
+        "prevalence": 0.40225,
+        "average_precision": 0.78865,
+        "roc_auc": 0.81929,
+        "brier_score": 0.16044,
+        "ece": 0.04999,
+        "ece_caveat": "binned_ece_with_fixed_bins",
+        "threshold": 0.37,
+        "precision": 0.6713,
+        "recall": 0.75531,
+        "f1": 0.71083,
+        "specificity": 0.75113,
+        "tp": 676,
+        "fp": 331,
+        "tn": 999,
+        "fn": 219
+      },
+      "red_billed_quelea": {
+        "status": "ok",
+        "n_instances": 2423,
+        "n_groups": 2157,
+        "eligible_hours": 9.145,
+        "positives": 1093,
+        "negatives": 1330,
+        "prevalence": 0.45109,
+        "average_precision": 0.92067,
+        "roc_auc": 0.94521,
+        "brier_score": 0.09081,
+        "ece": 0.01429,
+        "ece_caveat": "binned_ece_with_fixed_bins",
+        "threshold": 0.45,
+        "precision": 0.84669,
+        "recall": 0.8893,
+        "f1": 0.86747,
+        "specificity": 0.86767,
+        "tp": 972,
+        "fp": 176,
+        "tn": 1154,
+        "fn": 121
+      },
+      "village_weaver": {
+        "status": "ok",
+        "n_instances": 2381,
+        "n_groups": 2079,
+        "eligible_hours": 10.2414,
+        "positives": 1051,
+        "negatives": 1330,
+        "prevalence": 0.44141,
+        "average_precision": 0.90764,
+        "roc_auc": 0.9214,
+        "brier_score": 0.1062,
+        "ece": 0.04221,
+        "ece_caveat": "binned_ece_with_fixed_bins",
+        "threshold": 0.48,
+        "precision": 0.8463,
+        "recall": 0.84872,
+        "f1": 0.84751,
+        "specificity": 0.8782,
+        "tp": 892,
+        "fp": 162,
+        "tn": 1168,
+        "fn": 159
+      }
+    },
+    "cluster_bootstrap": {
+      "status": "ok",
+      "cluster_key": "split_group_id",
+      "confidence_level": 0.95,
+      "n_groups": 4005,
+      "replicates_requested": 500,
+      "macro_ap": {
+        "mean": 0.87352,
+        "ci_low": 0.8542,
+        "ci_high": 0.89233,
+        "replicates_valid": 500
+      },
+      "per_target_ap": {
+        "common_bulbul": {
+          "mean": 0.79023,
+          "ci_low": 0.7584,
+          "ci_high": 0.82033,
+          "replicates_valid": 500
+        },
+        "red_billed_quelea": {
+          "mean": 0.92147,
+          "ci_low": 0.9023,
+          "ci_high": 0.93889,
+          "replicates_valid": 500
+        },
+        "village_weaver": {
+          "mean": 0.90887,
+          "ci_low": 0.88778,
+          "ci_high": 0.92771,
+          "replicates_valid": 500
+        }
+      }
+    },
+    "skipped_folds": [],
+    "note": "Diagnostic shortcut baseline only; NOT a species-acoustic detector candidate."
+  }
+}

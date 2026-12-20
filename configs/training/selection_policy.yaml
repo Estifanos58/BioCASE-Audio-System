@@ -1,0 +1,41 @@
+# BioCASE Pre-Registered Model Selection Policy (Master Plan Section 9.8 & 18.6)
+# All owner-level margins, support thresholds, and finalist rules must remain null until Phase 1.5 review.
+
+metadata:
+  version: null
+  owner_approved: false
+  approved_by: null
+  approval_date: null
+  rationale: null
+  source_release_id: null
+  dataset_schema_version: "1.4"
+
+development_protocol: null # recommended: five_fold_combined_train_validation (pending owner approval)
+primary_metric: "macro_average_precision"
+secondary_metrics:
+  - per_target_average_precision
+  - per_target_roc_auc
+  - brier_score
+  - ece_binned_with_caveat
+
+bootstrap:
+  cluster_key: "split_group_id"
+  confidence_level: 0.95
+  replicates: 1000
+  seed: 202604
+
+shortcut_gate:
+  baseline: "metadata_plus_duration"
+  practical_delta_macro_ap: null # Owner must set after Phase 1.5.
+  require_paired_ci_lower_bound_above_margin: true
+
+minimum_support:
+  per_target_per_fold_positive_groups: null
+  per_target_per_fold_negative_groups: null
+  per_target_per_cohort_both_classes: null
+
+finalist_seeds: null
+threshold_method: null   # e.g., max_f1 | youden_j (development OOF only)
+calibration_method: null # e.g., none | temperature_scaling | platt (development OOF only)
+tie_breaking_rules: []
+locked_test_one_final_report_only_event: true

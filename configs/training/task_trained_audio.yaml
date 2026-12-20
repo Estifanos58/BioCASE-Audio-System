@@ -1,0 +1,18 @@
+# Track C: Task-Trained Audio CRNN + MIL Configuration (Phase 4/5 — gated)
+architecture: "crnn_mil"
+feature_config:
+  feature_type: "log_mel"
+  sample_rate_hz: 32000
+  n_fft: 1024
+  win_length: 1024
+  hop_length: 320
+  n_mels: 64
+  f_min_hz: 100.0
+  f_max_hz: 14000.0
+base_channels: 32
+rnn_hidden: 128
+pooling_mode: "mean"
+dropout: 0.25
+learning_rate: 1.0e-3
+weight_decay: 1.0e-4
+seed: 202604

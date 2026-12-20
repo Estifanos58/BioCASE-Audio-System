@@ -1,0 +1,11 @@
+# BioCASE Training Data & Canonical Audio Configuration
+release_root: "../biocase_dataset_v1_r2"
+canonical_sample_rates_hz: [32000, 16000]
+candidate_window_lengths_s: [1.0, 1.5, 2.0, 3.0]
+teacher_context_window_s: 5.0
+no_padding_contract: true
+bag_sampling:
+  primary_mode: "fixed_count"
+  fixed_window_count: 2
+  max_windows_per_bag: 16
+  seed: 202604
