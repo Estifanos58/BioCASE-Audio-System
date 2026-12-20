@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import getpass
 import json
 import os
+import socket
 from pathlib import Path
 from typing import Any
 
@@ -29,15 +31,41 @@ from biocase_training.registry.run_registry import (
 )
 
 
+LOCK_SCOPE = "local_host_user_home_only"
+LOCK_LIMITATION_NOTE = (
+    "Single-host, same-OS-user lock under ~/.biocase_locks only. It does NOT provide cross-machine, "
+    "multi-user, or ephemeral-container (e.g., fresh Kaggle kernel) one-shot guarantees. "
+    "Cross-machine enforcement requires external shared persistent immutable storage or registry backing."
+)
+
+
+def _fsync_dir_best_effort(dir_path: Path) -> None:
+    """Fsync directory metadata where supported (POSIX) for crash durability."""
+    try:
+        fd = os.open(str(dir_path), getattr(os, "O_RDONLY", 0))
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def _default_release_lock_path(dataset_manifest_sha256: str) -> Path:
-    """Canonical non-overridable release-level one-shot lock path OUTSIDE the immutable Dataset v1 release."""
+    """Canonical non-overridable LOCAL release-level one-shot lock path OUTSIDE Dataset v1.
+
+    Scope limitation: guarantees one-shot enforcement only on the current host and OS user home directory;
+    NOT a cross-machine lock unless backed by shared persistent storage.
+    """
     base = Path.home() / ".biocase_locks"
     base.mkdir(parents=True, exist_ok=True)
     return base / f"locked_test_executed_{dataset_manifest_sha256[:24]}.json"
 
 
 def _atomic_create_lockfile(path: Path, payload: dict[str, Any]) -> None:
-    """Atomically reserve a one-shot lockfile using O_CREAT | O_EXCL so concurrent runs cannot race."""
+    """Atomically reserve a one-shot lockfile using O_CREAT | O_EXCL so concurrent local runs cannot race."""
     path.parent.mkdir(parents=True, exist_ok=True)
     data = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
     try:
@@ -54,6 +82,86 @@ def _atomic_create_lockfile(path: Path, payload: dict[str, Any]) -> None:
     except BaseException:
         # Lock file was already exclusively created; do not unlink it on write error (fail closed).
         raise
+    _fsync_dir_best_effort(path.parent)
+
+
+def _validate_and_join_locked_test_predictions(
+    predictions_df: pd.DataFrame,
+    sup_df: pd.DataFrame,
+    all_locked_test_instance_ids: set[str],
+) -> tuple[pd.DataFrame, int]:
+    """Strictly validate locked-test predictions and require exact 1:1 coverage of every eligible pair.
+
+    Rejects missing columns, duplicate `(instance_id, target_id)` pairs, NaN/Inf/out-of-range probabilities,
+    non-locked-test instance IDs, and ANY missing eligible `(instance_id, target_id)` prediction.
+    """
+    required = {"instance_id", "target_id", "prob"}
+    missing_cols = sorted(required - set(predictions_df.columns))
+    if missing_cols:
+        raise ValueError(f"Locked-test predictions missing required columns: {missing_cols}")
+
+    if sup_df.empty:
+        raise RuntimeError("No eligible permitted locked_test rows exist in the manifest.")
+
+    preds = predictions_df[["instance_id", "target_id", "prob"]].copy()
+    preds["instance_id"] = preds["instance_id"].astype(str)
+    preds["target_id"] = preds["target_id"].astype(str)
+
+    # Reject non-numeric, NaN, infinite, or out-of-range probabilities across ALL supplied rows
+    prob_num = pd.to_numeric(preds["prob"], errors="coerce")
+    bad_nan_inf = prob_num.isna() | ~np.isfinite(prob_num.to_numpy(dtype=np.float64))
+    if bool(bad_nan_inf.any()):
+        raise ValueError(
+            f"Locked-test predictions contain {int(bad_nan_inf.sum())} non-numeric/NaN/infinite prob value(s)."
+        )
+    prob_vals = prob_num.to_numpy(dtype=np.float64)
+    out_of_range = (prob_vals < 0.0) | (prob_vals > 1.0)
+    if bool(out_of_range.any()):
+        raise ValueError(
+            f"Locked-test predictions contain {int(out_of_range.sum())} probability value(s) outside [0.0, 1.0]."
+        )
+    preds["prob"] = prob_vals
+
+    # Reject duplicate (instance_id, target_id) keys
+    dup_mask = preds.duplicated(subset=["instance_id", "target_id"], keep=False)
+    if bool(dup_mask.any()):
+        sample_dups = (
+            preds.loc[dup_mask, ["instance_id", "target_id"]]
+            .drop_duplicates()
+            .head(5)
+            .to_records(index=False)
+            .tolist()
+        )
+        raise ValueError(
+            f"Locked-test predictions contain {int(dup_mask.sum())} duplicate (instance_id, target_id) row(s): {sample_dups}"
+        )
+
+    # Reject any prediction rows belonging outside locked_test
+    foreign_ids = set(preds["instance_id"]) - all_locked_test_instance_ids
+    if foreign_ids:
+        raise LockedTestGuardError(
+            f"Locked-test predictions contain {len(foreign_ids)} non-locked-test instance_id(s): "
+            f"{sorted(foreign_ids)[:5]}"
+        )
+
+    # Strict exact coverage: every eligible (instance_id, target_id) MUST have exactly one prediction
+    sup = sup_df.copy()
+    sup["instance_id"] = sup["instance_id"].astype(str)
+    sup["target_id"] = sup["target_id"].astype(str)
+    expected_keys = set(zip(sup["instance_id"], sup["target_id"]))
+    actual_keys = set(zip(preds["instance_id"], preds["target_id"]))
+    missing_keys = sorted(expected_keys - actual_keys)
+    if missing_keys:
+        raise ValueError(
+            f"Locked-test predictions missing {len(missing_keys)} eligible (instance_id, target_id) pair(s): "
+            f"{missing_keys[:5]}"
+        )
+    ignored_non_eligible = len(actual_keys - expected_keys)
+
+    joined = sup.merge(preds, on=["instance_id", "target_id"], how="left", validate="one_to_one")
+    if joined["prob"].isna().any():
+        raise ValueError("Unexpected missing probability after strict locked-test coverage join.")
+    return joined, int(ignored_non_eligible)
 
 
 def compute_preprocessing_fingerprint_from_config(preprocessing_config_path: Path) -> str:
@@ -171,6 +279,21 @@ def run_one_shot_locked_test_evaluation(
     output_dir.mkdir(parents=True, exist_ok=True)
     local_lock_path = output_dir / "locked_test_executed.json"
 
+    # Fail fast BEFORE claiming the release lock if output_dir already has a lockfile or predictions are invalid
+    if local_lock_path.exists():
+        raise LockedTestGuardError(
+            f"One-shot locked-test local lock already exists at {local_lock_path}. Re-execution is strictly forbidden."
+        )
+    all_lt_ids = set(manifest_df.loc[manifest_df["split_role"] == "locked_test", "instance_id"].astype(str))
+    lt_mf = manifest_df[
+        (manifest_df["split_role"] == "locked_test") & (manifest_df["formal_use_status"] == "permitted")
+    ].copy()
+    is_pos = lt_mf["target_state"] == "1"
+    is_cneg = (lt_mf["bag_state"] == "0") & lt_mf["clean_negative_eligible"]
+    sup = lt_mf[is_pos | is_cneg].copy()
+    sup["y"] = np.where(sup["target_state"] == "1", 1, 0)
+    joined, ignored_non_eligible_rows = _validate_and_join_locked_test_predictions(predictions_df, sup, all_lt_ids)
+
     started_at = utc_now_iso()
     reserve_record = {
         "status": "in_progress",
@@ -179,29 +302,17 @@ def run_one_shot_locked_test_evaluation(
         "model_checkpoint_sha256": permit.model_checkpoint_sha256,
         "preprocessing_fingerprint": computed_pp_fp,
         "output_dir": str(output_dir.resolve()),
+        "lock_scope": LOCK_SCOPE,
+        "cross_machine_guaranteed": False,
+        "host": socket.gethostname(),
+        "user": getpass.getuser(),
+        "pid": os.getpid(),
+        "limitation": LOCK_LIMITATION_NOTE,
     }
-    # Atomically claim the canonical release lock BEFORE reading/evaluating locked_test rows
+    # Atomically claim the canonical local release lock BEFORE writing/reporting locked_test evaluation
     _atomic_create_lockfile(release_lock_path, reserve_record)
     try:
         _atomic_create_lockfile(local_lock_path, reserve_record)
-
-        # Filter strictly to permitted locked_test positives and Stage 9 clean negatives
-        lt_mf = manifest_df[
-            (manifest_df["split_role"] == "locked_test") & (manifest_df["formal_use_status"] == "permitted")
-        ].copy()
-        is_pos = lt_mf["target_state"] == "1"
-        is_cneg = (lt_mf["bag_state"] == "0") & lt_mf["clean_negative_eligible"]
-        sup = lt_mf[is_pos | is_cneg].copy()
-        sup["y"] = np.where(sup["target_state"] == "1", 1, 0)
-
-        joined = sup.merge(
-            predictions_df[["instance_id", "target_id", "prob"]],
-            on=["instance_id", "target_id"],
-            how="inner",
-            validate="one_to_one",
-        )
-        if joined.empty:
-            raise RuntimeError("No matched permitted locked_test rows between manifest and predictions.")
 
         # Candidate-overlap-excluded IDs = Stage 6 flag UNION cross_split_candidates endpoints in locked_test
         cand_excl_ids = set(joined.loc[joined["possible_overlap_cross_split"].astype(bool), "instance_id"].astype(str))
@@ -241,6 +352,15 @@ def run_one_shot_locked_test_evaluation(
             "executed_at_utc": started_at,
             "dataset_manifest_sha256": dataset_manifest_sha256,
             "release_lock_path": str(release_lock_path),
+            "lock_persistence": {
+                "lock_scope": LOCK_SCOPE,
+                "cross_machine_guaranteed": False,
+                "limitation": LOCK_LIMITATION_NOTE,
+            },
+            "coverage": {
+                "eligible_pairs_evaluated": int(len(joined)),
+                "ignored_non_eligible_locked_test_rows": int(ignored_non_eligible_rows),
+            },
             "permit": {
                 "code_fingerprint": permit.code_fingerprint,
                 "model_checkpoint_sha256": permit.model_checkpoint_sha256,
@@ -264,17 +384,15 @@ def run_one_shot_locked_test_evaluation(
         }
         atomic_write_json(output_dir / "locked_test_evaluation.json", payload)
         final_lock_record = {
+            **reserve_record,
             "status": "completed",
-            "executed_at_utc": started_at,
             "completed_at_utc": utc_now_iso(),
-            "dataset_manifest_sha256": dataset_manifest_sha256,
-            "model_checkpoint_sha256": permit.model_checkpoint_sha256,
-            "preprocessing_fingerprint": computed_pp_fp,
             "predictions_sha256": payload["predictions_sha256"],
-            "output_dir": str(output_dir.resolve()),
         }
         atomic_write_json(release_lock_path, final_lock_record)
         atomic_write_json(local_lock_path, final_lock_record)
+        _fsync_dir_best_effort(release_lock_path.parent)
+        _fsync_dir_best_effort(local_lock_path.parent)
     except BaseException as exc:
         # Fail-closed: keep the release lock occupied so locked_test cannot be retried/cherry-picked.
         atomic_write_json(
@@ -285,16 +403,22 @@ def run_one_shot_locked_test_evaluation(
                 "error": str(exc),
             },
         )
+        _fsync_dir_best_effort(release_lock_path.parent)
         raise
 
     md = [
         "# BioCASE Phase 10 — Final Locked-Test Evaluation (One-Shot Report-Only)",
         "",
         f"- **Executed At UTC:** `{payload['executed_at_utc']}`",
-        f"- **Release Lock:** `{release_lock_path}`",
+        f"- **Release Lock:** `{release_lock_path}` (`scope={LOCK_SCOPE}`, `cross_machine_guaranteed=False`)",
+        f"- **Eligible Pairs Evaluated:** `{payload['coverage']['eligible_pairs_evaluated']}` (ignored non-eligible locked-test rows: `{payload['coverage']['ignored_non_eligible_locked_test_rows']}`)",
         f"- **Model Checkpoint SHA-256:** `{permit.model_checkpoint_sha256}`",
         f"- **Full-Set Macro-AP:** `{sens['full_set']['macro_average_precision']}` (95% cluster-bootstrap CI: `[{ci.get('macro_ap', {}).get('ci_low')}, {ci.get('macro_ap', {}).get('ci_high')}]`)",
         f"- **Candidate-Overlap-Excluded Macro-AP:** `{sens['candidate_overlap_excluded_sensitivity']['macro_average_precision']}` (excluded instances=`{sens['excluded_instance_count']}`)",
+        "",
+        "## Lock Persistence Limitation",
+        "",
+        f"- {LOCK_LIMITATION_NOTE}",
         "",
         "## Claim Boundaries",
         "",

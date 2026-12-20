@@ -19,7 +19,7 @@ from biocase_training.evaluation.metrics import (
     paired_cluster_bootstrap_delta_ap,
 )
 from biocase_training.labels.policy import DEFAULT_TARGETS, SelectionPolicy
-from biocase_training.registry.run_registry import atomic_write_json, atomic_write_text, sha256_file
+from biocase_training.registry.run_registry import atomic_write_json, atomic_write_text, sha256_file, sha256_json
 from biocase_training.training.mil_runner import BagTensorSample, MILTrainConfig, run_mil_cross_validation
 
 
@@ -231,6 +231,56 @@ def generate_fitted_teacher_oof_from_folds(
                 f"Fold {f} checkpoint train_split_groups contains {len(unexpected_groups)} unexpected/forbidden "
                 f"group(s) outside frozen fold fit set: {sorted(unexpected_groups)[:5]}"
             )
+        tr_samples = [b for b in samples if int(b.development_fold) != f]
+        va_samples = [b for b in samples if int(b.development_fold) == f]
+        if not va_samples:
+            continue
+
+        expected_data_hash = sha256_json(
+            {
+                "fold": int(f),
+                "train_ids": sorted(b.instance_id for b in tr_samples),
+                "val_ids": sorted(b.instance_id for b in va_samples),
+            }
+        )
+        ck_data_hash = str(ck_meta.get("data_manifest_hash") or "")
+        if not ck_data_hash or ck_data_hash != expected_data_hash:
+            raise OOFLeakageError(
+                f"Fold {f} checkpoint data_manifest_hash mismatch: "
+                f"checkpoint={ck_data_hash!r}, expected={expected_data_hash!r}."
+            )
+
+        if "val_split_groups" not in ck_meta or not ck_meta["val_split_groups"]:
+            raise OOFLeakageError(
+                f"Fold {f} checkpoint metadata missing 'val_split_groups'; cannot verify held-out fold integrity."
+            )
+        ck_val_groups = {str(g) for g in ck_meta["val_split_groups"]}
+        val_fit_overlap = ck_val_groups & expected_fit_by_fold[f]
+        if val_fit_overlap:
+            raise OOFLeakageError(
+                f"Fold {f} checkpoint val_split_groups contains {len(val_fit_overlap)} training-fold group(s): "
+                f"{sorted(val_fit_overlap)[:5]}"
+            )
+        unexpected_val_groups = ck_val_groups - expected_val_by_fold[f]
+        if unexpected_val_groups:
+            raise OOFLeakageError(
+                f"Fold {f} checkpoint val_split_groups contains {len(unexpected_val_groups)} unexpected/forbidden "
+                f"group(s) outside frozen held-out fold: {sorted(unexpected_val_groups)[:5]}"
+            )
+        expected_sample_val_groups = {str(b.split_group_id) for b in va_samples}
+        if ck_val_groups != expected_sample_val_groups:
+            raise OOFLeakageError(
+                f"Fold {f} checkpoint val_split_groups disagrees with expected validation samples "
+                f"(checkpoint={len(ck_val_groups)} vs expected={len(expected_sample_val_groups)})."
+            )
+
+        expected_sample_fit_groups = {str(b.split_group_id) for b in tr_samples}
+        if ck_fit_groups != expected_sample_fit_groups:
+            raise OOFLeakageError(
+                f"Fold {f} checkpoint train_split_groups disagrees with expected training samples "
+                f"(checkpoint={len(ck_fit_groups)} vs expected={len(expected_sample_fit_groups)})."
+            )
+
         if fit_groups_by_fold is not None:
             ext_fg = {str(g) for g in fit_groups_by_fold.get(f, set())}
             if ext_fg != ck_fit_groups:
@@ -242,10 +292,6 @@ def generate_fitted_teacher_oof_from_folds(
 
         model = model_factory()
         model.load_state_dict(payload["model_state_dict"])
-
-        va_samples = [b for b in samples if int(b.development_fold) == f]
-        if not va_samples:
-            continue
         _, _, win_probs = _predict_bags(model, va_samples, batch_size=batch_size)
         for b, wp in zip(va_samples, win_probs):
             n_w = int(wp.shape[0])

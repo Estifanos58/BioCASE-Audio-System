@@ -732,6 +732,7 @@ def test_generate_fitted_teacher_oof_from_folds_provenance_and_leakage_audit(tmp
     ckpt0_dir = mil_dir / "fold_0" / "checkpoints"
     lat0 = json.loads((ckpt0_dir / "latest.json").read_text(encoding="utf-8"))
     best0_p = ckpt0_dir / lat0["best_model_file"]
+    p0_orig = torch.load(str(best0_p), map_location="cpu", weights_only=False)
     p0 = torch.load(str(best0_p), map_location="cpu", weights_only=False)
     leaked_grp = samples[0].split_group_id  # fold 0 held-out group!
     p0["metadata"]["train_split_groups"] = list(set(p0["metadata"]["train_split_groups"]) | {leaked_grp})
@@ -746,6 +747,57 @@ def test_generate_fitted_teacher_oof_from_folds_provenance_and_leakage_audit(tmp
             teacher_checkpoint_sha256="teacher_ckpt_abc",
             split_assignments_df=sa_df,
             output_dir=tmp_path / "oof_leaked",
+        )
+
+    # Restore valid train_split_groups, then tamper data_manifest_hash -> MUST fail closed!
+    p0_hash = torch.load(str(best0_p), map_location="cpu", weights_only=False)
+    p0_hash["metadata"] = {**p0_orig["metadata"], "data_manifest_hash": "0" * 64}
+    torch.save(p0_hash, str(best0_p))
+    lat0["best_model_sha256"] = sha256_file(best0_p)
+    (ckpt0_dir / "latest.json").write_text(json.dumps(lat0), encoding="utf-8")
+    with pytest.raises(OOFLeakageError, match="data_manifest_hash mismatch"):
+        generate_fitted_teacher_oof_from_folds(
+            samples=samples,
+            model_factory=lambda: build_task_trained_crnn_mil(n_mels=16, base_channels=4, rnn_hidden=8, pooling_mode="mean"),
+            fold_checkpoints_dir=mil_dir,
+            teacher_checkpoint_sha256="teacher_ckpt_abc",
+            split_assignments_df=sa_df,
+            output_dir=tmp_path / "oof_bad_hash",
+        )
+
+    # Restore valid data_manifest_hash, then tamper val_split_groups with a training-fold group -> MUST fail closed!
+    p0_val = torch.load(str(best0_p), map_location="cpu", weights_only=False)
+    train_grp = [s.split_group_id for s in samples if s.development_fold == 1][0]
+    p0_val["metadata"] = {**p0_orig["metadata"], "val_split_groups": list(set(p0_orig["metadata"]["val_split_groups"]) | {train_grp})}
+    torch.save(p0_val, str(best0_p))
+    lat0["best_model_sha256"] = sha256_file(best0_p)
+    (ckpt0_dir / "latest.json").write_text(json.dumps(lat0), encoding="utf-8")
+    with pytest.raises(OOFLeakageError, match="val_split_groups contains .* training-fold group"):
+        generate_fitted_teacher_oof_from_folds(
+            samples=samples,
+            model_factory=lambda: build_task_trained_crnn_mil(n_mels=16, base_channels=4, rnn_hidden=8, pooling_mode="mean"),
+            fold_checkpoints_dir=mil_dir,
+            teacher_checkpoint_sha256="teacher_ckpt_abc",
+            split_assignments_df=sa_df,
+            output_dir=tmp_path / "oof_bad_val",
+        )
+
+    # Missing val_split_groups -> MUST fail closed!
+    p0_missing_val = torch.load(str(best0_p), map_location="cpu", weights_only=False)
+    meta_no_val = dict(p0_orig["metadata"])
+    meta_no_val.pop("val_split_groups", None)
+    p0_missing_val["metadata"] = meta_no_val
+    torch.save(p0_missing_val, str(best0_p))
+    lat0["best_model_sha256"] = sha256_file(best0_p)
+    (ckpt0_dir / "latest.json").write_text(json.dumps(lat0), encoding="utf-8")
+    with pytest.raises(OOFLeakageError, match="missing 'val_split_groups'"):
+        generate_fitted_teacher_oof_from_folds(
+            samples=samples,
+            model_factory=lambda: build_task_trained_crnn_mil(n_mels=16, base_channels=4, rnn_hidden=8, pooling_mode="mean"),
+            fold_checkpoints_dir=mil_dir,
+            teacher_checkpoint_sha256="teacher_ckpt_abc",
+            split_assignments_df=sa_df,
+            output_dir=tmp_path / "oof_no_val",
         )
 
 
@@ -811,10 +863,37 @@ def test_locked_test_verifies_all_hashes_exact_targets_and_release_level_lock(tm
     with pytest.raises(LockedTestGuardError, match="strictly in"):
         run_one_shot_locked_test_evaluation(_base_permit(thresholds_by_target={**{t: 0.5 for t in DEFAULT_TARGETS}, "common_bulbul": 1.0}), preds_lt, mf, cs_df, tmp_path / "o5", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10)
 
+    # Strict prediction coverage & validity checks (ALL run BEFORE claiming the release lock!)
+    with pytest.raises(ValueError, match="missing .* eligible"):
+        run_one_shot_locked_test_evaluation(_base_permit(), preds_lt.iloc[0:0].copy(), mf, cs_df, tmp_path / "cov_miss", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10)
+    with pytest.raises(ValueError, match="duplicate"):
+        run_one_shot_locked_test_evaluation(_base_permit(), pd.concat([preds_lt, preds_lt], ignore_index=True), mf, cs_df, tmp_path / "cov_dup", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10)
+    for bad_prob in (float("nan"), float("inf"), float("-inf"), -0.01, 1.01):
+        bad_df = preds_lt.copy()
+        bad_df["prob"] = bad_prob
+        with pytest.raises(ValueError, match="non-numeric/NaN/infinite|outside \\[0.0, 1.0\\]"):
+            run_one_shot_locked_test_evaluation(_base_permit(), bad_df, mf, cs_df, tmp_path / "cov_badp", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10)
+    foreign_df = pd.concat(
+        [preds_lt, pd.DataFrame([("inst_p1", "red_billed_quelea", 0.2)], columns=["instance_id", "target_id", "prob"])],
+        ignore_index=True,
+    )
+    with pytest.raises(LockedTestGuardError, match="non-locked-test"):
+        run_one_shot_locked_test_evaluation(_base_permit(), foreign_df, mf, cs_df, tmp_path / "cov_for", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10)
+
+    # Confirm NONE of the invalid prediction attempts burned the release lock!
+    assert not list(lock_dir.glob("locked_test_executed_*.json"))
+
     # Atomic lock creation blocks concurrent/existing lock even via BIOCASE_LOCK_DIR env var attempt
     monkeypatch.setenv("BIOCASE_LOCK_DIR", str(tmp_path / "ignored_env_override"))
     res_ok = run_one_shot_locked_test_evaluation(_base_permit(), preds_lt, mf, cs_df, tmp_path / "o_ok", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10)
     assert res_ok["release_lock_path"].startswith(str(lock_dir))
+    assert res_ok["lock_persistence"]["cross_machine_guaranteed"] is False
+    assert res_ok["lock_persistence"]["lock_scope"] == "local_host_user_home_only"
+    assert res_ok["coverage"]["eligible_pairs_evaluated"] == 1
+    lock_json = json.loads(Path(res_ok["release_lock_path"]).read_text(encoding="utf-8"))
+    assert lock_json["status"] == "completed"
+    assert lock_json["cross_machine_guaranteed"] is False
+    assert lock_json["host"] and lock_json["user"] and lock_json["pid"]
     with pytest.raises(LockedTestGuardError, match="already exists"):
         run_one_shot_locked_test_evaluation(_base_permit(), preds_lt, mf, cs_df, tmp_path / "o_dup", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10)
 
