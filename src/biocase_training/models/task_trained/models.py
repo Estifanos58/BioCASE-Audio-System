@@ -59,17 +59,24 @@ def build_task_trained_crnn_mil(
                 dropout=dropout,
             )
 
+        def forward_windows(self, specs: torch.Tensor) -> torch.Tensor:
+            # specs: [B, N, n_mels, n_frames] -> embeddings [B, N, 2*rnn_hidden]
+            b, n, f, t = specs.shape
+            x = specs.reshape(b * n, 1, f, t)
+            feat = self.cnn(x).squeeze(2).transpose(1, 2)  # [B*N, T', C]
+            seq, _ = self.rnn(feat)
+            return seq.mean(dim=1).reshape(b, n, -1)
+
+        def forward_window_logits(self, specs: torch.Tensor) -> torch.Tensor:
+            # specs: [B, N, n_mels, n_frames] -> per-window logits [B, N, num_targets]
+            return self.mil_head.classifier(self.forward_windows(specs))
+
         def forward(
             self,
             specs: torch.Tensor,
             valid_mask: torch.Tensor | None = None,
         ) -> tuple[torch.Tensor, torch.Tensor]:
-            # specs: [B, N, n_mels, n_frames]
-            b, n, f, t = specs.shape
-            x = specs.reshape(b * n, 1, f, t)
-            feat = self.cnn(x).squeeze(2).transpose(1, 2)  # [B*N, T', C]
-            seq, _ = self.rnn(feat)
-            win_emb = seq.mean(dim=1).reshape(b, n, -1)
+            win_emb = self.forward_windows(specs)
             return self.mil_head(win_emb, valid_mask=valid_mask)
 
     return _CRNNMIL()

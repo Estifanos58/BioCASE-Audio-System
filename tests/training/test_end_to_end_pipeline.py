@@ -1126,3 +1126,205 @@ def test_deployment_distinguishes_host_proxy_from_blocked_esp32_export(tmp_path:
     assert rep["esp32_deployable"] is False
     assert rep["runtime_compatibility"] == "not_esp32_compatible_linear_only_dynamic_quant"
     assert (tmp_path / "proxy_out" / "host_proxy_measurement_report.json").exists()
+
+
+def test_crnn_genuine_window_predictions_and_padded_window_handling() -> None:
+    torch = pytest.importorskip("torch")
+    from biocase_training.models.task_trained.models import build_linear_mean_pool_baseline
+    from biocase_training.training.mil_runner import _predict_bags
+
+    torch.manual_seed(0)
+    crnn = build_task_trained_crnn_mil(n_mels=16, base_channels=4, rnn_hidden=8, pooling_mode="attention")
+    crnn.eval()
+    # Two sharply distinct windows inside the same bag
+    w0 = torch.full((16, 16), -2.0)
+    w1 = torch.full((16, 16), 2.0)
+    bag_clean = torch.stack([w0, w1], dim=0).unsqueeze(0)  # [1, 2, 16, 16]
+    mask_clean = torch.tensor([[True, True]])
+
+    # Add 2 extreme dummy padded windows with valid_mask=False
+    w_pad = torch.full((16, 16), 100.0)
+    bag_padded = torch.stack([w0, w1, w_pad, w_pad], dim=0).unsqueeze(0)  # [1, 4, 16, 16]
+    mask_padded = torch.tensor([[True, True, False, False]])
+
+    with torch.no_grad():
+        emb_c = crnn.forward_windows(bag_clean)
+        wl_c = crnn.forward_window_logits(bag_clean)
+        bl_c, aw_c = crnn(bag_clean, valid_mask=mask_clean)
+        bl_p, aw_p = crnn(bag_padded, valid_mask=mask_padded)
+        wl_p = crnn.forward_window_logits(bag_padded)
+
+    assert emb_c.shape == (1, 2, 16)
+    assert wl_c.shape == (1, 2, 3)
+    # Windows MUST produce genuinely distinct embeddings & logits (NOT repeated bag prob!)
+    assert not torch.allclose(emb_c[:, 0], emb_c[:, 1], atol=1e-4)
+    assert not torch.allclose(wl_c[:, 0], wl_c[:, 1], atol=1e-4)
+    # Padded windows with valid_mask=False MUST NOT affect bag logits or real-window weights/logits
+    assert torch.allclose(bl_c, bl_p, atol=1e-5)
+    assert torch.allclose(aw_c, aw_p[:, :2], atol=1e-5)
+    assert torch.allclose(aw_p[:, 2:], torch.zeros_like(aw_p[:, 2:]), atol=1e-5)
+    assert torch.allclose(wl_c, wl_p[:, :2], atol=1e-5)
+
+    # _predict_bags returns trimmed real window probs [n, C] and rejects models without window outputs
+    samples = _make_synthetic_bags(n_per_fold=2, feat_shape=(2, 16, 16), seed=99)
+    # Replace one bag with 3 windows so collation pads the 2-window bag
+    s_long = BagTensorSample(
+        **{
+            **samples[1].__dict__,
+            "features": np.random.default_rng(1).normal(size=(3, 16, 16)).astype(np.float32),
+            "window_ids": ("w0", "w1", "w2"),
+            "window_starts_s": (0.0, 1.5, 3.0),
+            "window_ends_s": (1.5, 3.0, 4.5),
+        }
+    )
+    _, _, wps = _predict_bags(crnn, [samples[0], s_long], batch_size=2, require_window_logits=True)
+    assert wps[0] is not None and wps[0].shape == (2, 3)
+    assert wps[1] is not None and wps[1].shape == (3, 3)
+
+    # Model without per-window logits MUST return None (no silent fallback) and raise when required!
+    lin_only = build_linear_mean_pool_baseline(input_dim=8, num_targets=3)
+    emb_s = BagTensorSample(
+        **{
+            **samples[0].__dict__,
+            "features": np.ones((2, 8), dtype=np.float32),
+        }
+    )
+    _, _, wp_none = _predict_bags(lin_only, [emb_s], batch_size=1, require_window_logits=False)
+    assert wp_none == [None]
+    with pytest.raises(ValueError, match="does not expose genuine per-window logits"):
+        _predict_bags(lin_only, [emb_s], batch_size=1, require_window_logits=True)
+
+
+def test_oof_checkpoint_independent_of_outer_held_out_labels(tmp_path: Path) -> None:
+    torch = pytest.importorskip("torch")
+    base_samples = _make_synthetic_bags(n_per_fold=6, feat_shape=(2, 16, 16), seed=21)
+    flipped_samples = []
+    for s in base_samples:
+        if s.development_fold == 0:
+            # Flip EVERY outer held-out fold label!
+            flipped_samples.append(BagTensorSample(**{**s.__dict__, "y": 1.0 - s.y}))
+        else:
+            flipped_samples.append(s)
+
+    for mode in ("fixed_epoch", "inner_group_val"):
+        d_a = tmp_path / f"indep_{mode}_a"
+        d_b = tmp_path / f"indep_{mode}_b"
+        cfg = MILTrainConfig(
+            experiment_id=f"indep_{mode}",
+            pooling_mode="mean",
+            epochs=2,
+            batch_size_bags=3,
+            seed=123,
+            checkpoint_selection_mode=mode,
+            inner_val_fraction=0.33,
+            bootstrap_replicates=10,
+        )
+        run_mil_cross_validation(
+            base_samples,
+            lambda: build_task_trained_crnn_mil(n_mels=16, base_channels=4, rnn_hidden=8, pooling_mode="mean"),
+            cfg,
+            d_a,
+        )
+        run_mil_cross_validation(
+            flipped_samples,
+            lambda: build_task_trained_crnn_mil(n_mels=16, base_channels=4, rnn_hidden=8, pooling_mode="mean"),
+            cfg,
+            d_b,
+        )
+        ck_a = torch.load(str(d_a / "fold_0" / "checkpoints" / "best_model.pt"), map_location="cpu", weights_only=False)
+        ck_b = torch.load(str(d_b / "fold_0" / "checkpoints" / "best_model.pt"), map_location="cpu", weights_only=False)
+        assert ck_a["metadata"]["outer_val_used_for_selection"] is False
+        assert ck_b["metadata"]["outer_val_used_for_selection"] is False
+        assert ck_a["best_epoch"] == ck_b["best_epoch"]
+        for k in ck_a["model_state_dict"]:
+            assert torch.equal(ck_a["model_state_dict"][k], ck_b["model_state_dict"][k]), f"Mismatch on {k} ({mode})"
+
+
+def test_oof_generation_rejects_unverified_checkpoint_selection(tmp_path: Path) -> None:
+    torch = pytest.importorskip("torch")
+    samples = _make_synthetic_bags(n_per_fold=6, feat_shape=(2, 16, 16), seed=19)
+    mil_dir = tmp_path / "mil_sel"
+    run_mil_cross_validation(
+        samples,
+        lambda: build_task_trained_crnn_mil(n_mels=16, base_channels=4, rnn_hidden=8, pooling_mode="mean"),
+        MILTrainConfig(experiment_id="ms", pooling_mode="mean", epochs=1, batch_size_bags=3, bootstrap_replicates=10),
+        mil_dir,
+    )
+    sa_df = pd.DataFrame(
+        [(s.instance_id, s.split_group_id, s.split_role, s.development_fold, "permitted") for s in samples],
+        columns=["instance_id", "split_group_id", "split_role", "development_fold", "formal_use_status"],
+    )
+    ckpt0 = mil_dir / "fold_0" / "checkpoints"
+    lat0 = json.loads((ckpt0 / "latest.json").read_text(encoding="utf-8"))
+    best0 = ckpt0 / lat0["best_model_file"]
+    p0 = torch.load(str(best0), map_location="cpu", weights_only=False)
+    p0["metadata"]["outer_val_used_for_selection"] = True
+    torch.save(p0, str(best0))
+    lat0["best_model_sha256"] = sha256_file(best0)
+    (ckpt0 / "latest.json").write_text(json.dumps(lat0), encoding="utf-8")
+
+    with pytest.raises(OOFLeakageError, match="outer_val_used_for_selection=False"):
+        generate_fitted_teacher_oof_from_folds(
+            samples=samples,
+            model_factory=lambda: build_task_trained_crnn_mil(n_mels=16, base_channels=4, rnn_hidden=8, pooling_mode="mean"),
+            fold_checkpoints_dir=mil_dir,
+            teacher_checkpoint_sha256="tsha",
+            split_assignments_df=sa_df,
+            output_dir=tmp_path / "oof_rej",
+        )
+
+
+def test_run_manifest_completeness_on_export_and_registry(tmp_path: Path) -> None:
+    torch = pytest.importorskip("torch")
+    from click.testing import CliRunner
+    import yaml
+
+    from biocase_training.cli import main
+
+    cfg_p = tmp_path / "student.yaml"
+    cfg_p.write_text(
+        yaml.safe_dump(
+            {
+                "n_mels": 16,
+                "width": 8,
+                "num_blocks": 1,
+                "hardware_decision": {
+                    "owner_approved": True,
+                    "board_variant": "ESP32-S3",
+                    "flash_budget_kb": 4096,
+                    "tensor_arena_ram_kb": 512,
+                    "psram_available_kb": 8192,
+                    "microphone_model": "INMP441",
+                    "inference_runtime": "tflite_micro",
+                    "max_window_latency_ms": 500.0,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    stu = build_dscnn_student(n_mels=16, width=8, num_blocks=1)
+    ckpt_p = tmp_path / "stu.pt"
+    torch.save(stu.state_dict(), str(ckpt_p))
+    out_dir = tmp_path / "dep_out"
+    res = CliRunner().invoke(
+        main,
+        ["export-student", "--student-config", str(cfg_p), "--checkpoint", str(ckpt_p), "--mode", "host-proxy", "--output-dir", str(out_dir)],
+    )
+    assert res.exit_code == 0, res.output
+    idx_p = out_dir / "registry" / "registry_index.jsonl"
+    assert idx_p.exists()
+    idx_entry = json.loads(idx_p.read_text(encoding="utf-8").splitlines()[-1])
+    man_p = out_dir / "registry" / idx_entry["manifest_path"]
+    assert sha256_file(man_p) == idx_entry["manifest_sha256"]
+    man = json.loads(man_p.read_text(encoding="utf-8"))
+    for key in (
+        "training_code_fingerprint",
+        "dataset_manifest_sha256",
+        "runtime_environment",
+        "checkpoint_hashes",
+        "output_artifact_hashes",
+        "metrics",
+    ):
+        assert man.get(key), f"Missing RunManifest field: {key}"
+    assert man["metrics"]["esp32_deployable"] is False
+    assert "host_proxy_measurement_report.json" in man["output_artifact_hashes"]

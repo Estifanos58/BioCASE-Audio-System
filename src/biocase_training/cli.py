@@ -57,6 +57,7 @@ from biocase_training.registry.run_registry import (
     atomic_write_text,
     inspect_runtime,
     register_run_manifest,
+    sha256_file,
 )
 from biocase_training.release.reader import DatasetV1Reader, assert_output_outside_release
 from biocase_training.shortcuts.baselines import (
@@ -78,6 +79,27 @@ from biocase_training.training.trainer import require_gate_or_raise, verify_phas
 
 def _run_id(prefix: str) -> str:
     return f"{prefix}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+
+
+def _collect_artifact_hashes(base_dir: Path, rel_paths: list[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for rel in rel_paths:
+        p = base_dir / rel
+        if p.exists() and p.is_file():
+            out[rel] = sha256_file(p)
+    return out
+
+
+def _collect_fold_best_checkpoint_hashes(base_dir: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for latest_p in sorted(base_dir.glob("fold_*/checkpoints/latest.json")):
+        try:
+            meta = json.loads(latest_p.read_text(encoding="utf-8"))
+            if meta.get("best_model_sha256"):
+                out[latest_p.parts[-3]] = str(meta["best_model_sha256"])
+        except Exception:
+            continue
+    return out
 
 
 def _load_bag_samples_from_release(
@@ -498,6 +520,27 @@ def train_mil_cmd(
             policy_versions_and_hashes=policy_hashes,
             split_fold_protocol=str(selp.development_protocol),
             target_order=list(DEFAULT_TARGETS),
+            model_family=mil_cfg.model_family,
+            architecture="crnn_mil",
+            preprocessing_config={
+                "feature_type": fcfg.feature_type,
+                "sample_rate_hz": fcfg.sample_rate_hz,
+                "n_mels": fcfg.n_mels,
+                "window_length_s": window_length_s,
+                "fixed_window_count": fixed_window_count,
+                "fingerprint": fcfg.fingerprint(),
+            },
+            training_hyperparameters={
+                "pooling_mode": pooling_mode,
+                "epochs": epochs,
+                "seed": mil_cfg.seed,
+                "checkpoint_selection_mode": mil_cfg.checkpoint_selection_mode,
+                "spec_augment_train_only": mil_cfg.spec_augment_train_only,
+            },
+            runtime_environment=inspect_runtime(output_dir),
+            checkpoint_hashes=_collect_fold_best_checkpoint_hashes(output_dir),
+            oof_prediction_hashes=_collect_artifact_hashes(output_dir, ["oof_predictions.parquet", "oof_window_predictions.parquet"]),
+            output_artifact_hashes=_collect_artifact_hashes(output_dir, ["cv_summary.json", "cv_summary.md", "fit_groups_by_fold.json"]),
             metrics={"macro_average_precision": res["macro_average_precision"]},
         ),
         registry_dir=output_dir / "registry",
@@ -614,6 +657,50 @@ def benchmark_encoders_cmd(
         bootstrap_replicates=bootstrap_replicates,
         window_meta_by_instance=window_meta_by_instance,
     )
+    register_run_manifest(
+        RunManifest(
+            run_id=_run_id(f"enc_{model_type}"),
+            experiment_id=f"{adapter.entry.model_name}_{pooling_mode}",
+            phase="5",
+            status="completed",
+            dataset_release_id=info.run_id,
+            dataset_manifest_sha256=info.manifest_sha256,
+            dataset_schema_version=info.schema_version,
+            policy_versions_and_hashes=policy_hashes,
+            split_fold_protocol=str(cvp.protocol or "frozen_stage6_folds"),
+            target_order=list(DEFAULT_TARGETS),
+            model_family=adapter.entry.family,
+            architecture=f"{adapter.entry.model_name}+{pooling_mode}",
+            pretrained_checkpoint={
+                "checkpoint_sha256": adapter.entry.checkpoint_sha256,
+                "license_name": adapter.entry.license_name,
+                "official_source_url": adapter.entry.official_source_url,
+            },
+            cohort_exposure_matrix=dict(adapter.entry.cohort_exposure),
+            preprocessing_config={
+                "sample_rate_hz": adapter.entry.sample_rate_hz,
+                "segment_length_s": adapter.entry.segment_length_s,
+                "fixed_window_count": fixed_window_count,
+                "teacher_view": bool(model_type == "perch_v2"),
+            },
+            training_hyperparameters={"pooling_mode": pooling_mode, "epochs": epochs, "bootstrap_replicates": bootstrap_replicates},
+            runtime_environment=inspect_runtime(output_dir),
+            checkpoint_hashes={
+                "encoder": str(adapter.entry.checkpoint_sha256),
+                **_collect_fold_best_checkpoint_hashes(output_dir / "fitted_head_cv"),
+            },
+            oof_prediction_hashes=_collect_artifact_hashes(
+                output_dir,
+                ["zero_shot_native_predictions.parquet", "fitted_head_cv/oof_predictions.parquet", "fitted_head_cv/oof_window_predictions.parquet"],
+            ),
+            output_artifact_hashes=_collect_artifact_hashes(output_dir, ["benchmark_summary.json", "fitted_head_cv/cv_summary.json"]),
+            metrics={
+                "zero_shot_macro_ap": res["zero_shot_native_summary"].get("macro_average_precision"),
+                "fitted_macro_ap": res["fitted_head_cv_summary"].get("macro_average_precision"),
+            },
+        ),
+        registry_dir=output_dir / "registry",
+    )
     click.echo(
         f"Phase 5 encoder benchmark completed ({res['model_name']}): "
         f"zero_shot_macro_ap={res['zero_shot_native_summary'].get('macro_average_precision')}, "
@@ -623,14 +710,43 @@ def benchmark_encoders_cmd(
 
 @main.command("select-teacher")
 @click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"))
+@click.option("--release-root", type=click.Path(path_type=Path), default=None, help="Optional Dataset v1 release root for manifest provenance.")
 @click.option("--candidate-summary", "summaries", type=click.Path(path_type=Path), multiple=True, required=True)
 @click.option("--output-dir", type=click.Path(path_type=Path), default=Path("reports/model_training/teacher"))
-def select_teacher_cmd(policy_dir: Path, summaries: tuple[Path, ...], output_dir: Path) -> None:
+def select_teacher_cmd(policy_dir: Path, release_root: Path | None, summaries: tuple[Path, ...], output_dir: Path) -> None:
     """Phase 6: Pre-registered research teacher selection over completed candidate summaries."""
-    require_gate_or_raise(policy_dir, "select-teacher")
+    policy_hashes = require_gate_or_raise(policy_dir, "select-teacher")
     selp, _ = load_selection_policy(policy_dir / "selection_policy.yaml", require_approved=True)
     candidates = [json.loads(p.read_text(encoding="utf-8")) for p in summaries]
     res = select_research_teacher(candidates, selp, output_dir)
+    if release_root is not None:
+        info = DatasetV1Reader(release_root).preflight(verify_all_audio_checksums=False)
+        rel_id, rel_sha, rel_schema = info.run_id, info.manifest_sha256, info.schema_version
+    else:
+        rel_id, rel_sha, rel_schema = "summary_inputs_only", "summary_inputs_only", "unspecified"
+    register_run_manifest(
+        RunManifest(
+            run_id=_run_id("teacher_sel"),
+            experiment_id="phase_6_teacher_selection",
+            phase="6",
+            status=str(res["status"]),
+            dataset_release_id=rel_id,
+            dataset_manifest_sha256=rel_sha,
+            dataset_schema_version=rel_schema,
+            input_manifest_hashes={str(p.name): sha256_file(p) for p in summaries},
+            policy_versions_and_hashes=policy_hashes,
+            split_fold_protocol=str(selp.development_protocol),
+            target_order=list(DEFAULT_TARGETS),
+            runtime_environment=inspect_runtime(output_dir),
+            output_artifact_hashes=_collect_artifact_hashes(output_dir, ["teacher_freeze.json", "teacher_selection_report.md"]),
+            metrics={
+                "status": res["status"],
+                "selected_experiment_id": res["selected_teacher"]["experiment_id"] if res.get("selected_teacher") else None,
+                "candidate_count": len(candidates),
+            },
+        ),
+        registry_dir=output_dir / "registry",
+    )
     click.echo(f"Phase 6 teacher selection complete: status={res['status']}")
 
 
@@ -669,7 +785,7 @@ def generate_oof_cmd(
 ) -> None:
     """Phase 7: Generate or audit checksummed out-of-fold teacher predictions (zero-shot kept separate)."""
     assert_output_outside_release(output_dir, release_root)
-    require_gate_or_raise(policy_dir, "generate-oof")
+    policy_hashes = require_gate_or_raise(policy_dir, "generate-oof")
     if bool(oof_windows) == bool(fold_checkpoints_dir):
         raise click.UsageError("Supply exactly one of `--oof-windows` (audit mode) or `--fold-checkpoints-dir` (fitted-head generation mode).")
     if fold_checkpoints_dir is not None and zero_shot_native:
@@ -708,6 +824,37 @@ def generate_oof_cmd(
             dataset_manifest_sha256=info.manifest_sha256,
             batch_size=batch_size,
         )
+        register_run_manifest(
+            RunManifest(
+                run_id=_run_id("oof"),
+                experiment_id=f"phase_7_oof_{model_family}",
+                phase="7",
+                status=str(res["status"]),
+                dataset_release_id=info.run_id,
+                dataset_manifest_sha256=info.manifest_sha256,
+                dataset_schema_version=info.schema_version,
+                policy_versions_and_hashes=policy_hashes,
+                split_fold_protocol="frozen_stage6_folds",
+                target_order=list(DEFAULT_TARGETS),
+                model_family=model_family,
+                preprocessing_config={
+                    "feature_type": fcfg.feature_type,
+                    "sample_rate_hz": sample_rate_hz,
+                    "window_length_s": window_length_s,
+                    "fixed_window_count": fixed_window_count,
+                    "fingerprint": fcfg.fingerprint(),
+                },
+                runtime_environment=inspect_runtime(output_dir),
+                checkpoint_hashes={
+                    "teacher_checkpoint_sha256": teacher_checkpoint_sha256,
+                    **{f"fold_{k}": v for k, v in (res.get("fitted_head_sha256_by_fold") or {}).items()},
+                },
+                oof_prediction_hashes={"oof_teacher_predictions.parquet": str(res["oof_teacher_sha256"])},
+                output_artifact_hashes=_collect_artifact_hashes(output_dir, ["oof_teacher_predictions.parquet", "oof_teacher_audit.json"]),
+                metrics={"rows_audited": res["rows_audited"], "unique_instances": res["unique_instances"]},
+            ),
+            registry_dir=output_dir / "registry",
+        )
         click.echo(f"Phase 7 fitted-head OOF generated & audited: {res['rows_audited']} rows persisted.")
         return
 
@@ -723,6 +870,30 @@ def generate_oof_cmd(
         output_dir=output_dir,
         is_zero_shot_native=zero_shot_native,
         dataset_manifest_sha256=info.manifest_sha256,
+    )
+    register_run_manifest(
+        RunManifest(
+            run_id=_run_id("oof_pkg"),
+            experiment_id="phase_7_oof_packaging",
+            phase="7",
+            status=str(res["status"]),
+            dataset_release_id=info.run_id,
+            dataset_manifest_sha256=info.manifest_sha256,
+            dataset_schema_version=info.schema_version,
+            input_manifest_hashes={str(oof_windows.name): sha256_file(oof_windows)} if oof_windows is not None else {},
+            policy_versions_and_hashes=policy_hashes,
+            split_fold_protocol="frozen_stage6_folds",
+            target_order=list(DEFAULT_TARGETS),
+            runtime_environment=inspect_runtime(output_dir),
+            checkpoint_hashes={
+                "teacher_checkpoint_sha256": teacher_checkpoint_sha256,
+                **({"fitted_head_sha256": fitted_head_sha256} if fitted_head_sha256 else {}),
+            },
+            oof_prediction_hashes={"oof_teacher_predictions.parquet": str(res["oof_teacher_sha256"])},
+            output_artifact_hashes=_collect_artifact_hashes(output_dir, ["oof_teacher_predictions.parquet", "oof_teacher_audit.json"]),
+            metrics={"rows_audited": res["rows_audited"], "unique_instances": res["unique_instances"], "is_zero_shot_native": bool(zero_shot_native)},
+        ),
+        registry_dir=output_dir / "registry",
     )
     click.echo(f"Phase 7 OOF teacher audit passed: {res['rows_audited']} rows persisted.")
 
@@ -793,6 +964,59 @@ def train_student_cmd(
         kd_temperature=kd_temperature,
         resume=resume,
     )
+    register_run_manifest(
+        RunManifest(
+            run_id=_run_id("student"),
+            experiment_id="dscnn_student_direct_vs_distilled",
+            phase="8",
+            status="completed",
+            dataset_release_id=info.run_id,
+            dataset_manifest_sha256=info.manifest_sha256,
+            dataset_schema_version=info.schema_version,
+            input_manifest_hashes={
+                "teacher_oof": sha256_file(teacher_oof),
+                "teacher_oof_audit": sha256_file(audit_path),
+            },
+            policy_versions_and_hashes=policy_hashes,
+            split_fold_protocol=str(cvp.protocol or "frozen_stage6_folds"),
+            target_order=list(DEFAULT_TARGETS),
+            model_family="dscnn_student",
+            architecture="dscnn_student",
+            preprocessing_config={
+                "feature_type": fcfg.feature_type,
+                "sample_rate_hz": sample_rate_hz,
+                "n_mels": fcfg.n_mels,
+                "window_length_s": window_length_s,
+                "fixed_window_count": fixed_window_count,
+                "fingerprint": fcfg.fingerprint(),
+            },
+            training_hyperparameters={
+                "epochs": epochs,
+                "kd_weight": kd_weight,
+                "kd_temperature": kd_temperature,
+                "checkpoint_selection_mode": base_cfg.checkpoint_selection_mode,
+            },
+            runtime_environment=inspect_runtime(output_dir),
+            checkpoint_hashes={
+                **{f"direct_{k}": v for k, v in _collect_fold_best_checkpoint_hashes(output_dir / "direct").items()},
+                **{f"distilled_{k}": v for k, v in _collect_fold_best_checkpoint_hashes(output_dir / "distilled").items()},
+            },
+            oof_prediction_hashes=_collect_artifact_hashes(
+                output_dir,
+                ["direct/oof_predictions.parquet", "distilled/oof_predictions.parquet"],
+            ),
+            output_artifact_hashes=_collect_artifact_hashes(
+                output_dir,
+                ["direct_vs_distilled_comparison.json", "teacher_student_alignment.json"],
+            ),
+            metrics={
+                "direct_macro_ap": comp["direct_macro_ap"],
+                "distilled_macro_ap": comp["distilled_macro_ap"],
+                "distillation_statistically_supported": comp["distillation_statistically_supported"],
+            },
+        ),
+        registry_dir=output_dir / "registry",
+    )
     click.echo(f"Phase 8 comparison complete: direct={comp['direct_macro_ap']} distilled={comp['distilled_macro_ap']}")
 
 
@@ -816,6 +1040,39 @@ def export_student_cmd(student_config: Path, checkpoint: Path, mode: str, output
         click.echo(f"Phase 9 ESP32 export complete: {rep}")
         return
     rep = export_host_dynamic_int8_proxy(model, sample_x, spec, output_dir)
+    register_run_manifest(
+        RunManifest(
+            run_id=_run_id("export_proxy"),
+            experiment_id="phase_9_host_dynamic_int8_proxy",
+            phase="9",
+            status="completed_host_proxy_only",
+            dataset_release_id="not_applicable_checkpoint_export",
+            dataset_manifest_sha256="not_applicable_checkpoint_export",
+            dataset_schema_version="not_applicable",
+            input_manifest_hashes={"student_config": sha256_file(student_config)},
+            split_fold_protocol="not_applicable",
+            target_order=list(DEFAULT_TARGETS),
+            model_family="dscnn_student",
+            architecture="dscnn_student",
+            training_hyperparameters={"export_mode": mode, "board_variant": spec.board_variant},
+            runtime_environment=inspect_runtime(output_dir),
+            checkpoint_hashes={
+                "source_fp32": sha256_file(checkpoint),
+                "exported_fp32_proxy": str(rep["fp32_sha256"]),
+                "exported_dynamic_int8_proxy": str(rep["host_dynamic_int8_sha256"]),
+            },
+            output_artifact_hashes=_collect_artifact_hashes(
+                output_dir,
+                ["host_proxy_measurement_report.json", "student_fp32_host_proxy.pt", "student_dynamic_int8_host_proxy.pt"],
+            ),
+            metrics={
+                "esp32_deployable": rep["esp32_deployable"],
+                "host_dynamic_int8_size_kb": rep["host_dynamic_int8_size_kb"],
+                "overall_max_abs_drift": rep["quantization_drift"]["overall_max_abs_diff"],
+            },
+        ),
+        registry_dir=output_dir / "registry",
+    )
     click.echo(
         f"Phase 9 HOST-PROXY report written (esp32_deployable={rep['esp32_deployable']}): "
         f"host_dynamic_int8_size_kb={rep['host_dynamic_int8_size_kb']}"
@@ -862,6 +1119,36 @@ def eval_locked_test_cmd(
         preprocessing_config_path=preprocessing_config,
         manifest_loader=lambda: build_recording_target_manifest(reader),
         cross_split_candidates_loader=lambda: reader.read_table("facts/cross_split_candidates.parquet"),
+    )
+    register_run_manifest(
+        RunManifest(
+            run_id=_run_id("locked_test"),
+            experiment_id="phase_10_final_locked_test",
+            phase="10",
+            status="completed",
+            dataset_release_id=info.run_id,
+            dataset_manifest_sha256=info.manifest_sha256,
+            dataset_schema_version=info.schema_version,
+            policy_versions_and_hashes={
+                "label_policy_sha256": permit.label_policy_sha256,
+                "selection_policy_sha256": permit.selection_policy_sha256,
+            },
+            split_fold_protocol="locked_test_one_shot_report_only",
+            target_order=list(DEFAULT_TARGETS),
+            preprocessing_config={"preprocessing_fingerprint": res["permit"]["preprocessing_fingerprint"]},
+            runtime_environment=inspect_runtime(output_dir),
+            checkpoint_hashes={"model_checkpoint_sha256": permit.model_checkpoint_sha256},
+            oof_prediction_hashes={"locked_test_predictions.parquet": str(res["predictions_sha256"])},
+            output_artifact_hashes=_collect_artifact_hashes(
+                output_dir,
+                ["locked_test_evaluation.json", "locked_test_model_card.md", "locked_test_predictions.parquet", "locked_test_executed.json"],
+            ),
+            metrics={
+                "full_macro_ap": res["full_and_candidate_overlap_sensitivity"]["full_set"]["macro_average_precision"],
+                "candidate_overlap_excluded_macro_ap": res["full_and_candidate_overlap_sensitivity"]["candidate_overlap_excluded_sensitivity"]["macro_average_precision"],
+            },
+        ),
+        registry_dir=output_dir / "registry",
     )
     click.echo(
         f"Phase 10 one-shot locked-test evaluation complete: "

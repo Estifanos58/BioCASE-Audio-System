@@ -6,5 +6,5 @@
 - **Overall Passed:** `True` | **Artifacts Listed:** `10949`
 - **Tables Checksummed & Schema-Verified:** `19`
 - **Non-Audio Artifact Checksums Verified:** `111`
-- **Canonical Audio Checksums Verified:** `0` (`all_checksums_verified=False`)
+- **Canonical Audio Checksums Verified:** `10838` (`all_checksums_verified=True`)
 - **Kaggle Runtime Detected:** `False` | **GPU Available:** `False`
