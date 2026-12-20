@@ -19,7 +19,7 @@ from biocase_pipeline.checkpoint import (
 )
 from biocase_pipeline.config import DatasetConfig
 from biocase_pipeline.ids import make_negative_record_id
-from biocase_pipeline.io_utils import atomic_write_text, verify_parquet_schema, write_parquet
+from biocase_pipeline.io_utils import ProgressReporter, atomic_write_text, verify_parquet_schema, write_parquet
 from biocase_pipeline.stages.stage0 import validate_roots
 
 LOGGER = logging.getLogger("biocase_pipeline.stage9")
@@ -154,7 +154,9 @@ def run_stage9(
     hg_count = {k: max(1, len(v)) for k, v in hg_durs.items()}
 
     rows: list[dict[str, Any]] = []
+    progress = ProgressReporter(LOGGER, "9", "neg_strata", len(audio_iids), every=1000, min_interval_s=10.0, unit="files")
     for iid in audio_iids:
+        progress.update(1)
         sa = sa_by_iid[iid]
         cm = cmap_by_iid[iid]
         hg_id = str(sa["hard_group_id"])

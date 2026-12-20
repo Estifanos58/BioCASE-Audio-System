@@ -26,7 +26,7 @@ from biocase_pipeline.checkpoint import (
 )
 from biocase_pipeline.config import DatasetConfig
 from biocase_pipeline.ids import make_hard_group_id, make_link_id, make_session_cluster_id
-from biocase_pipeline.io_utils import atomic_write_json, atomic_write_text, verify_parquet_schema, write_parquet
+from biocase_pipeline.io_utils import ProgressReporter, atomic_write_json, atomic_write_text, verify_parquet_schema, write_parquet
 from biocase_pipeline.stages.stage0 import validate_roots
 
 LOGGER = logging.getLogger("biocase_pipeline.stage4")
@@ -1035,13 +1035,11 @@ def run_stage4(
             return iid_item, None, str(exc)
 
     n_workers = max(1, int(max_workers))
-    done_cnt = 0
+    lm_progress = ProgressReporter(LOGGER, "4", "landmarks", len(rep_ids), every=500, min_interval_s=15.0, unit="reps")
     if n_workers == 1 or len(rep_ids) <= 4:
         for iid in rep_ids:
             iid_res, hmap, err = _extract_fp_one(iid)
-            done_cnt += 1
-            if done_cnt % 500 == 0 or done_cnt == len(rep_ids):
-                LOGGER.info("Stage 4 extracted landmarks for %d / %d representatives...", done_cnt, len(rep_ids))
+            lm_progress.update(1)
             if err is not None or hmap is None:
                 LOGGER.warning("Stage 4 fingerprint extraction skipped for %s: %s", iid_res, err)
                 continue
@@ -1055,9 +1053,7 @@ def run_stage4(
             futs = [pool.submit(_extract_fp_one, iid) for iid in rep_ids]
             for fut in as_completed(futs):
                 iid, hmap, err = fut.result()
-                done_cnt += 1
-                if done_cnt % 500 == 0 or done_cnt == len(rep_ids):
-                    LOGGER.info("Stage 4 extracted landmarks for %d / %d representatives...", done_cnt, len(rep_ids))
+                lm_progress.update(1)
                 if err is not None or hmap is None:
                     LOGGER.warning("Stage 4 fingerprint extraction skipped for %s: %s", iid, err)
                     continue
@@ -1104,7 +1100,9 @@ def run_stage4(
             )
         return shortlisted_sigs[iid]
 
+    cand_progress = ProgressReporter(LOGGER, "4", "confirm_pairs", len(shortlisted_pairs), every=100, min_interval_s=15.0, unit="pairs")
     for a, b, best_offset, shared_at_off, fp_score in shortlisted_pairs:
+        cand_progress.update(1)
         sig_a = _get_16k_sig(a)
         sig_b = _get_16k_sig(b)
         corr, overlap_s = _confirm_aligned_correlation(sig_a, sig_b, offset_frames=best_offset, sr=dup_sr)

@@ -33,6 +33,7 @@ from biocase_pipeline.checkpoint import (
 from biocase_pipeline.config import ChannelsConfig, DatasetConfig, SignalHealthConfig
 from biocase_pipeline.ids import sha256_file
 from biocase_pipeline.io_utils import (
+    ProgressReporter,
     atomic_write_json,
     atomic_write_text,
     verify_parquet_schema,
@@ -1372,6 +1373,7 @@ def run_stage2(
     all_batches: list[pd.DataFrame] = []
     num_batches = (total + batch_size - 1) // batch_size
 
+    progress = ProgressReporter(LOGGER, "2", "decode", total, every=batch_size, min_interval_s=15.0, unit="files")
     for b_idx in range(num_batches):
         batch_file = ckpt_dir / f"batch_{b_idx:04d}.parquet"
         batch_sha_file = ckpt_dir / f"batch_{b_idx:04d}.sha256"
@@ -1389,6 +1391,7 @@ def run_stage2(
                     if len(bdf) == len(sub) and bdf["instance_id"].tolist() == expected_batch_ids:
                         verify_inventoried_files_integrity(sub, primary_resolved, label="Source audio file")
                         all_batches.append(bdf)
+                        progress.update(end - start, extra=f"batch={b_idx + 1}/{num_batches} (resumed)", force=True)
                         continue
                 else:
                     LOGGER.warning("Stage 2 batch %d checksum mismatch; re-decoding batch.", b_idx)
@@ -1439,7 +1442,7 @@ def run_stage2(
         write_parquet(bdf, batch_file)
         atomic_write_text(batch_sha_file, sha256_file(batch_file) + "\n")
         all_batches.append(bdf)
-        LOGGER.info("Stage 2 batch %d/%d completed (%d/%d files).", b_idx + 1, num_batches, end, total)
+        progress.update(end - start, extra=f"batch={b_idx + 1}/{num_batches}", force=True)
 
     full_df = pd.concat(all_batches, ignore_index=True) if all_batches else pd.DataFrame()
     if not full_df.empty:

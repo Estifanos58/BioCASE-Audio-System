@@ -17,7 +17,7 @@ from biocase_pipeline.checkpoint import (
     verify_stage_checksums,
 )
 from biocase_pipeline.config import DatasetConfig
-from biocase_pipeline.io_utils import atomic_write_text, atomic_write_yaml, verify_parquet_schema, write_parquet
+from biocase_pipeline.io_utils import ProgressReporter, atomic_write_text, atomic_write_yaml, verify_parquet_schema, write_parquet
 from biocase_pipeline.stages.stage0 import validate_roots
 
 LOGGER = logging.getLogger("biocase_pipeline.stage12")
@@ -139,8 +139,11 @@ def run_stage12(
     pool_rows: list[dict[str, Any]] = []
 
     allowed_statuses = set(config.formal_use.allowed_statuses_for_formal_splits)
+    LOGGER.info("Stage 12 [pools] building train-only augmentation pools (foreground=%d, clean_neg_rows=%d)...", len(bag_pos), len(clean_neg))
+    fg_prog = ProgressReporter(LOGGER, "12", "foreground_pool", len(bag_pos), every=1000, min_interval_s=10.0, unit="rows")
     # 1. Foreground target-positive pools STRICTLY from split_role=='train' & permitted & conflict-free
     for r in bag_pos.itertuples(index=False):
+        fg_prog.update(1)
         iid = str(r.entity_id)
         sa = sa_by_iid.get(iid)
         if sa is None or str(sa["split_role"]) != "train" or str(sa["formal_use_status"]) not in allowed_statuses:

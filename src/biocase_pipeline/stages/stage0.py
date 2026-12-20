@@ -263,6 +263,13 @@ def run_stage0(
     (output_resolved / "reports").mkdir(parents=True, exist_ok=True)
 
     mark_stage_started(output_resolved, "0", run_id)
+    LOGGER.info(
+        "Stage 0 [init] validated roots (primary_root=%s, output_root=%s, free_gb=%.2f, ffmpeg=%s).",
+        primary_resolved,
+        output_resolved,
+        free_gb,
+        env_versions["ffmpeg"],
+    )
 
     prev_cfg_hash, archived_snap_rel = _preserve_previous_config_snapshot(
         output_resolved, config_hash=config_hash, run_id=run_id

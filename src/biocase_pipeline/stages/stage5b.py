@@ -8,7 +8,9 @@ import math
 import os
 import struct
 import subprocess
-from collections import defaultdict
+import time
+from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +29,7 @@ from biocase_pipeline.checkpoint import (
 )
 from biocase_pipeline.config import DatasetConfig
 from biocase_pipeline.ids import make_model_evidence_id
-from biocase_pipeline.io_utils import atomic_write_text, verify_parquet_schema, write_parquet
+from biocase_pipeline.io_utils import ProgressReporter, atomic_write_text, verify_parquet_schema, write_parquet
 from biocase_pipeline.stages.stage0 import validate_roots
 
 LOGGER = logging.getLogger("biocase_pipeline.stage5b")
@@ -207,7 +209,12 @@ def _slice_windows(
 class _BirdNETRunner:
     """Lazy BirdNET v2.4.0 TFLite runner verifying model contract and exact target labels."""
 
-    def __init__(self, expected_targets: dict[str, str], threads: int = 2) -> None:
+    def __init__(
+        self,
+        expected_targets: dict[str, str],
+        threads: int | None = None,
+        fixed_batch_size: int = 16,
+    ) -> None:
         os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
         os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
         from birdnet_analyzer import config as b_cfg
@@ -232,9 +239,11 @@ class _BirdNETRunner:
                 raise ValueError(f"BirdNET label contract missing expected target '{raw_lbl}' for '{tid}'")
             self.target_indices[tid] = (label_to_idx[raw_lbl], raw_lbl)
 
+        self.threads = max(1, int(threads)) if threads is not None else max(1, min(4, os.cpu_count() or 2))
+        self.fixed_batch_size = max(1, int(fixed_batch_size))
         self.interpreter = tflite.Interpreter(
             model_path=str(model_path),
-            num_threads=max(1, int(threads)),
+            num_threads=self.threads,
             experimental_op_resolver_type=tflite.experimental.OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES,
         )
         self.input_details = self.interpreter.get_input_details()
@@ -244,31 +253,40 @@ class _BirdNETRunner:
         self.expected_samples = int(self.input_details[0]["shape"][-1])
         if self.expected_samples != 144000:
             raise ValueError(f"Unexpected BirdNET input shape {self.input_details[0]['shape']}")
+        # Allocate once for fixed_batch_size to avoid repeated resize/allocate overhead per recording.
+        self._batch_buf = np.zeros((self.fixed_batch_size, self.expected_samples), dtype=np.float32)
+        self.interpreter.resize_tensor_input(self.input_index, [self.fixed_batch_size, self.expected_samples])
+        self.interpreter.allocate_tensors()
 
     def predict_batch(self, chunks: list[np.ndarray]) -> list[dict[str, Any]]:
         if not chunks:
             return []
-        batch = np.stack([np.asarray(c, dtype=np.float32) for c in chunks], axis=0)
-        self.interpreter.resize_tensor_input(self.input_index, [len(batch), self.expected_samples])
-        self.interpreter.allocate_tensors()
-        self.interpreter.set_tensor(self.input_index, batch)
-        self.interpreter.invoke()
-        logits = self.interpreter.get_tensor(self.output_index)
-        probs = _flat_sigmoid(np.asarray(logits, dtype=np.float64), sensitivity=-1.0, bias=1.0)
-
         out: list[dict[str, Any]] = []
-        for row in probs:
-            target_scores = {
-                tid: float(row[idx]) for tid, (idx, _) in self.target_indices.items()
-            }
-            top_idx = int(np.argmax(row))
-            out.append(
-                {
-                    "target_scores": target_scores,
-                    "top_raw_class": self.labels[top_idx],
-                    "top_raw_confidence": float(row[top_idx]),
+        bs = self.fixed_batch_size
+        for start in range(0, len(chunks), bs):
+            sub = chunks[start : start + bs]
+            n_real = len(sub)
+            for i, c in enumerate(sub):
+                self._batch_buf[i] = np.asarray(c, dtype=np.float32)
+            if n_real < bs:
+                self._batch_buf[n_real:] = 0.0
+            self.interpreter.set_tensor(self.input_index, self._batch_buf)
+            self.interpreter.invoke()
+            logits = self.interpreter.get_tensor(self.output_index)
+            probs = _flat_sigmoid(np.asarray(logits[:n_real], dtype=np.float64), sensitivity=-1.0, bias=1.0)
+
+            for row in probs:
+                target_scores = {
+                    tid: float(row[idx]) for tid, (idx, _) in self.target_indices.items()
                 }
-            )
+                top_idx = int(np.argmax(row))
+                out.append(
+                    {
+                        "target_scores": target_scores,
+                        "top_raw_class": self.labels[top_idx],
+                        "top_raw_confidence": float(row[top_idx]),
+                    }
+                )
         return out
 
 
@@ -450,8 +468,16 @@ def run_stage5b(
 
     own_bn = False
     if bn_cfg.enabled_only_if_model_contract_verified and birdnet_runner is None:
+        t_bn = time.perf_counter()
+        LOGGER.info("Stage 5b [init] loading BirdNET v%s TFLite model...", bn_cfg.version)
         birdnet_runner = _BirdNETRunner(BIRDNET_TARGET_LABELS)
         own_bn = True
+        LOGGER.info(
+            "Stage 5b [init] BirdNET model loaded in %.1fs (threads=%d, fixed_batch_size=%d).",
+            time.perf_counter() - t_bn,
+            birdnet_runner.threads,
+            birdnet_runner.fixed_batch_size,
+        )
 
     own_rw = False
     rw_ext_df: pd.DataFrame | None = None
@@ -507,14 +533,190 @@ def run_stage5b(
         }
     )
 
+    def _record_bn_results(
+        rec_info: dict[str, Any],
+        bn_windows: list[tuple[int, float, float, np.ndarray, bool]],
+        preds: list[dict[str, Any]],
+    ) -> None:
+        nonlocal total_bn_windows, total_bn_hits
+        iid_r = rec_info["iid"]
+        rid_r = rec_info["rid"]
+        bn_exp_r = rec_info["bn_exposure"]
+        top_tid, top_t_conf = "", 0.0
+        top_raw_c, top_raw_conf = "", 0.0
+        pad_cnt, unpad_cnt = 0, 0
+        any_contam = False
+
+        for t in target_ids:
+            bn_stats[(iid_r, t)]["status"] = "ok"
+
+        for (w_idx, s_s, e_s, _, is_pad), pred in zip(bn_windows, preds):
+            total_bn_windows += 1
+            if is_pad:
+                pad_cnt += 1
+            else:
+                unpad_cnt += 1
+            if float(pred["top_raw_confidence"]) > top_raw_conf:
+                top_raw_conf = float(pred["top_raw_confidence"])
+                top_raw_c = str(pred["top_raw_class"])
+
+            t_scores = pred["target_scores"]
+            for t in target_ids:
+                conf = float(t_scores.get(t, 0.0))
+                if conf > top_t_conf:
+                    top_t_conf = conf
+                    top_tid = t
+                st = bn_stats[(iid_r, t)]
+                if conf > st["max"]:
+                    st["max"] = conf
+                if not is_pad and conf > st["unpad_max"]:
+                    st["unpad_max"] = conf
+                if conf >= bn_thresh:
+                    total_bn_hits += 1
+                    st["hits"] += 1
+                    st["min_s"] = min(st["min_s"], s_s)
+                    st["max_e"] = max(st["max_e"], e_s)
+                    bag_state, _ = weak_map.get((iid_r, t), ("unknown", False))
+                    is_contam = bag_state != "1"
+                    if is_contam:
+                        any_contam = True
+                    ev_rows.append(
+                        {
+                            "model_evidence_id": make_model_evidence_id(
+                                iid_r,
+                                bn_cfg.model,
+                                int(round(s_s * bn_cfg.input_sample_rate_hz)),
+                                int(round(e_s * bn_cfg.input_sample_rate_hz)),
+                                t,
+                            ),
+                            "instance_id": iid_r,
+                            "recording_id": rid_r,
+                            "model_name": bn_cfg.model,
+                            "model_version": bn_cfg.version,
+                            "source_representation": bn_cfg.source_representation,
+                            "model_exposure": bn_exp_r,
+                            "target_id": t,
+                            "raw_class_label": BIRDNET_TARGET_LABELS.get(t, t),
+                            "window_index": int(w_idx),
+                            "start_s": float(s_s),
+                            "end_s": float(e_s),
+                            "is_padded": bool(is_pad),
+                            "teacher_padded_evidence_only": bool(is_pad),
+                            "confidence": conf,
+                            "contamination_flag": bool(is_contam),
+                            "evidence_note": (
+                                "padded_short_clip_teacher_evidence_only" if is_pad else "unpadded_3s_window"
+                            ),
+                        }
+                    )
+
+        sum_rows.append(
+            {
+                "instance_id": iid_r,
+                "model_name": bn_cfg.model,
+                "model_version": bn_cfg.version,
+                "model_exposure": bn_exp_r,
+                "screen_status": "ok",
+                "windows_evaluated": len(bn_windows),
+                "unpadded_windows_evaluated": unpad_cnt,
+                "padded_windows_evaluated": pad_cnt,
+                "top_target_id": top_tid,
+                "top_target_confidence": top_t_conf,
+                "top_raw_class": top_raw_c,
+                "top_raw_confidence": top_raw_conf,
+                "contamination_flagged": any_contam,
+            }
+        )
+
+    records = merged.sort_values("instance_id").to_dict(orient="records")
+    total_bn_windows = 0
+    total_bn_hits = 0
+    bn_progress = ProgressReporter(LOGGER, "5b", "model_evidence", len(records), every=100, min_interval_s=20.0, unit="files")
+
+    bn_fixed_bs = int(getattr(birdnet_runner, "fixed_batch_size", 0)) if own_bn else 0
+    bn_use_cross_batch = own_bn and bn_fixed_bs > 1
+    bn_pending_chunks: list[np.ndarray] = []
+    bn_pending_meta: list[tuple[int, int]] = []  # (slot_id, win_pos_in_rec)
+    bn_pending_recs: dict[int, dict[str, Any]] = {}
+    bn_next_slot = 0
+
+    def _flush_bn_queue(force: bool = False) -> None:
+        nonlocal bn_pending_chunks, bn_pending_meta
+        if birdnet_runner is None:
+            return
+        while len(bn_pending_chunks) >= bn_fixed_bs or (force and bn_pending_chunks):
+            take = bn_fixed_bs if len(bn_pending_chunks) >= bn_fixed_bs else len(bn_pending_chunks)
+            chunk_batch = bn_pending_chunks[:take]
+            meta_batch = bn_pending_meta[:take]
+            bn_pending_chunks = bn_pending_chunks[take:]
+            bn_pending_meta = bn_pending_meta[take:]
+            preds = birdnet_runner.predict_batch(chunk_batch)
+            for (slot_id, w_pos), pred in zip(meta_batch, preds):
+                slot = bn_pending_recs[slot_id]
+                slot["preds"][w_pos] = pred
+                slot["remaining"] -= 1
+                if slot["remaining"] == 0:
+                    _record_bn_results(slot["rec_info"], slot["windows"], slot["preds"])
+                    del bn_pending_recs[slot_id]
+
+    def _decode_bn_windows(rec: dict[str, Any]) -> list[tuple[int, float, float, np.ndarray, bool]]:
+        y48 = decode_and_resample_mono(
+            path=dataset_resolved / Path(str(rec["relative_path"])),
+            native_sr=int(rec.get("native_sample_rate_hz") or 0),
+            native_channels=int(rec.get("channels") or 0),
+            target_sr=int(bn_cfg.input_sample_rate_hz),
+            channel_policy=str(rec.get("dup_channel_policy") or "unavailable_decode_failed"),
+            quality=res_quality,
+            apply_consistent_filter=False,
+            decoder_engine=dec_cfg.engine,
+            timeout_s=timeout_s,
+        )
+        return _slice_windows(
+            y48,
+            sr_hz=int(bn_cfg.input_sample_rate_hz),
+            window_s=float(bn_cfg.window_length_s),
+            overlap_s=float(bn_cfg.overlap_s),
+            min_segment_s=float(bn_cfg.min_segment_s),
+        )
+
+    def _is_unusable(rec: dict[str, Any]) -> tuple[bool, str]:
+        dec_status = str(rec.get("decode_status") or "missing")
+        ch_policy = str(rec.get("dup_channel_policy") or "unavailable_decode_failed")
+        native_sr = int(rec.get("native_sample_rate_hz") or 0)
+        native_ch = int(rec.get("channels") or 0)
+        unusable = dec_status != "ok" or ch_policy.startswith("unavailable_") or native_sr <= 0 or native_ch <= 0
+        skip_reason = f"skipped_{ch_policy}" if ch_policy.startswith("unavailable_") else f"skipped_decode_{dec_status}"
+        return unusable, skip_reason
+
+    decode_pool: ThreadPoolExecutor | None = (
+        ThreadPoolExecutor(max_workers=2) if (own_bn and birdnet_runner is not None and len(records) > 2) else None
+    )
+    prefetch_q: deque[tuple[int, Any]] = deque()
+    next_submit = 0
+    max_prefetch = 4
+
+    def _fill_prefetch() -> None:
+        nonlocal next_submit
+        if decode_pool is None:
+            return
+        while len(prefetch_q) < max_prefetch and next_submit < len(records):
+            idx_sub = next_submit
+            next_submit += 1
+            rec_sub = records[idx_sub]
+            unusable_sub, _ = _is_unusable(rec_sub)
+            if unusable_sub:
+                prefetch_q.append((idx_sub, None))
+            else:
+                prefetch_q.append((idx_sub, decode_pool.submit(_decode_bn_windows, rec_sub)))
+
     try:
-        for rec in merged.sort_values("instance_id").to_dict(orient="records"):
+        _fill_prefetch()
+        for rec_idx, rec in enumerate(records):
             iid = str(rec["instance_id"])
             rid = str(rec["recording_id"])
             rel_path = str(rec["relative_path"])
             src_ds = str(rec["source_dataset"])
             src_site = str(rec.get("source_site") or "unknown")
-            dec_status = str(rec.get("decode_status") or "missing")
             ch_policy = str(rec.get("dup_channel_policy") or "unavailable_decode_failed")
             native_sr = int(rec.get("native_sample_rate_hz") or 0)
             native_ch = int(rec.get("channels") or 0)
@@ -522,15 +724,17 @@ def run_stage5b(
             bn_exposure = _determine_birdnet_exposure(src_site, src_ds, bn_cfg)
             rw_exposure = _determine_rwandan_exposure(rel_path, src_ds)
 
-            unusable = dec_status != "ok" or ch_policy.startswith("unavailable_") or native_sr <= 0 or native_ch <= 0
-            skip_reason = (
-                f"skipped_{ch_policy}" if ch_policy.startswith("unavailable_") else f"skipped_decode_{dec_status}"
-            )
+            unusable, skip_reason = _is_unusable(rec)
 
             # ---- BirdNET v2.4.0 ----
             if birdnet_runner is not None:
                 for t in target_ids:
                     bn_stats[(iid, t)]["exposure"] = bn_exposure
+                bn_fut = None
+                if decode_pool is not None:
+                    q_idx, bn_fut = prefetch_q.popleft()
+                    assert q_idx == rec_idx
+                    _fill_prefetch()
                 if unusable:
                     for t in target_ids:
                         bn_stats[(iid, t)]["status"] = skip_reason
@@ -552,24 +756,7 @@ def run_stage5b(
                         }
                     )
                 else:
-                    y48 = decode_and_resample_mono(
-                        path=src_abs,
-                        native_sr=native_sr,
-                        native_channels=native_ch,
-                        target_sr=int(bn_cfg.input_sample_rate_hz),
-                        channel_policy=ch_policy,
-                        quality=res_quality,
-                        apply_consistent_filter=False,
-                        decoder_engine=dec_cfg.engine,
-                        timeout_s=timeout_s,
-                    )
-                    bn_windows = _slice_windows(
-                        y48,
-                        sr_hz=int(bn_cfg.input_sample_rate_hz),
-                        window_s=float(bn_cfg.window_length_s),
-                        overlap_s=float(bn_cfg.overlap_s),
-                        min_segment_s=float(bn_cfg.min_segment_s),
-                    )
+                    bn_windows = bn_fut.result() if bn_fut is not None else _decode_bn_windows(rec)
                     if not bn_windows:
                         for t in target_ids:
                             bn_stats[(iid, t)]["status"] = "skipped_below_min_segment"
@@ -590,90 +777,25 @@ def run_stage5b(
                                 "contamination_flagged": False,
                             }
                         )
+                    elif bn_use_cross_batch:
+                        slot_id = bn_next_slot
+                        bn_next_slot += 1
+                        bn_pending_recs[slot_id] = {
+                            "rec_info": {"iid": iid, "rid": rid, "bn_exposure": bn_exposure},
+                            "windows": bn_windows,
+                            "preds": [None] * len(bn_windows),
+                            "remaining": len(bn_windows),
+                        }
+                        for w_pos, w_tup in enumerate(bn_windows):
+                            bn_pending_chunks.append(w_tup[3])
+                            bn_pending_meta.append((slot_id, w_pos))
+                        _flush_bn_queue(force=False)
                     else:
                         preds = birdnet_runner.predict_batch([w[3] for w in bn_windows])
-                        top_tid, top_t_conf = "", 0.0
-                        top_raw_c, top_raw_conf = "", 0.0
-                        pad_cnt, unpad_cnt = 0, 0
-                        any_contam = False
-
-                        for t in target_ids:
-                            bn_stats[(iid, t)]["status"] = "ok"
-
-                        for (w_idx, s_s, e_s, _, is_pad), pred in zip(bn_windows, preds):
-                            if is_pad:
-                                pad_cnt += 1
-                            else:
-                                unpad_cnt += 1
-                            if float(pred["top_raw_confidence"]) > top_raw_conf:
-                                top_raw_conf = float(pred["top_raw_confidence"])
-                                top_raw_c = str(pred["top_raw_class"])
-
-                            t_scores = pred["target_scores"]
-                            for t in target_ids:
-                                conf = float(t_scores.get(t, 0.0))
-                                if conf > top_t_conf:
-                                    top_t_conf = conf
-                                    top_tid = t
-                                st = bn_stats[(iid, t)]
-                                if conf > st["max"]:
-                                    st["max"] = conf
-                                if not is_pad and conf > st["unpad_max"]:
-                                    st["unpad_max"] = conf
-                                if conf >= bn_thresh:
-                                    st["hits"] += 1
-                                    st["min_s"] = min(st["min_s"], s_s)
-                                    st["max_e"] = max(st["max_e"], e_s)
-                                    bag_state, _ = weak_map.get((iid, t), ("unknown", False))
-                                    is_contam = bag_state != "1"
-                                    if is_contam:
-                                        any_contam = True
-                                    ev_rows.append(
-                                        {
-                                            "model_evidence_id": make_model_evidence_id(
-                                                iid,
-                                                bn_cfg.model,
-                                                int(round(s_s * bn_cfg.input_sample_rate_hz)),
-                                                int(round(e_s * bn_cfg.input_sample_rate_hz)),
-                                                t,
-                                            ),
-                                            "instance_id": iid,
-                                            "recording_id": rid,
-                                            "model_name": bn_cfg.model,
-                                            "model_version": bn_cfg.version,
-                                            "source_representation": bn_cfg.source_representation,
-                                            "model_exposure": bn_exposure,
-                                            "target_id": t,
-                                            "raw_class_label": BIRDNET_TARGET_LABELS.get(t, t),
-                                            "window_index": int(w_idx),
-                                            "start_s": float(s_s),
-                                            "end_s": float(e_s),
-                                            "is_padded": bool(is_pad),
-                                            "teacher_padded_evidence_only": bool(is_pad),
-                                            "confidence": conf,
-                                            "contamination_flag": bool(is_contam),
-                                            "evidence_note": (
-                                                "padded_short_clip_teacher_evidence_only" if is_pad else "unpadded_3s_window"
-                                            ),
-                                        }
-                                    )
-
-                        sum_rows.append(
-                            {
-                                "instance_id": iid,
-                                "model_name": bn_cfg.model,
-                                "model_version": bn_cfg.version,
-                                "model_exposure": bn_exposure,
-                                "screen_status": "ok",
-                                "windows_evaluated": len(bn_windows),
-                                "unpadded_windows_evaluated": unpad_cnt,
-                                "padded_windows_evaluated": pad_cnt,
-                                "top_target_id": top_tid,
-                                "top_target_confidence": top_t_conf,
-                                "top_raw_class": top_raw_c,
-                                "top_raw_confidence": top_raw_conf,
-                                "contamination_flagged": any_contam,
-                            }
+                        _record_bn_results(
+                            {"iid": iid, "rid": rid, "bn_exposure": bn_exposure},
+                            bn_windows,
+                            preds,
                         )
 
             # ---- Optional Rwandan Model ----
@@ -895,7 +1017,18 @@ def run_stage5b(
                                         "evidence_note": f"external_csv;exposure={rw_exposure}",
                                     }
                                 )
+            bn_progress.update(1, extra=f"bn_windows={total_bn_windows} bn_hits={total_bn_hits}")
+        if bn_use_cross_batch:
+            _flush_bn_queue(force=True)
+            assert not bn_pending_recs, f"Unflushed BirdNET recording slots remain: {len(bn_pending_recs)}"
+            LOGGER.info(
+                "Stage 5b [model_evidence] flushed all BirdNET windows (total_windows=%d, total_hits=%d).",
+                total_bn_windows,
+                total_bn_hits,
+            )
     finally:
+        if decode_pool is not None:
+            decode_pool.shutdown(wait=True, cancel_futures=True)
         if own_rw and rwandan_runner is not None:
             rwandan_runner.close()
 

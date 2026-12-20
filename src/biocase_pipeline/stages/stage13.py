@@ -23,7 +23,7 @@ from biocase_pipeline.checkpoint import (
 )
 from biocase_pipeline.config import DatasetConfig
 from biocase_pipeline.ids import sha256_file
-from biocase_pipeline.io_utils import atomic_write_json, atomic_write_text
+from biocase_pipeline.io_utils import ProgressReporter, atomic_write_json, atomic_write_text
 from biocase_pipeline.stages.stage0 import validate_roots
 
 LOGGER = logging.getLogger("biocase_pipeline.stage13")
@@ -179,11 +179,13 @@ def run_stage13(
     gates: dict[str, dict[str, Any]] = {}
 
     # Gate 1: Source files immutability
+    LOGGER.info("Stage 13 [gate 1/8] verifying source immutability across %d files...", len(files_df))
     try:
         verify_inventoried_files_integrity(files_df, dataset_resolved)
         gates["source_immutability"] = {"passed": True, "detail": f"Verified {len(files_df)} source entries unchanged."}
     except Exception as exc:
         gates["source_immutability"] = {"passed": False, "detail": str(exc)}
+    LOGGER.info("Stage 13 [gate 1/8] source_immutability passed=%s", gates["source_immutability"]["passed"])
 
     # Gate 2: Primary key uniqueness
     pk_checks = [
@@ -548,10 +550,21 @@ def run_stage13(
     if len(can_df) != expected_can_rows:
         win_errors.append(f"canonical_audio_manifest has {len(can_df)} rows, expected {expected_can_rows}")
     bad_wavs = 0
-    for r in can_df[can_df["status"] == "ok"].itertuples(index=False):
-        p = output_resolved / Path(str(r.relative_path))
-        if not p.exists() or sha256_file(p) != str(r.file_sha256):
+    verified_wav_shas: dict[str, str] = {}
+    ok_can_df = can_df[can_df["status"] == "ok"]
+    wav_prog = ProgressReporter(LOGGER, "13", "verify_canonical_wavs", len(ok_can_df), every=1000, min_interval_s=15.0, unit="wavs")
+    for r in ok_can_df.itertuples(index=False):
+        wav_prog.update(1)
+        rel_w = str(r.relative_path).replace("\\", "/")
+        p = output_resolved / Path(rel_w)
+        if not p.exists():
             bad_wavs += 1
+            continue
+        actual_sha = sha256_file(p)
+        if actual_sha != str(r.file_sha256):
+            bad_wavs += 1
+        else:
+            verified_wav_shas[rel_w] = actual_sha
     if bad_wavs:
         win_errors.append(f"{bad_wavs} canonical WAV(s) failed SHA-256 verification")
     gates["window_no_padding_and_audio_hashes"] = {
@@ -684,6 +697,7 @@ def run_stage13(
 
     # Compute checksums across all canonical outputs & release docs (excluding checksums/manifest themselves until written)
     rel_checksums: dict[str, str] = {}
+    files_to_hash: list[tuple[str, Path]] = []
     for sub in ("facts", "policy", "derived", "canonical_audio", "reports", "release"):
         base_d = output_resolved / sub
         if not base_d.exists():
@@ -695,11 +709,15 @@ def run_stage13(
                     continue
                 if rel.endswith(".tmp"):
                     continue
-                rel_checksums[rel] = sha256_file(p)
+                files_to_hash.append((rel, p))
     for root_file in ("config_snapshot.yaml", "run_metadata.json"):
         rf = output_resolved / root_file
         if rf.exists():
-            rel_checksums[root_file] = sha256_file(rf)
+            files_to_hash.append((root_file, rf))
+    hash_prog = ProgressReporter(LOGGER, "13", "release_checksums", len(files_to_hash), every=1000, min_interval_s=15.0, unit="artifacts")
+    for rel, p in files_to_hash:
+        rel_checksums[rel] = verified_wav_shas.get(rel) or sha256_file(p)
+        hash_prog.update(1)
 
     rel_checksums["release/release_validation.json"] = sha256_file(output_resolved / "release/release_validation.json")
 

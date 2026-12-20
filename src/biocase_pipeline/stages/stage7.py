@@ -25,7 +25,7 @@ from biocase_pipeline.checkpoint import (
 )
 from biocase_pipeline.config import DatasetConfig
 from biocase_pipeline.ids import make_derivative_id, sha256_file
-from biocase_pipeline.io_utils import atomic_write_text, get_free_disk_bytes, verify_parquet_schema, write_parquet
+from biocase_pipeline.io_utils import ProgressReporter, atomic_write_text, get_free_disk_bytes, verify_parquet_schema, write_parquet
 from biocase_pipeline.stages.stage0 import validate_roots
 
 LOGGER = logging.getLogger("biocase_pipeline.stage7")
@@ -348,10 +348,12 @@ def run_stage7(
         )
 
     mark_stage_started(output_resolved, "7", run_id)
+    LOGGER.info("Stage 7 [validate] running synthetic resampler passband/stopband validation...")
 
     val_passed, val_rows = _run_resampler_validation(config)
     if not val_passed:
         raise RuntimeError(f"Stage 7 resampler synthetic validation failed: {val_rows}")
+    LOGGER.info("Stage 7 [validate] passed (%d target rates).", len(val_rows))
 
     import soxr
 
@@ -360,9 +362,11 @@ def run_stage7(
     out_rows: list[dict[str, Any]] = []
 
     workers = max(1, int(max_workers))
+    progress = ProgressReporter(LOGGER, "7", "canonical_audio", len(records), every=250, min_interval_s=20.0, unit="files")
     if workers == 1 or len(records) <= 2:
         for rec in records:
             out_rows.extend(_process_one_instance(rec, dataset_resolved, output_resolved, config, resampler_label))
+            progress.update(1)
     else:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futs = [
@@ -371,6 +375,7 @@ def run_stage7(
             ]
             for fut in as_completed(futs):
                 out_rows.extend(fut.result())
+                progress.update(1)
 
     manifest_df = (
         pd.DataFrame(out_rows, columns=[f.name for f in CANONICAL_AUDIO_MANIFEST_SCHEMA])

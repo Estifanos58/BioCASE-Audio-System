@@ -24,6 +24,7 @@ from biocase_pipeline.checkpoint import (
 from biocase_pipeline.config import DatasetConfig
 from biocase_pipeline.ids import make_instance_id, make_root_id, sha256_file
 from biocase_pipeline.io_utils import (
+    ProgressReporter,
     atomic_write_text,
     is_subpath,
     to_posix_rel,
@@ -341,6 +342,7 @@ def run_stage1(
 
     mark_stage_started(output_resolved, "1", run_id)
     LOGGER.info("Stage 1 walking complete: %d files discovered. Computing SHA-256 hashes...", len(discovered_files))
+    progress = ProgressReporter(LOGGER, "1", "hash", len(discovered_files), every=500, min_interval_s=10.0, unit="files")
 
     records: list[dict[str, Any]] = []
     hash_counts: Counter[str] = Counter()
@@ -390,8 +392,7 @@ def run_stage1(
                 "inventory_status": inv_status,
             }
         )
-        if idx % 1000 == 0:
-            LOGGER.info("Stage 1 hashed %d / %d files...", idx, len(discovered_files))
+        progress.update(1)
 
     files_df = pd.DataFrame(records)
     if not files_df["instance_id"].is_unique:

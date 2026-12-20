@@ -170,6 +170,7 @@ def run_stage6(
         return {"status": "skipped_completed", "instances": len(sa_df)}
 
     mark_stage_started(output_resolved, "6", run_id)
+    LOGGER.info("Stage 6 [grouping] building split groups across %d audio instances...", len(audio_df))
 
     dec_df = pd.read_parquet(output_resolved / "facts/decode_results.parquet")
     sm_df = pd.read_parquet(output_resolved / "facts/source_metadata.parquet")

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
+import time
 from pathlib import Path
 from typing import Any
 
@@ -79,3 +81,100 @@ def verify_parquet_schema(path: Path, expected_schema: pa.Schema) -> pd.DataFram
             f"Schema mismatch in {path}:\n  actual={actual_fields}\n  expected={expected_fields}"
         )
     return table.to_pandas()
+
+
+def _format_duration(seconds: float) -> str:
+    """Format a duration in seconds as compact human-readable text."""
+    sec = max(0, int(round(seconds)))
+    if sec < 60:
+        return f"{sec}s"
+    mins, rem = divmod(sec, 60)
+    if mins < 60:
+        return f"{mins}m{rem:02d}s"
+    hrs, mins = divmod(mins, 60)
+    return f"{hrs}h{mins:02d}m{rem:02d}s"
+
+
+class ProgressReporter:
+    """Lightweight periodic progress logger emitting count/total, %, elapsed, rate, and ETA."""
+
+    def __init__(
+        self,
+        logger: logging.Logger,
+        stage: str,
+        phase: str,
+        total: int,
+        every: int | None = None,
+        min_interval_s: float = 15.0,
+        unit: str = "items",
+    ) -> None:
+        self.logger = logger
+        self.stage = stage
+        self.phase = phase
+        self.total = max(0, int(total))
+        self.unit = unit
+        self.min_interval_s = max(0.0, float(min_interval_s))
+        if every is not None:
+            self.every = max(1, int(every))
+        elif self.total <= 0:
+            self.every = 1
+        elif self.total <= 10:
+            self.every = 1
+        else:
+            self.every = max(1, self.total // 10)
+        self.done = 0
+        self.start_t = time.perf_counter()
+        self.last_log_t = self.start_t
+        self.logger.info(
+            "Stage %s [%s] started (%d %s).",
+            self.stage,
+            self.phase,
+            self.total,
+            self.unit,
+        )
+
+    def update(self, step: int = 1, extra: str = "", force: bool = False) -> None:
+        """Advance progress by step and emit a log line when due or complete."""
+        self.done += step
+        if self.total > 0:
+            done_disp = min(self.done, self.total)
+            is_final = self.done >= self.total
+        else:
+            done_disp = self.done
+            is_final = False
+        now = time.perf_counter()
+        due_count = (self.done % self.every == 0)
+        due_time = (now - self.last_log_t) >= self.min_interval_s
+        if not (force or is_final or due_count or due_time):
+            return
+        self.last_log_t = now
+        elapsed = max(1e-6, now - self.start_t)
+        rate = self.done / elapsed
+        suffix = f" | {extra}" if extra else ""
+        if self.total > 0:
+            pct = (100.0 * done_disp) / self.total
+            eta_s = max(0.0, (self.total - done_disp) / rate) if rate > 0 else 0.0
+            self.logger.info(
+                "Stage %s [%s] %d/%d %s (%.1f%%) | elapsed=%s rate=%.2f/s eta=%s%s",
+                self.stage,
+                self.phase,
+                done_disp,
+                self.total,
+                self.unit,
+                pct,
+                _format_duration(elapsed),
+                rate,
+                _format_duration(eta_s),
+                suffix,
+            )
+        else:
+            self.logger.info(
+                "Stage %s [%s] %d %s | elapsed=%s rate=%.2f/s%s",
+                self.stage,
+                self.phase,
+                done_disp,
+                self.unit,
+                _format_duration(elapsed),
+                rate,
+                suffix,
+            )

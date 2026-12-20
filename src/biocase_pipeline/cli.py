@@ -167,8 +167,10 @@ def run_cmd(
             cfg.config_status,
         )
 
-    for st in stages_to_run:
+    total_stages = len(stages_to_run)
+    for st_pos, st in enumerate(stages_to_run, start=1):
         st_t0 = time.perf_counter()
+        logger.info("Stage %s [%d/%d] starting...", st, st_pos, total_stages)
         if st == "0":
             res = run_stage0(cfg, raw_cfg, run_id=run_id, dry_run=dry_run, resume=resume, verify_only=verify_only)
         elif st == "1":

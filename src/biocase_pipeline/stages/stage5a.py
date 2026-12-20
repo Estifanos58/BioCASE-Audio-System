@@ -18,7 +18,7 @@ from biocase_pipeline.checkpoint import (
 )
 from biocase_pipeline.config import DatasetConfig
 from biocase_pipeline.ids import make_evidence_id, make_review_item_id, make_target_label_id
-from biocase_pipeline.io_utils import atomic_write_text, atomic_write_yaml, verify_parquet_schema, write_parquet
+from biocase_pipeline.io_utils import ProgressReporter, atomic_write_text, atomic_write_yaml, verify_parquet_schema, write_parquet
 from biocase_pipeline.stages.stage0 import validate_roots
 
 LOGGER = logging.getLogger("biocase_pipeline.stage5a")
@@ -248,7 +248,9 @@ def run_stage5a(
     tl_rows: list[dict[str, Any]] = []
     rev_rows: list[dict[str, Any]] = []
 
+    progress = ProgressReporter(LOGGER, "5a", "label_contract", len(merged), every=1000, min_interval_s=10.0, unit="files")
     for _, row in merged.iterrows():
+        progress.update(1)
         iid = str(row["instance_id"])
         fcat = str(row["folder_category"])
         site = str(row["source_site"])

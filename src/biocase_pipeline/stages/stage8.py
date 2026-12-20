@@ -23,7 +23,7 @@ from biocase_pipeline.checkpoint import (
 )
 from biocase_pipeline.config import DatasetConfig
 from biocase_pipeline.ids import make_activity_id
-from biocase_pipeline.io_utils import atomic_write_text, verify_parquet_schema, write_parquet
+from biocase_pipeline.io_utils import ProgressReporter, atomic_write_text, verify_parquet_schema, write_parquet
 from biocase_pipeline.stages.stage0 import validate_roots
 
 LOGGER = logging.getLogger("biocase_pipeline.stage8")
@@ -318,7 +318,10 @@ def run_stage8(
     interval_rows: list[dict[str, Any]] = []
     summary_rows: list[dict[str, Any]] = []
 
-    for iid in sorted(audio_df["instance_id"].astype(str).tolist()):
+    audio_iids = sorted(audio_df["instance_id"].astype(str).tolist())
+    progress = ProgressReporter(LOGGER, "8", "activity", len(audio_iids), every=500, min_interval_s=15.0, unit="files")
+    for iid in audio_iids:
+        progress.update(1)
         can_rec = best_can_by_iid.get(iid)
         if can_rec is None:
             summary_rows.append(

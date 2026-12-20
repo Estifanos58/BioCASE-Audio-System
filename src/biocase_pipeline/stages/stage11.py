@@ -28,7 +28,7 @@ from biocase_pipeline.checkpoint import (
     verify_stage_checksums,
 )
 from biocase_pipeline.config import DatasetConfig
-from biocase_pipeline.io_utils import atomic_write_text, verify_parquet_schema, write_parquet
+from biocase_pipeline.io_utils import ProgressReporter, atomic_write_text, verify_parquet_schema, write_parquet
 from biocase_pipeline.stages.stage0 import validate_roots
 
 LOGGER = logging.getLogger("biocase_pipeline.stage11")
@@ -466,7 +466,9 @@ def run_stage11(
     )
 
     feat_rows: list[dict[str, Any]] = []
+    progress = ProgressReporter(LOGGER, "11", "shortcut_features", len(merged), every=500, min_interval_s=15.0, unit="files")
     for rec in merged.to_dict(orient="records"):
+        progress.update(1)
         iid = str(rec["instance_id"])
         avail, low_cnt, ltas = (False, 0, {c: float("nan") for c in LTAS_COLS})
         wav_p = can_by_iid.get(iid)
@@ -515,6 +517,7 @@ def run_stage11(
         (feat_df["formal_use_status"].isin(allowed_statuses))
         & (feat_df["split_role"].isin(["train", "validation"]))
     ].copy()
+    LOGGER.info("Stage 11 [probes] running GroupKFold and held-out-source shortcut probes (locked_test excluded=%d)...", n_locked_excl)
     probe_rows = [
         _eval_grouped_cv(formal_df, TECH_CATEGORICAL_COLS, TECH_NUMERIC_COLS, "tech_metadata_logistic"),
         _eval_grouped_cv(formal_df, EXPANDED_CATEGORICAL_COLS, TECH_NUMERIC_COLS, "expanded_metadata_logistic"),

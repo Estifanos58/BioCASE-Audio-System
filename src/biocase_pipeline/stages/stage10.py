@@ -20,7 +20,7 @@ from biocase_pipeline.checkpoint import (
 )
 from biocase_pipeline.config import DatasetConfig
 from biocase_pipeline.ids import make_target_label_id, make_window_id
-from biocase_pipeline.io_utils import atomic_write_text, verify_parquet_schema, write_parquet
+from biocase_pipeline.io_utils import ProgressReporter, atomic_write_text, verify_parquet_schema, write_parquet
 from biocase_pipeline.stages.stage0 import validate_roots
 
 LOGGER = logging.getLogger("biocase_pipeline.stage10")
@@ -388,7 +388,9 @@ def run_stage10(
     allowed_statuses = set(config.formal_use.allowed_statuses_for_formal_splits)
     formal_roles = set(config.splits.roles)
     audio_iids = sorted(audio_df["instance_id"].astype(str).tolist())
+    progress = ProgressReporter(LOGGER, "10", "windows", len(audio_iids), every=500, min_interval_s=15.0, unit="files")
     for iid in audio_iids:
+        progress.update(1)
         sa = sa_by_iid[iid]
         rid = rid_by_iid[iid]
         split_role = str(sa["split_role"])

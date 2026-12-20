@@ -24,7 +24,7 @@ from biocase_pipeline.checkpoint import (
 )
 from biocase_pipeline.config import DatasetConfig, FormalUseConfig
 from biocase_pipeline.ids import make_recording_id, make_source_metadata_id, sha256_file
-from biocase_pipeline.io_utils import atomic_write_text, verify_parquet_schema, write_parquet
+from biocase_pipeline.io_utils import ProgressReporter, atomic_write_text, verify_parquet_schema, write_parquet
 from biocase_pipeline.stages.stage0 import validate_roots
 
 LOGGER = logging.getLogger("biocase_pipeline.stage3")
@@ -1323,6 +1323,7 @@ def run_stage3(
     mark_stage_started(output_resolved, "3", run_id)
 
     sidecar_index = _load_sidecar_index(files_df, primary_resolved)
+    progress = ProgressReporter(LOGGER, "3", "provenance", len(audio_df), every=500, min_interval_s=10.0, unit="files")
     rows = []
     for idx, (_, row) in enumerate(audio_df.iterrows(), start=1):
         fpath = primary_resolved / str(row["relative_path"])
@@ -1335,8 +1336,7 @@ def run_stage3(
                 external_manifest_index=external_manifest_index,
             )
         )
-        if idx % 1000 == 0:
-            LOGGER.info("Stage 3 inspected %d / %d files...", idx, len(audio_df))
+        progress.update(1)
 
     meta_df = pd.DataFrame(rows, columns=[f.name for f in SOURCE_METADATA_SCHEMA])
     meta_df = _annotate_cross_split_rw_candidates(meta_df)
