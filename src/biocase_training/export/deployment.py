@@ -1,7 +1,8 @@
-"""Phase 9: Hardware decision gate and quantization drift reporting (ESP32 path)."""
+"""Phase 9: Hardware decision gate, host dynamic-INT8 proxy, and explicit ESP32 export gate."""
 
 from __future__ import annotations
 
+import importlib.util
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,7 +14,7 @@ from biocase_training.registry.run_registry import atomic_write_json, sha256_fil
 
 
 class HardwareGateBlockedError(RuntimeError):
-    """Raised when final student architecture/quantization is attempted before hardware specs are frozen."""
+    """Raised when ESP32 export/quantization is attempted before hardware specs or target runtime are ready."""
 
 
 @dataclass(frozen=True)
@@ -80,7 +81,7 @@ def compute_quantization_drift(
     }
 
 
-def export_and_measure_student(
+def export_host_dynamic_int8_proxy(
     model: Any,
     sample_input: Any,
     spec: HardwareDecisionSpec,
@@ -89,10 +90,10 @@ def export_and_measure_student(
     warmup_runs: int = 3,
     timed_runs: int = 10,
 ) -> dict[str, Any]:
-    """Phase 9 hardware-gated export, dynamic INT8 quantization, latency & drift measurement.
+    """Host-side PyTorch dynamic INT8 Linear-layer proxy benchmark (NOT ESP32-deployable!).
 
-    Fails closed when HardwareDecisionSpec is unset/unapproved or budgets are exceeded.
-    Note: CPU measurements are host benchmarks only; final acceptance requires on-board ESP32 runs.
+    Measures host FP32 vs dynamic-INT8 Linear score drift and state-dict sizes only.
+    Always marks `export_target="host_pytorch_proxy_only"` and `esp32_deployable=False`.
     """
     import torch
 
@@ -111,11 +112,11 @@ def export_and_measure_student(
             t_fp32.append((time.perf_counter() - t0) * 1000.0)
         fp32_probs = torch.sigmoid(fp32_out).cpu().numpy()
 
-    fp32_path = output_dir / "student_fp32.pt"
+    fp32_path = output_dir / "student_fp32_host_proxy.pt"
     torch.save(model.state_dict(), str(fp32_path))
     fp32_kb = fp32_path.stat().st_size / 1024.0
 
-    # Dynamic INT8 quantization over Linear layers (safe on CPU PyTorch without extra native toolchains)
+    # Host-only dynamic INT8 over Linear layers (Conv2d remains FP32; NOT compatible with ESP32 TFLite Micro!)
     q_model = torch.quantization.quantize_dynamic(model, {torch.nn.Linear}, dtype=torch.qint8)
     with torch.no_grad():
         t_q: list[float] = []
@@ -126,29 +127,59 @@ def export_and_measure_student(
             t_q.append((time.perf_counter() - t0) * 1000.0)
         q_probs = torch.sigmoid(q_out).cpu().numpy()
 
-    q_path = output_dir / "student_dynamic_int8.pt"
+    q_path = output_dir / "student_dynamic_int8_host_proxy.pt"
     torch.save(q_model.state_dict(), str(q_path))
     q_kb = q_path.stat().st_size / 1024.0
 
     drift = compute_quantization_drift(fp32_probs, q_probs, target_names)
     within_flash = q_kb <= float(spec.flash_budget_kb)
     report = {
+        "export_target": "host_pytorch_proxy_only",
+        "esp32_deployable": False,
+        "runtime_compatibility": "not_esp32_compatible_linear_only_dynamic_quant",
         "board_variant": spec.board_variant,
         "microphone_model": spec.microphone_model,
-        "inference_runtime": spec.inference_runtime,
+        "target_inference_runtime": spec.inference_runtime,
         "flash_budget_kb": spec.flash_budget_kb,
         "tensor_arena_ram_kb": spec.tensor_arena_ram_kb,
         "max_window_latency_ms": spec.max_window_latency_ms,
         "fp32_size_kb": round(fp32_kb, 2),
         "fp32_sha256": sha256_file(fp32_path),
-        "quant_int8_size_kb": round(q_kb, 2),
-        "quant_int8_sha256": sha256_file(q_path),
+        "host_dynamic_int8_size_kb": round(q_kb, 2),
+        "host_dynamic_int8_sha256": sha256_file(q_path),
         "host_fp32_latency_ms_p50": round(float(np.median(t_fp32)), 3),
         "host_int8_latency_ms_p50": round(float(np.median(t_q)), 3),
         "quantization_drift": drift,
-        "within_flash_budget_state_dict": bool(within_flash),
+        "within_flash_budget_state_dict_proxy": bool(within_flash),
         "on_device_measurement_required": True,
-        "note": "Host PyTorch latency/size is a proxy only; TFLite Micro / ESP-NN on-board profiling is required for Phase 9 sign-off.",
+        "note": "Host-side PyTorch dynamic INT8 Linear quantization is NOT an ESP32 artifact. Use export_esp32_tflite_int8 once target toolchain & hardware are ready.",
     }
-    atomic_write_json(output_dir / "deployment_measurement_report.json", report)
+    atomic_write_json(output_dir / "host_proxy_measurement_report.json", report)
     return report
+
+
+def export_esp32_tflite_int8(
+    model: Any,
+    sample_input: Any,
+    spec: HardwareDecisionSpec,
+    output_dir: Path,
+) -> dict[str, Any]:
+    """Gate real ESP32-compatible TFLite Micro / ESP-NN full-INT8 export behind hardware & toolchain checks."""
+    spec.validate()
+    has_onnx = importlib.util.find_spec("onnx") is not None
+    has_onnx2tf = importlib.util.find_spec("onnx2tf") is not None
+    has_ai_edge_torch = importlib.util.find_spec("ai_edge_torch") is not None
+    if not (has_ai_edge_torch or (has_onnx and has_onnx2tf)):
+        raise HardwareGateBlockedError(
+            "ESP32-compatible TFLite INT8 export blocked: missing conversion toolchain "
+            f"(ai_edge_torch={has_ai_edge_torch}, onnx={has_onnx}, onnx2tf={has_onnx2tf}). "
+            "Host-side PyTorch dynamic INT8 is NOT ESP32-compatible; run with `--mode host-proxy` only for host drift checks."
+        )
+    raise HardwareGateBlockedError(
+        "ESP32 TFLite Micro export requires representative calibration audio from approved training folds "
+        "and on-board latency/arena profiling on the target board before Phase 9 sign-off."
+    )
+
+
+# Backward-compatible alias explicitly delegating to the host proxy report.
+export_and_measure_student = export_host_dynamic_int8_proxy

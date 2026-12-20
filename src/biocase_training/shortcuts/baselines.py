@@ -252,6 +252,8 @@ def build_phase_1_5_data_adequacy_report(
     min_pos_hours_per_fold: float | None = None,
     min_neg_hours_per_fold: float | None = None,
     ablation_summaries: dict[str, dict[str, Any]] | None = None,
+    dataset_manifest_sha256: str = "",
+    policy_hashes: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Generate Phase 1.5 data adequacy, per-fold support, cohort, Perch 5s, and 16k vs 32k audit."""
     dev = manifest_df[
@@ -341,6 +343,8 @@ def build_phase_1_5_data_adequacy_report(
 
     payload: dict[str, Any] = {
         "gate_status": gate_status,
+        "dataset_manifest_sha256": str(dataset_manifest_sha256),
+        "policy_hashes": dict(policy_hashes or {}),
         "approved_label_policy": bool(approved_label_policy),
         "all_required_policies_approved": bool(all_required_policies_approved),
         "policy_unresolved_count": int(policy_unresolved_count),

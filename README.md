@@ -106,7 +106,12 @@ Implemented as a **separate, modular package** under `src/biocase_training/` fol
   python -m biocase_training audit-policies --policy-dir configs/training
   python -m biocase_training phase-1-5-audit --release-root ../biocase_dataset_v1_r2 --run-shortcut-baselines
   ```
-- **Gated executable commands (implemented end-to-end; fail closed until owner policies/checkpoints/hardware permits are approved):** `train-mil`, `benchmark-encoders`, `select-teacher`, `generate-oof`, `train-student`, `export-student`, `eval-locked-test`.
+- **Gated executable commands (implemented end-to-end; fail closed until owner policies, Phase 1.5 report freshness, verified checkpoints/labels, or hardware permits are approved):** `train-mil`, `benchmark-encoders`, `select-teacher`, `generate-oof`, `train-student`, `export-student`, `eval-locked-test`.
+  - **Phase 1.5 gate:** `train-mil`, `benchmark-encoders`, and `train-student` require an up-to-date passing `phase_1_5_data_adequacy.json` matching the live Dataset v1 manifest SHA-256, policy hashes, and approved minimum group/hour fold thresholds.
+  - **Exact OOF timestamps & resume:** MIL CV and Phase 7 fitted-head OOF generation (`generate-oof --fold-checkpoints-dir ...`) preserve exact Dataset v1 `window_id`, `start_s`, and `end_s` (never fabricating timestamps), keep zero-shot native scores separate, and restore verified `best_model.pt` weights and history on `--resume`.
+  - **Local encoder loaders:** `benchmark-encoders` loads verified local BirdNET+ V3.0.1 (`.tflite`) and Perch v2 (TF SavedModel) backends with SHA-256, license, taxonomy, and output-shape checks; real official checkpoints remain external prerequisites.
+  - **Phase 9 export distinction:** `export-student --mode esp32` (default) explicitly gates real ESP32-compatible TFLite Micro INT8 export behind toolchain, calibration audio, and on-board profiling; `--mode host-proxy` runs a host-side PyTorch dynamic INT8 Linear check clearly flagged `esp32_deployable: false`.
+  - **One-shot locked test:** `eval-locked-test` verifies all `FinalLockedTestPermit` hashes against live code, checkpoint, preprocessing fingerprint, and policy files, requires exactly the three target thresholds strictly in `(0, 1)`, and writes a release-level lock keyed by `dataset_manifest_sha256` outside Dataset v1.
 - **Supported acoustic features (`src/biocase_training/audio/features.py`):** `log_mel` (natural-log Mel power), `log_mel_db` (`10*log10` Mel power), and `ei_mfe` (Edge-Impulse-style pre-emphasized magnitude Mel filterbank energy clipped & normalized in dB).
 - **Model-training tests (PyTorch-optional tests skip cleanly when `torch` is absent):**
   ```powershell

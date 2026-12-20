@@ -79,6 +79,71 @@ def verify_all_training_gates(policy_dir: Path) -> dict[str, str]:
     return digests
 
 
+def verify_phase_1_5_readiness(
+    report_path: Path,
+    expected_manifest_sha256: str,
+    policy_hashes: dict[str, str],
+    cv_policy: Any,
+) -> dict[str, Any]:
+    """Fail-closed check ensuring Phase 1.5 report exists, passes, matches release/policies, and meets support floors."""
+    if not report_path.exists():
+        raise PolicyBlockedError(
+            f"Phase 1.5 readiness report missing: {report_path}. Run `phase-1-5-audit` before training."
+        )
+    data = json.loads(report_path.read_text(encoding="utf-8"))
+    status = str(data.get("gate_status", ""))
+    if status != "ready_for_supervised_phase_4":
+        raise PolicyBlockedError(f"Phase 1.5 gate blocked (gate_status={status!r}, expected 'ready_for_supervised_phase_4').")
+    if not bool(data.get("all_required_policies_approved", False)):
+        raise PolicyBlockedError("Phase 1.5 report indicates required policies were not all approved.")
+    if int(data.get("policy_unresolved_count", 1)) != 0:
+        raise PolicyBlockedError(
+            f"Phase 1.5 report has unresolved policy items ({data.get('policy_unresolved_count')})."
+        )
+    if not bool(data.get("all_target_folds_have_both_classes", False)):
+        raise PolicyBlockedError("Phase 1.5 report shows a target/fold is missing a supervised class.")
+    if data.get("support_failures"):
+        raise PolicyBlockedError(f"Phase 1.5 report has support failures: {data.get('support_failures')}")
+
+    # Freshness checks: report must match exact current Dataset v1 manifest & policy hashes
+    rep_manifest_sha = str(data.get("dataset_manifest_sha256") or "")
+    if not rep_manifest_sha or rep_manifest_sha != str(expected_manifest_sha256):
+        raise PolicyBlockedError(
+            f"Phase 1.5 report is stale (dataset_manifest_sha256={rep_manifest_sha!r} != current {expected_manifest_sha256!r}). Re-run `phase-1-5-audit`."
+        )
+    rep_pol_hashes = data.get("policy_hashes") or {}
+    if not isinstance(rep_pol_hashes, dict) or not rep_pol_hashes:
+        raise PolicyBlockedError("Phase 1.5 report missing policy_hashes; re-run `phase-1-5-audit`.")
+    for k, expected_sha in policy_hashes.items():
+        if rep_pol_hashes.get(k) != expected_sha:
+            raise PolicyBlockedError(
+                f"Phase 1.5 report is stale for policy '{k}' (stored={rep_pol_hashes.get(k)!r} != current={expected_sha!r})."
+            )
+
+    # Re-enforce approved minimum group & hour thresholds across every target x fold cell
+    fold_rows = data.get("per_target_fold_support") or []
+    if not fold_rows:
+        raise PolicyBlockedError("Phase 1.5 report missing per_target_fold_support rows.")
+    min_pg = getattr(cv_policy, "minimum_positive_groups_per_target_fold", None)
+    min_ng = getattr(cv_policy, "minimum_negative_groups_per_target_fold", None)
+    min_ph = getattr(cv_policy, "minimum_positive_hours_per_target_fold", None)
+    min_nh = getattr(cv_policy, "minimum_negative_hours_per_target_fold", None)
+    fails: list[str] = []
+    for r in fold_rows:
+        lbl = f"{r.get('target_id')} fold {r.get('development_fold')}"
+        if min_pg is not None and int(r.get("pos_groups", 0)) < int(min_pg):
+            fails.append(f"{lbl}: pos_groups={r.get('pos_groups')}<{min_pg}")
+        if min_ng is not None and int(r.get("clean_neg_groups", 0)) < int(min_ng):
+            fails.append(f"{lbl}: clean_neg_groups={r.get('clean_neg_groups')}<{min_ng}")
+        if min_ph is not None and float(r.get("pos_hours", 0.0)) < float(min_ph):
+            fails.append(f"{lbl}: pos_hours={r.get('pos_hours')}<{min_ph}")
+        if min_nh is not None and float(r.get("clean_neg_hours", 0.0)) < float(min_nh):
+            fails.append(f"{lbl}: clean_neg_hours={r.get('clean_neg_hours')}<{min_nh}")
+    if fails:
+        raise PolicyBlockedError("Phase 1.5 minimum fold support check failed: " + "; ".join(fails))
+    return data
+
+
 def deterministic_group_epoch_order(
     group_ids: list[str],
     seed: int,
@@ -100,8 +165,10 @@ def save_torch_checkpoint(
     metadata: dict[str, Any],
     scheduler: Any | None = None,
     sampler_state: dict[str, Any] | None = None,
+    best_state_dict: dict[str, Any] | None = None,
+    best_epoch: int | None = None,
 ) -> tuple[Path, str]:
-    """Atomically write a PyTorch training checkpoint + SHA-256 metadata sidecar for safe resume."""
+    """Atomically write latest training checkpoint AND separate best_model.pt with SHA-256 sidecar."""
     import torch
 
     ckpt_dir.mkdir(parents=True, exist_ok=True)
@@ -120,16 +187,36 @@ def save_torch_checkpoint(
     torch.save(payload, str(tmp_path))
     os.replace(tmp_path, ckpt_path)
     digest = sha256_file(ckpt_path)
-    atomic_write_json(
-        ckpt_dir / "latest.json",
-        {
-            "run_id": run_id,
-            "epoch": int(epoch),
-            "checkpoint_file": ckpt_path.name,
-            "checkpoint_sha256": digest,
-            "metadata": metadata,
-        },
-    )
+
+    best_file: str | None = None
+    best_sha: str | None = None
+    if best_state_dict is not None:
+        best_p = ckpt_dir / "best_model.pt"
+        best_tmp = ckpt_dir / "best_model.pt.tmp"
+        torch.save(
+            {
+                "run_id": run_id,
+                "best_epoch": int(best_epoch if best_epoch is not None else epoch),
+                "model_state_dict": best_state_dict,
+                "metadata": metadata,
+            },
+            str(best_tmp),
+        )
+        os.replace(best_tmp, best_p)
+        best_file = best_p.name
+        best_sha = sha256_file(best_p)
+
+    sidecar: dict[str, Any] = {
+        "run_id": run_id,
+        "epoch": int(epoch),
+        "checkpoint_file": ckpt_path.name,
+        "checkpoint_sha256": digest,
+        "best_model_file": best_file,
+        "best_model_sha256": best_sha,
+        "best_epoch": int(best_epoch) if best_epoch is not None else None,
+        "metadata": metadata,
+    }
+    atomic_write_json(ckpt_dir / "latest.json", sidecar)
     return ckpt_path, digest
 
 
@@ -141,7 +228,7 @@ def load_torch_checkpoint(
     expected_data_hash: str | None = None,
     scheduler: Any | None = None,
 ) -> dict[str, Any]:
-    """Verify integrity & provenance hashes before resuming a PyTorch training checkpoint."""
+    """Verify integrity & provenance hashes before resuming latest checkpoint and restoring best_model.pt."""
     import torch
 
     latest_p = ckpt_dir / "latest.json"
@@ -169,12 +256,30 @@ def load_torch_checkpoint(
         scheduler.load_state_dict(payload["scheduler_state_dict"])
     if payload.get("rng_torch") is not None:
         torch.set_rng_state(payload["rng_torch"])
+
+    best_state_dict = None
+    best_epoch = latest.get("best_epoch")
+    best_file = latest.get("best_model_file")
+    best_sha = latest.get("best_model_sha256")
+    if best_file:
+        best_p = ckpt_dir / str(best_file)
+        if not best_p.exists():
+            raise FileNotFoundError(f"Best model checkpoint missing: {best_p}")
+        if best_sha and sha256_file(best_p) != str(best_sha):
+            raise AssertionError(f"Best model checkpoint SHA-256 mismatch for {best_p}")
+        best_payload = torch.load(str(best_p), map_location="cpu", weights_only=False)
+        best_state_dict = best_payload["model_state_dict"]
+        best_epoch = int(best_payload.get("best_epoch", best_epoch if best_epoch is not None else payload["epoch"]))
+
     return {
         "run_id": payload["run_id"],
         "epoch": int(payload["epoch"]),
         "sampler_state": payload.get("sampler_state", {}),
         "metadata": payload.get("metadata", {}),
         "checkpoint_sha256": actual_sha,
+        "best_state_dict": best_state_dict,
+        "best_epoch": best_epoch,
+        "best_model_sha256": best_sha,
     }
 
 

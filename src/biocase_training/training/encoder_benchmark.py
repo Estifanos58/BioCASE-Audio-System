@@ -38,6 +38,7 @@ def run_frozen_encoder_benchmark(
     bootstrap_replicates: int = 200,
     common_eligible_ids: set[str] | None = None,
     optional_transformer_gate: OptionalTransformerGate | None = None,
+    window_meta_by_instance: dict[str, tuple[tuple[str, ...], tuple[float, ...], tuple[float, ...]]] | None = None,
 ) -> dict[str, Any]:
     """Run zero-shot native reference + frozen-embedding linear/MIL CV benchmark.
 
@@ -164,6 +165,12 @@ def run_frozen_encoder_benchmark(
                 y[c], m[c] = 0.0, 1.0
         if m.sum() == 0:
             continue
+        if window_meta_by_instance is None or iid not in window_meta_by_instance:
+            raise ValueError(
+                f"Missing exact Dataset v1 window IDs/timestamps for instance '{iid}' in run_frozen_encoder_benchmark. "
+                "Supply window_meta_by_instance={iid: (window_ids, starts_s, ends_s)}."
+            )
+        w_ids, w_starts, w_ends = window_meta_by_instance[iid]
         samples.append(
             BagTensorSample(
                 instance_id=iid,
@@ -179,6 +186,9 @@ def run_frozen_encoder_benchmark(
                 weights=w,
                 decoded_duration_s=float(first["decoded_duration_s"]) if pd.notna(first["decoded_duration_s"]) else 0.0,
                 possible_overlap_cross_split=bool(first.get("possible_overlap_cross_split", False)),
+                window_ids=w_ids,
+                window_starts_s=w_starts,
+                window_ends_s=w_ends,
             )
         )
 

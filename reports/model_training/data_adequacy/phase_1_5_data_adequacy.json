@@ -1,5 +1,14 @@
 {
   "gate_status": "blocked_incomplete_or_unapproved_policies",
+  "dataset_manifest_sha256": "bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f",
+  "policy_hashes": {
+    "training_label_policy": "9474e75dc86f46367270c47452eaee64fbb3568bab6429b30a3d84e905c6f5ae",
+    "cross_target_experiment_policy": "d0ba073120c7a64cf05fefc3d89e396b00dcc4211d62358ad81d20a436d08339",
+    "development_cv_policy": "597d63dfdee2b4f93fb2a1a9e5cbb723c98d1855fc1e69376625cac7e85b35e3",
+    "selection_policy": "5429275ebf9de8d7efe3fec3e7cdf9452e7f4d82846ba2cfb54f24db2c9655dc",
+    "shortcut_policy": "ea3e4876b2389b54bdeda8e193e48b56fd5d282432fdd8565f9576c39b1a220a",
+    "exposure_policy": "9e37b6b4fd5ad482716fe3641f5d7c57d464a4f5810169a571ba14415757bff9"
+  },
   "approved_label_policy": false,
   "all_required_policies_approved": false,
   "policy_unresolved_count": 59,

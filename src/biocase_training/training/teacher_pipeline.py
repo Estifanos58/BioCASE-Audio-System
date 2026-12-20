@@ -146,6 +146,105 @@ def package_and_audit_oof_teacher_predictions(
     return res
 
 
+def generate_fitted_teacher_oof_from_folds(
+    samples: list[BagTensorSample],
+    model_factory: Callable[[], Any],
+    fold_checkpoints_dir: Path,
+    fit_groups_by_fold: dict[int, set[str]],
+    teacher_checkpoint_sha256: str,
+    split_assignments_df: pd.DataFrame,
+    output_dir: Path,
+    target_ids: tuple[str, ...] = DEFAULT_TARGETS,
+    batch_size: int = 8,
+) -> dict[str, Any]:
+    """Generate genuine OOF window predictions directly from each fold's verified best_model.pt (Phase 7).
+
+    - Loads each fold's `best_model.pt`, verifies its recorded SHA-256 & provenance, and runs inference
+      STRICTLY on held-out fold validation bags (zero locked_test access, zero artificial timestamps).
+    - Records actual per-fold `fitted_head_sha256` and audits zero split_group_id leakage.
+    """
+    import json
+    import torch
+
+    from biocase_training.evaluation.metrics import assert_locked_test_excluded
+    from biocase_training.training.mil_runner import _predict_bags
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    assert_locked_test_excluded(pd.Series([b.split_role for b in samples]), "generate_fitted_teacher_oof_from_folds")
+
+    folds = sorted({int(b.development_fold) for b in samples if int(b.development_fold) >= 0})
+    all_rows: list[dict[str, Any]] = []
+    head_shas_by_fold: dict[str, str] = {}
+
+    for f in folds:
+        ckpt_dir = fold_checkpoints_dir / f"fold_{f}" / "checkpoints"
+        latest_p = ckpt_dir / "latest.json"
+        if not latest_p.exists():
+            raise FileNotFoundError(f"Missing fold {f} checkpoint metadata: {latest_p}")
+        latest = json.loads(latest_p.read_text(encoding="utf-8"))
+        best_file = latest.get("best_model_file")
+        best_sha = latest.get("best_model_sha256")
+        if not best_file or not best_sha:
+            raise AssertionError(f"Fold {f} latest.json missing best_model_file/best_model_sha256.")
+        best_p = ckpt_dir / str(best_file)
+        actual_sha = sha256_file(best_p)
+        if actual_sha != str(best_sha):
+            raise AssertionError(f"Fold {f} best_model.pt SHA-256 mismatch: expected={best_sha}, actual={actual_sha}")
+        head_shas_by_fold[str(f)] = actual_sha
+
+        model = model_factory()
+        payload = torch.load(str(best_p), map_location="cpu", weights_only=False)
+        model.load_state_dict(payload["model_state_dict"])
+
+        va_samples = [b for b in samples if int(b.development_fold) == f]
+        if not va_samples:
+            continue
+        _, _, win_probs = _predict_bags(model, va_samples, batch_size=batch_size)
+        for b, wp in zip(va_samples, win_probs):
+            n_w = int(wp.shape[0])
+            if len(b.window_ids) != n_w or len(b.window_starts_s) != n_w or len(b.window_ends_s) != n_w:
+                raise ValueError(
+                    f"Instance '{b.instance_id}' missing exact Dataset v1 window IDs/timestamps during Phase 7 OOF."
+                )
+            for w_i in range(n_w):
+                row_w: dict[str, Any] = {
+                    "window_id": str(b.window_ids[w_i]),
+                    "instance_id": b.instance_id,
+                    "development_fold": int(f),
+                    "window_index": int(w_i),
+                    "start_s": float(b.window_starts_s[w_i]),
+                    "end_s": float(b.window_ends_s[w_i]),
+                    "teacher_checkpoint_sha256": str(teacher_checkpoint_sha256),
+                    "fitted_head_sha256": actual_sha,
+                    "is_zero_shot_native": False,
+                }
+                for c, tid in enumerate(target_ids):
+                    row_w[f"prob_{tid}"] = float(wp[w_i, c])
+                all_rows.append(row_w)
+
+    oof_df = pd.DataFrame(all_rows)
+    if oof_df.empty:
+        raise RuntimeError("No OOF teacher window predictions were generated.")
+
+    audit = audit_oof_teacher_predictions(
+        oof_df,
+        split_assignments_df,
+        teacher_fit_groups_by_fold=fit_groups_by_fold,
+        is_zero_shot_native=False,
+    )
+    out_p = output_dir / "oof_teacher_predictions.parquet"
+    oof_df.to_parquet(out_p, index=False)
+    res = {
+        **audit,
+        "oof_teacher_path": str(out_p),
+        "oof_teacher_sha256": sha256_file(out_p),
+        "teacher_checkpoint_sha256": str(teacher_checkpoint_sha256),
+        "fitted_head_sha256_by_fold": head_shas_by_fold,
+    }
+    atomic_write_json(output_dir / "oof_teacher_audit.json", res)
+    return res
+
+
 def attach_aligned_teacher_targets_to_student_bags(
     student_samples: list[BagTensorSample],
     student_windows_df: pd.DataFrame,
@@ -154,7 +253,7 @@ def attach_aligned_teacher_targets_to_student_bags(
     min_overlap_fraction: float = 0.5,
     method: str = "overlap_weighted_mean",
 ) -> tuple[list[BagTensorSample], dict[str, Any]]:
-    """Temporally align OOF teacher window probabilities onto student bag windows (Section 10.5)."""
+    """Temporally align OOF teacher window probabilities onto student bag windows by exact window_id (Section 10.5)."""
     prob_cols = [f"prob_{t}" for t in target_ids]
     aligned = align_teacher_to_student_windows(
         teacher_oof_df,
@@ -163,24 +262,27 @@ def attach_aligned_teacher_targets_to_student_bags(
         min_overlap_fraction=min_overlap_fraction,
         method=method,
     )
-    by_iid: dict[str, list[Any]] = {}
-    for a in aligned:
-        by_iid.setdefault(a.instance_id, []).append(a)
+    by_wid: dict[str, Any] = {str(a.student_window_id): a for a in aligned}
 
     enriched: list[BagTensorSample] = []
     covered_cnt = 0
     total_cnt = 0
     for b in student_samples:
-        alist = sorted(by_iid.get(b.instance_id, []), key=lambda x: (x.start_s, x.end_s))
         n_win = int(b.features.shape[0])
+        if len(b.window_ids) != n_win:
+            raise ValueError(
+                f"Student instance '{b.instance_id}' missing exact window_ids (got {len(b.window_ids)}, expected {n_win})."
+            )
         q_arr = np.zeros((n_win, len(target_ids)), dtype=np.float32)
         m_arr = np.zeros((n_win,), dtype=np.float32)
-        for i in range(min(n_win, len(alist))):
-            q_arr[i] = np.asarray(alist[i].soft_target_probs, dtype=np.float32)
-            m_arr[i] = float(alist[i].alignment_mask)
+        for i, wid in enumerate(b.window_ids):
+            a = by_wid.get(str(wid))
             total_cnt += 1
-            if m_arr[i] > 0.0:
-                covered_cnt += 1
+            if a is not None:
+                q_arr[i] = np.asarray(a.soft_target_probs, dtype=np.float32)
+                m_arr[i] = float(a.alignment_mask)
+                if m_arr[i] > 0.0:
+                    covered_cnt += 1
         enriched.append(
             BagTensorSample(
                 instance_id=b.instance_id,
@@ -198,6 +300,9 @@ def attach_aligned_teacher_targets_to_student_bags(
                 possible_overlap_cross_split=b.possible_overlap_cross_split,
                 teacher_soft_targets=q_arr,
                 teacher_alignment_mask=m_arr,
+                window_ids=b.window_ids,
+                window_starts_s=b.window_starts_s,
+                window_ends_s=b.window_ends_s,
             )
         )
     return enriched, {

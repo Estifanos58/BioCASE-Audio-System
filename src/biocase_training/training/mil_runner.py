@@ -52,6 +52,9 @@ class BagTensorSample:
     possible_overlap_cross_split: bool = False
     teacher_soft_targets: np.ndarray | None = None  # [N_windows, C] optional OOF teacher probs
     teacher_alignment_mask: np.ndarray | None = None  # [N_windows] optional 0/1 mask
+    window_ids: tuple[str, ...] = ()
+    window_starts_s: tuple[float, ...] = ()
+    window_ends_s: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -215,6 +218,7 @@ def train_single_fold_mil(
 
     start_epoch = 0
     best_val_ap = -1.0
+    best_epoch = -1
     best_state_dict = None
     history: list[dict[str, Any]] = []
     run_id = f"{cfg.experiment_id}_f{held_out_fold}_s{cfg.seed}"
@@ -232,7 +236,14 @@ def train_single_fold_mil(
         meta_l = loaded.get("metadata", {})
         best_val_ap = float(meta_l.get("best_val_ap", -1.0))
         history = list(meta_l.get("history", []))
-        best_state_dict = {k: v.detach().clone() for k, v in model.state_dict().items()}
+        if loaded.get("best_state_dict") is not None:
+            # Restore the TRUE best checkpoint weights (NOT merely the latest epoch!)
+            best_state_dict = {k: v.detach().clone() for k, v in loaded["best_state_dict"].items()}
+            best_epoch = int(loaded.get("best_epoch", loaded["epoch"]))
+        else:
+            raise AssertionError(
+                f"Resume checkpoint {ckpt_dir / 'latest.json'} is missing best_model.pt; cannot guarantee best-state restoration."
+            )
 
     # Index samples by split_group_id for group-level epoch shuffling
     by_group: dict[str, list[BagTensorSample]] = {}
@@ -281,6 +292,7 @@ def train_single_fold_mil(
         history.append({"epoch": epoch, "train_loss": round(float(np.mean(epoch_losses)), 5), "val_macro_ap": val_ap})
         if score >= best_val_ap:
             best_val_ap = score
+            best_epoch = epoch
             best_state_dict = {k: v.detach().clone() for k, v in model.state_dict().items()}
 
         save_torch_checkpoint(
@@ -291,10 +303,13 @@ def train_single_fold_mil(
             optimizer=optimizer,
             scheduler=scheduler,
             sampler_state={"epoch_group_order_len": len(g_order), "last_epoch": epoch},
+            best_state_dict=best_state_dict,
+            best_epoch=best_epoch,
             metadata={
                 "training_code_fingerprint": code_fp,
                 "data_manifest_hash": data_hash,
                 "best_val_ap": best_val_ap,
+                "best_epoch": best_epoch,
                 "history": history,
             },
         )
@@ -325,13 +340,25 @@ def train_single_fold_mil(
                 }
             )
         wp = val_win_probs[idx]
-        for w_i in range(wp.shape[0]):
+        n_w = int(wp.shape[0])
+        if (
+            len(b.window_ids) != n_w
+            or len(b.window_starts_s) != n_w
+            or len(b.window_ends_s) != n_w
+        ):
+            raise ValueError(
+                f"Instance '{b.instance_id}' is missing exact Dataset v1 window IDs/timestamps "
+                f"(got window_ids={len(b.window_ids)}, starts={len(b.window_starts_s)}, ends={len(b.window_ends_s)}, "
+                f"expected {n_w}). Refusing to fabricate artificial timestamps."
+            )
+        for w_i in range(n_w):
             row_w: dict[str, Any] = {
+                "window_id": str(b.window_ids[w_i]),
                 "instance_id": b.instance_id,
                 "development_fold": int(held_out_fold),
                 "window_index": int(w_i),
-                "start_s": float(w_i),
-                "end_s": float(w_i + 1),
+                "start_s": float(b.window_starts_s[w_i]),
+                "end_s": float(b.window_ends_s[w_i]),
                 "is_zero_shot_native": False,
             }
             for c, tid in enumerate(cfg.target_ids):
@@ -349,6 +376,7 @@ def train_single_fold_mil(
         "run_id": run_id,
         "train_support": support,
         "history": history,
+        "best_epoch": int(best_epoch),
         "best_val_macro_ap": best_val_ap if best_val_ap >= 0 else None,
         "oof_rows": oof_rows,
         "window_rows": win_rows,
@@ -392,10 +420,12 @@ def run_mil_cross_validation(
         fold_summaries.append(
             {
                 "fold": f,
+                "best_epoch": res["best_epoch"],
                 "best_val_macro_ap": res["best_val_macro_ap"],
                 "train_support": res["train_support"],
                 "pooling_diagnostics": res["pooling_diagnostics"],
                 "epochs_run": len(res["history"]),
+                "history": res["history"],
                 "data_manifest_hash": res["data_manifest_hash"],
                 "latest_checkpoint_json": res["latest_checkpoint_json"],
             }
