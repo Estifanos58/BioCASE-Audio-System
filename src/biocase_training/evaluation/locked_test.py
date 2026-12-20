@@ -7,7 +7,7 @@ import json
 import os
 import socket
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
@@ -85,23 +85,12 @@ def _atomic_create_lockfile(path: Path, payload: dict[str, Any]) -> None:
     _fsync_dir_best_effort(path.parent)
 
 
-def _validate_and_join_locked_test_predictions(
-    predictions_df: pd.DataFrame,
-    sup_df: pd.DataFrame,
-    all_locked_test_instance_ids: set[str],
-) -> tuple[pd.DataFrame, int]:
-    """Strictly validate locked-test predictions and require exact 1:1 coverage of every eligible pair.
-
-    Rejects missing columns, duplicate `(instance_id, target_id)` pairs, NaN/Inf/out-of-range probabilities,
-    non-locked-test instance IDs, and ANY missing eligible `(instance_id, target_id)` prediction.
-    """
+def _validate_prediction_schema_and_values(predictions_df: pd.DataFrame) -> pd.DataFrame:
+    """Validate prediction structure, duplicates, numeric types, and [0, 1] range WITHOUT reading locked-test labels."""
     required = {"instance_id", "target_id", "prob"}
     missing_cols = sorted(required - set(predictions_df.columns))
     if missing_cols:
         raise ValueError(f"Locked-test predictions missing required columns: {missing_cols}")
-
-    if sup_df.empty:
-        raise RuntimeError("No eligible permitted locked_test rows exist in the manifest.")
 
     preds = predictions_df[["instance_id", "target_id", "prob"]].copy()
     preds["instance_id"] = preds["instance_id"].astype(str)
@@ -135,9 +124,20 @@ def _validate_and_join_locked_test_predictions(
         raise ValueError(
             f"Locked-test predictions contain {int(dup_mask.sum())} duplicate (instance_id, target_id) row(s): {sample_dups}"
         )
+    return preds
+
+
+def _join_and_validate_locked_test_coverage(
+    validated_preds: pd.DataFrame,
+    sup_df: pd.DataFrame,
+    all_locked_test_instance_ids: set[str],
+) -> tuple[pd.DataFrame, int]:
+    """Post-lock check: reject foreign IDs and require exact 1:1 coverage of every eligible locked-test pair."""
+    if sup_df.empty:
+        raise RuntimeError("No eligible permitted locked_test rows exist in the manifest.")
 
     # Reject any prediction rows belonging outside locked_test
-    foreign_ids = set(preds["instance_id"]) - all_locked_test_instance_ids
+    foreign_ids = set(validated_preds["instance_id"]) - all_locked_test_instance_ids
     if foreign_ids:
         raise LockedTestGuardError(
             f"Locked-test predictions contain {len(foreign_ids)} non-locked-test instance_id(s): "
@@ -149,7 +149,7 @@ def _validate_and_join_locked_test_predictions(
     sup["instance_id"] = sup["instance_id"].astype(str)
     sup["target_id"] = sup["target_id"].astype(str)
     expected_keys = set(zip(sup["instance_id"], sup["target_id"]))
-    actual_keys = set(zip(preds["instance_id"], preds["target_id"]))
+    actual_keys = set(zip(validated_preds["instance_id"], validated_preds["target_id"]))
     missing_keys = sorted(expected_keys - actual_keys)
     if missing_keys:
         raise ValueError(
@@ -158,7 +158,7 @@ def _validate_and_join_locked_test_predictions(
         )
     ignored_non_eligible = len(actual_keys - expected_keys)
 
-    joined = sup.merge(preds, on=["instance_id", "target_id"], how="left", validate="one_to_one")
+    joined = sup.merge(validated_preds, on=["instance_id", "target_id"], how="left", validate="one_to_one")
     if joined["prob"].isna().any():
         raise ValueError("Unexpected missing probability after strict locked-test coverage join.")
     return joined, int(ignored_non_eligible)
@@ -244,8 +244,8 @@ def verify_permit_against_artifacts(
 def run_one_shot_locked_test_evaluation(
     permit: FinalLockedTestPermit,
     predictions_df: pd.DataFrame,
-    manifest_df: pd.DataFrame,
-    cross_split_candidates_df: pd.DataFrame,
+    manifest_df: pd.DataFrame | None,
+    cross_split_candidates_df: pd.DataFrame | None,
     output_dir: Path,
     dataset_manifest_sha256: str,
     checkpoint_path: Path,
@@ -255,14 +255,16 @@ def run_one_shot_locked_test_evaluation(
     bootstrap_replicates: int = 1000,
     seed: int = 202604,
     check_live_code_fingerprint: bool = True,
+    manifest_loader: Callable[[], pd.DataFrame] | None = None,
+    cross_split_candidates_loader: Callable[[], pd.DataFrame] | None = None,
 ) -> dict[str, Any]:
     """Execute the single pre-registered report-only locked-test evaluation (Master Plan Section 9.9).
 
-    - Verifies every hash in FinalLockedTestPermit against the actual code, checkpoint, preprocessing config,
-      and policies.
-    - Requires EXACTLY the three target thresholds strictly in (0, 1).
-    - Atomically acquires a non-overridable RELEASE-LEVEL one-shot lock keyed by `dataset_manifest_sha256`
-      using `O_CREAT | O_EXCL` outside Dataset v1 so neither changing `output_dir` nor concurrent calls can bypass it.
+    Strict sequencing:
+    1. Validate permit, artifacts, and prediction schema/duplicates/numeric ranges WITHOUT reading locked-test labels.
+    2. Atomically acquire the non-overridable local release-level lock (`O_CREAT | O_EXCL`).
+    3. ONLY AFTER lock acquisition, read locked-test labels/eligibility, reject foreign IDs, and enforce exact coverage.
+    4. Run evaluation and persist outputs; ANY failure after step 2 leaves the lock occupied permanently.
     """
     computed_pp_fp = verify_permit_against_artifacts(
         permit=permit,
@@ -279,21 +281,16 @@ def run_one_shot_locked_test_evaluation(
     output_dir.mkdir(parents=True, exist_ok=True)
     local_lock_path = output_dir / "locked_test_executed.json"
 
-    # Fail fast BEFORE claiming the release lock if output_dir already has a lockfile or predictions are invalid
+    # Step 1: Validate prediction structure & values WITHOUT touching manifest_df or locked-test labels/eligibility
     if local_lock_path.exists():
         raise LockedTestGuardError(
             f"One-shot locked-test local lock already exists at {local_lock_path}. Re-execution is strictly forbidden."
         )
-    all_lt_ids = set(manifest_df.loc[manifest_df["split_role"] == "locked_test", "instance_id"].astype(str))
-    lt_mf = manifest_df[
-        (manifest_df["split_role"] == "locked_test") & (manifest_df["formal_use_status"] == "permitted")
-    ].copy()
-    is_pos = lt_mf["target_state"] == "1"
-    is_cneg = (lt_mf["bag_state"] == "0") & lt_mf["clean_negative_eligible"]
-    sup = lt_mf[is_pos | is_cneg].copy()
-    sup["y"] = np.where(sup["target_state"] == "1", 1, 0)
-    joined, ignored_non_eligible_rows = _validate_and_join_locked_test_predictions(predictions_df, sup, all_lt_ids)
+    if manifest_df is None and manifest_loader is None:
+        raise ValueError("Supply either manifest_df or manifest_loader.")
+    validated_preds = _validate_prediction_schema_and_values(predictions_df)
 
+    # Step 2: Atomically acquire the canonical local release-level lock BEFORE any locked-test label access
     started_at = utc_now_iso()
     reserve_record = {
         "status": "in_progress",
@@ -309,16 +306,37 @@ def run_one_shot_locked_test_evaluation(
         "pid": os.getpid(),
         "limitation": LOCK_LIMITATION_NOTE,
     }
-    # Atomically claim the canonical local release lock BEFORE writing/reporting locked_test evaluation
     _atomic_create_lockfile(release_lock_path, reserve_record)
+    local_lock_created = False
     try:
         _atomic_create_lockfile(local_lock_path, reserve_record)
+        local_lock_created = True
 
-        # Candidate-overlap-excluded IDs = Stage 6 flag UNION cross_split_candidates endpoints in locked_test
+        # Step 3: ONLY NOW read locked-test labels/eligibility, reject foreign IDs, and enforce exact 1:1 coverage
+        mf = manifest_loader() if manifest_loader is not None else manifest_df
+        assert mf is not None
+        cs_df = (
+            cross_split_candidates_loader()
+            if cross_split_candidates_loader is not None
+            else cross_split_candidates_df
+        )
+        all_lt_ids = set(mf.loc[mf["split_role"] == "locked_test", "instance_id"].astype(str))
+        lt_mf = mf[
+            (mf["split_role"] == "locked_test") & (mf["formal_use_status"] == "permitted")
+        ].copy()
+        is_pos = lt_mf["target_state"] == "1"
+        is_cneg = (lt_mf["bag_state"] == "0") & lt_mf["clean_negative_eligible"]
+        sup = lt_mf[is_pos | is_cneg].copy()
+        sup["y"] = np.where(sup["target_state"] == "1", 1, 0)
+        joined, ignored_non_eligible_rows = _join_and_validate_locked_test_coverage(
+            validated_preds, sup, all_lt_ids
+        )
+
+        # Step 4: Run evaluation and persist results
         cand_excl_ids = set(joined.loc[joined["possible_overlap_cross_split"].astype(bool), "instance_id"].astype(str))
         lt_all_ids = set(joined["instance_id"].astype(str))
-        if cross_split_candidates_df is not None and not cross_split_candidates_df.empty:
-            for r in cross_split_candidates_df.itertuples(index=False):
+        if cs_df is not None and not cs_df.empty:
+            for r in cs_df.itertuples(index=False):
                 a, b = str(r.left_instance_id), str(r.right_instance_id)
                 if a in lt_all_ids:
                     cand_excl_ids.add(a)
@@ -394,16 +412,18 @@ def run_one_shot_locked_test_evaluation(
         _fsync_dir_best_effort(release_lock_path.parent)
         _fsync_dir_best_effort(local_lock_path.parent)
     except BaseException as exc:
-        # Fail-closed: keep the release lock occupied so locked_test cannot be retried/cherry-picked.
-        atomic_write_json(
-            release_lock_path,
-            {
-                **reserve_record,
-                "status": "failed_after_access",
-                "error": str(exc),
-            },
-        )
+        # Fail-closed: leave both lockfiles permanently occupied so locked_test cannot be retried/cherry-picked.
+        failed_record = {
+            **reserve_record,
+            "status": "failed_after_access",
+            "failed_at_utc": utc_now_iso(),
+            "error": str(exc),
+        }
+        atomic_write_json(release_lock_path, failed_record)
         _fsync_dir_best_effort(release_lock_path.parent)
+        if local_lock_created:
+            atomic_write_json(local_lock_path, failed_record)
+            _fsync_dir_best_effort(local_lock_path.parent)
         raise
 
     md = [

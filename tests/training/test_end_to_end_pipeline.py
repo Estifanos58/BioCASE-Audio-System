@@ -863,27 +863,70 @@ def test_locked_test_verifies_all_hashes_exact_targets_and_release_level_lock(tm
     with pytest.raises(LockedTestGuardError, match="strictly in"):
         run_one_shot_locked_test_evaluation(_base_permit(thresholds_by_target={**{t: 0.5 for t in DEFAULT_TARGETS}, "common_bulbul": 1.0}), preds_lt, mf, cs_df, tmp_path / "o5", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10)
 
-    # Strict prediction coverage & validity checks (ALL run BEFORE claiming the release lock!)
-    with pytest.raises(ValueError, match="missing .* eligible"):
-        run_one_shot_locked_test_evaluation(_base_permit(), preds_lt.iloc[0:0].copy(), mf, cs_df, tmp_path / "cov_miss", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10)
+    # 1. Invalid prediction schema/values MUST fail BEFORE accessing locked-test labels OR claiming the lock!
+    loader_calls = {"n": 0}
+
+    def _spy_manifest_loader() -> pd.DataFrame:
+        loader_calls["n"] += 1
+        return mf
+
+    def _spy_cs_loader() -> pd.DataFrame:
+        return cs_df
+
+    with pytest.raises(ValueError, match="missing required columns"):
+        run_one_shot_locked_test_evaluation(_base_permit(), preds_lt[["instance_id", "target_id"]].copy(), None, None, tmp_path / "cov_col", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10, manifest_loader=_spy_manifest_loader, cross_split_candidates_loader=_spy_cs_loader)
     with pytest.raises(ValueError, match="duplicate"):
-        run_one_shot_locked_test_evaluation(_base_permit(), pd.concat([preds_lt, preds_lt], ignore_index=True), mf, cs_df, tmp_path / "cov_dup", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10)
+        run_one_shot_locked_test_evaluation(_base_permit(), pd.concat([preds_lt, preds_lt], ignore_index=True), None, None, tmp_path / "cov_dup", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10, manifest_loader=_spy_manifest_loader, cross_split_candidates_loader=_spy_cs_loader)
     for bad_prob in (float("nan"), float("inf"), float("-inf"), -0.01, 1.01):
         bad_df = preds_lt.copy()
         bad_df["prob"] = bad_prob
         with pytest.raises(ValueError, match="non-numeric/NaN/infinite|outside \\[0.0, 1.0\\]"):
-            run_one_shot_locked_test_evaluation(_base_permit(), bad_df, mf, cs_df, tmp_path / "cov_badp", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10)
+            run_one_shot_locked_test_evaluation(_base_permit(), bad_df, None, None, tmp_path / "cov_badp", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10, manifest_loader=_spy_manifest_loader, cross_split_candidates_loader=_spy_cs_loader)
+
+    # Zero locked-test label reads and zero lockfile created for invalid prediction structure/values!
+    assert loader_calls["n"] == 0
+    assert not list(lock_dir.glob("locked_test_executed_*.json"))
+
+    # 2. Post-lock failure (missing eligible coverage) MUST permanently consume the release lock!
+    lock_dir_miss = tmp_path / "locks_miss"
+    monkeypatch.setattr(
+        locked_test_mod,
+        "_default_release_lock_path",
+        lambda sha: lock_dir_miss / f"locked_test_executed_{sha[:24]}.json",
+    )
+    with pytest.raises(ValueError, match="missing .* eligible"):
+        run_one_shot_locked_test_evaluation(_base_permit(), preds_lt.iloc[0:0].copy(), None, None, tmp_path / "cov_miss", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10, manifest_loader=_spy_manifest_loader, cross_split_candidates_loader=_spy_cs_loader)
+    assert loader_calls["n"] == 1
+    miss_lock = lock_dir_miss / f"locked_test_executed_{info.manifest_sha256[:24]}.json"
+    assert miss_lock.exists()
+    assert json.loads(miss_lock.read_text(encoding="utf-8"))["status"] == "failed_after_access"
+    # Retrying with valid predictions AND a different output_dir MUST remain permanently blocked!
+    with pytest.raises(LockedTestGuardError, match="already exists"):
+        run_one_shot_locked_test_evaluation(_base_permit(), preds_lt, None, None, tmp_path / "cov_retry_other_dir", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10, manifest_loader=_spy_manifest_loader, cross_split_candidates_loader=_spy_cs_loader)
+    assert loader_calls["n"] == 1
+
+    # 3. Post-lock foreign ID rejection MUST also permanently consume the release lock!
+    lock_dir_for = tmp_path / "locks_for"
+    monkeypatch.setattr(
+        locked_test_mod,
+        "_default_release_lock_path",
+        lambda sha: lock_dir_for / f"locked_test_executed_{sha[:24]}.json",
+    )
     foreign_df = pd.concat(
         [preds_lt, pd.DataFrame([("inst_p1", "red_billed_quelea", 0.2)], columns=["instance_id", "target_id", "prob"])],
         ignore_index=True,
     )
     with pytest.raises(LockedTestGuardError, match="non-locked-test"):
         run_one_shot_locked_test_evaluation(_base_permit(), foreign_df, mf, cs_df, tmp_path / "cov_for", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10)
+    for_lock = lock_dir_for / f"locked_test_executed_{info.manifest_sha256[:24]}.json"
+    assert for_lock.exists() and json.loads(for_lock.read_text(encoding="utf-8"))["status"] == "failed_after_access"
 
-    # Confirm NONE of the invalid prediction attempts burned the release lock!
-    assert not list(lock_dir.glob("locked_test_executed_*.json"))
-
-    # Atomic lock creation blocks concurrent/existing lock even via BIOCASE_LOCK_DIR env var attempt
+    # 4. Atomic lock creation succeeds once on fresh lock dir and ignores BIOCASE_LOCK_DIR env var
+    monkeypatch.setattr(
+        locked_test_mod,
+        "_default_release_lock_path",
+        lambda sha: lock_dir / f"locked_test_executed_{sha[:24]}.json",
+    )
     monkeypatch.setenv("BIOCASE_LOCK_DIR", str(tmp_path / "ignored_env_override"))
     res_ok = run_one_shot_locked_test_evaluation(_base_permit(), preds_lt, mf, cs_df, tmp_path / "o_ok", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10)
     assert res_ok["release_lock_path"].startswith(str(lock_dir))

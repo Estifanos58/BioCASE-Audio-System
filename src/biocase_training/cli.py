@@ -848,20 +848,20 @@ def eval_locked_test_cmd(
     permit = FinalLockedTestPermit(**json.loads(permit_file.read_text(encoding="utf-8")))
     reader = DatasetV1Reader(release_root)
     info = reader.preflight(verify_all_audio_checksums=False)
-    manifest_df = build_recording_target_manifest(reader)
-    cs_df = reader.read_table("facts/cross_split_candidates.parquet")
     preds_df = pd.read_parquet(predictions)
     res = run_one_shot_locked_test_evaluation(
         permit=permit,
         predictions_df=preds_df,
-        manifest_df=manifest_df,
-        cross_split_candidates_df=cs_df,
+        manifest_df=None,
+        cross_split_candidates_df=None,
         output_dir=output_dir,
         dataset_manifest_sha256=info.manifest_sha256,
         checkpoint_path=checkpoint,
         label_policy_path=label_policy,
         selection_policy_path=selection_policy,
         preprocessing_config_path=preprocessing_config,
+        manifest_loader=lambda: build_recording_target_manifest(reader),
+        cross_split_candidates_loader=lambda: reader.read_table("facts/cross_split_candidates.parquet"),
     )
     click.echo(
         f"Phase 10 one-shot locked-test evaluation complete: "
