@@ -24,16 +24,18 @@ from biocase_training.data.manifests import (
     summarize_cross_target_candidates,
 )
 from biocase_training.evaluation.locked_test import run_one_shot_locked_test_evaluation
-from biocase_training.evaluation.metrics import FinalLockedTestPermit
-from biocase_training.export.deployment import HardwareDecisionSpec, export_and_measure_student
+from biocase_training.evaluation.metrics import FinalLockedTestPermit, LockedTestGuardError
+from biocase_training.export.deployment import HardwareDecisionSpec, HardwareGateBlockedError, export_and_measure_student
 from biocase_training.labels.policy import (
     DEFAULT_TARGETS,
+    PolicyBlockedError,
     build_policy_decision_report,
     derive_training_masks,
     load_development_cv_policy,
     load_selection_policy,
     load_training_label_policy,
 )
+from biocase_training.models.interfaces import ModelContractError
 from biocase_training.models.student.models import build_dscnn_student
 from biocase_training.models.task_trained.models import build_task_trained_crnn_mil
 from biocase_training.registry.run_registry import (
@@ -148,7 +150,17 @@ def _load_bag_samples_from_release(
     return samples, pd.DataFrame(win_records)
 
 
-@click.group()
+class _CleanGateGroup(click.Group):
+    """Convert expected fail-closed governance gate errors into clean CLI messages without tracebacks."""
+
+    def invoke(self, ctx: click.Context) -> object:
+        try:
+            return super().invoke(ctx)
+        except (PolicyBlockedError, HardwareGateBlockedError, LockedTestGuardError, ModelContractError) as exc:
+            raise click.ClickException(str(exc)) from None
+
+
+@click.group(cls=_CleanGateGroup)
 def main() -> None:
     """BioCASE Model-Training Pipeline CLI (read-only over frozen Dataset v1)."""
 

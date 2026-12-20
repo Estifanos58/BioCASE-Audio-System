@@ -114,3 +114,18 @@ def test_hardware_optional_transformer_and_locked_test_gates() -> None:
             preregistered_at_utc="2026-12-20T00:00:00Z",
             owner_confirmed_one_shot=False,
         ).validate()
+
+
+def test_cli_train_mil_blocks_cleanly_without_traceback() -> None:
+    from click.testing import CliRunner
+
+    from biocase_training.cli import main
+
+    runner = CliRunner()
+    res = runner.invoke(
+        main,
+        ["train-mil", "--release-root", "nonexistent_rel", "--policy-dir", "configs/training"],
+    )
+    assert res.exit_code != 0
+    assert "blocked by fail-closed policy gate" in res.output
+    assert "Traceback" not in res.output
