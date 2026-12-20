@@ -11,8 +11,8 @@
   "artifact_count": 10949,
   "verified_tables": 19,
   "verified_non_audio_checksums": 111,
-  "verified_audio_checksums": 0,
-  "all_checksums_verified": false,
+  "verified_audio_checksums": 10838,
+  "all_checksums_verified": true,
   "gates": {
     "source_immutability": {
       "passed": true,
@@ -48,13 +48,13 @@
     }
   },
   "runtime": {
-    "timestamp_utc": "2026-12-20T13:08:33.755138+00:00",
+    "timestamp_utc": "2026-12-20T14:22:28.517915+00:00",
     "is_kaggle": false,
     "platform": "Windows-11-10.0.26300-SP0",
     "python": "3.14.7",
     "cpu_count": 4,
     "ram_total_gb": 7.88,
-    "ram_available_gb": 3.89,
+    "ram_available_gb": 2.01,
     "disk_free_gb": 52.86,
     "gpu": {
       "available": false,

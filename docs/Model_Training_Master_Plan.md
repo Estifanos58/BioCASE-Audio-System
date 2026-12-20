@@ -59,7 +59,9 @@ Relevant Dataset v1 artifacts include:
 
 ### 1.2 Repository inspection baseline
 
-The v1.2 corrections incorporate the independent review of the repository at reported `main` HEAD `49f0683` and a follow-up read of the Stage 5a, 6, 9 and 12 implementations and Dataset v1 schema. If `main` has advanced, agents must inspect the new code and document any relevant changes before implementation.
+The v1.2 corrections originally incorporated the independent review of `main` at `49f0683` and a follow-up read of Stages 5a, 6, 9, and 12 and the Dataset v1 schema. Subsequently, PR #3 (`feat/model-training-pipeline`) was merged into `main` at `ca74af4`, adding the modular `src/biocase_training/` package, fail-closed `configs/training/*.yaml` templates, thin Kaggle notebooks, and training tests. The current hardening branch (`fix/training-integrity-and-provenance`) builds directly on `main` HEAD `ca74af4` to address genuine CRNN window-level outputs, outer-fold checkpoint isolation, strict policy-switch rejection, complete per-phase `RunManifest` provenance, and repository-relative documentation links.
+
+> **Implementation status note:** While Phases 0–10 orchestration, data/policy gates, local `.tflite`/SavedModel encoder loaders, host-side dynamic-INT8 Linear proxy export, and locked-test sequencing are implemented and unit-tested synthetically, the following remain **incomplete / externally blocked**: (1) official BirdNET+ V3.0.1 & Perch v2 pretrained checkpoints/licenses; (2) real GPU training/benchmarking (blocked on the 59 unresolved owner policy decisions); (3) separate validated paths for `allow_silver_window_loss`, `allow_human_localized_window_loss`, and `allow_cross_target_negatives` (explicitly rejected when enabled); and (4) real ESP32-compatible TFLite Micro full-INT8 export and on-board latency/arena profiling (blocked on hardware selection, calibration audio, and conversion toolchain).
 
 ### 1.3 Project objective
 

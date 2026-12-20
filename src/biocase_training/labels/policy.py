@@ -100,6 +100,11 @@ class TrainingLabelPolicy(BaseModel):
 
     def unresolved_decisions(self) -> list[str]:
         issues: list[str] = self.metadata.unresolved_metadata("metadata")
+        if not self.allowed_formal_use_statuses or set(self.allowed_formal_use_statuses) != {"permitted"}:
+            issues.append(
+                f"allowed_formal_use_statuses must be strictly ['permitted']; got {self.allowed_formal_use_statuses!r} "
+                "(pending/unknown/excluded data must never enter training)"
+            )
         if not self.allowed_development_roles:
             issues.append("allowed_development_roles is empty")
         if "locked_test" in self.allowed_development_roles or "excluded" in self.allowed_development_roles:
@@ -128,8 +133,21 @@ class TrainingLabelPolicy(BaseModel):
             tw = self.per_target_loss_weights.get(t)
             if tw is None or float(tw) <= 0.0:
                 issues.append(f"per_target_loss_weights.{t} must be a positive float")
-        if self.allow_cross_target_negatives and not self.cross_target_policy_path:
-            issues.append("allow_cross_target_negatives=true requires separate cross_target_policy_path")
+        if self.allow_cross_target_negatives:
+            issues.append(
+                "allow_cross_target_negatives=true is not implemented on the primary recording-level pipeline; "
+                "requires a separately validated, isolated experimental negative path"
+            )
+        if self.allow_silver_window_loss:
+            issues.append(
+                "allow_silver_window_loss=true is not implemented on the primary recording-level pipeline; "
+                "requires a separately validated, leakage-safe silver-window training path"
+            )
+        if self.allow_human_localized_window_loss:
+            issues.append(
+                "allow_human_localized_window_loss=true is not implemented on the primary recording-level pipeline; "
+                "requires a separately validated, leakage-safe human-localized window training path"
+            )
         return issues
 
 
@@ -425,8 +443,28 @@ def derive_training_masks(
 
     Expects rows joined with target_labels + split_assignments + negative_strata (see data/manifests.py).
     """
+    # Never silently ignore policy switches for unimplemented supervised arms
+    if label_policy.allow_silver_window_loss:
+        raise PolicyBlockedError(
+            "allow_silver_window_loss=true is not supported by derive_training_masks; "
+            "requires a separately validated silver-window training path."
+        )
+    if label_policy.allow_human_localized_window_loss:
+        raise PolicyBlockedError(
+            "allow_human_localized_window_loss=true is not supported by derive_training_masks; "
+            "requires a separately validated human-localized window training path."
+        )
+    if label_policy.allow_cross_target_negatives:
+        raise PolicyBlockedError(
+            "allow_cross_target_negatives=true is not supported by derive_training_masks; "
+            "requires a separately validated isolated cross-target experimental path."
+        )
+    if set(label_policy.allowed_formal_use_statuses) != {"permitted"}:
+        raise PolicyBlockedError(
+            f"Only formal_use_status=='permitted' may enter training; got {label_policy.allowed_formal_use_statuses!r}."
+        )
+
     df = manifest_df.copy()
-    allowed_fu = set(label_policy.allowed_formal_use_statuses)
     allowed_roles = set(label_policy.allowed_development_roles) - set(label_policy.forbidden_roles)
     allowed_origins = set(label_policy.positives.allowed_label_origins)
     allowed_strengths = set(label_policy.positives.allowed_label_strengths)
@@ -462,7 +500,7 @@ def derive_training_masks(
             weights.append(0.0)
             reasons.append(f"blocked_role_{role}")
             continue
-        if fu not in allowed_fu:
+        if fu != "permitted":
             y_vals.append(float("nan"))
             masks.append(0.0)
             weights.append(0.0)

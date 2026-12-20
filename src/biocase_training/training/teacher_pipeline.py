@@ -214,6 +214,12 @@ def generate_fitted_teacher_oof_from_folds(
             raise OOFLeakageError(
                 f"Fold {f} checkpoint metadata held_out_fold mismatch: got {ck_meta.get('held_out_fold')!r}."
             )
+        if ck_meta.get("outer_val_used_for_selection") is not False:
+            raise OOFLeakageError(
+                f"Fold {f} checkpoint did not certify outer_val_used_for_selection=False "
+                f"(got {ck_meta.get('outer_val_used_for_selection')!r}). Outer held-out fold labels "
+                "must never influence checkpoint selection or early stopping."
+            )
         if "train_split_groups" not in ck_meta or not ck_meta["train_split_groups"]:
             raise OOFLeakageError(
                 f"Fold {f} checkpoint metadata missing 'train_split_groups'; cannot verify OOF separation."
@@ -292,8 +298,12 @@ def generate_fitted_teacher_oof_from_folds(
 
         model = model_factory()
         model.load_state_dict(payload["model_state_dict"])
-        _, _, win_probs = _predict_bags(model, va_samples, batch_size=batch_size)
+        _, _, win_probs = _predict_bags(model, va_samples, batch_size=batch_size, require_window_logits=True)
         for b, wp in zip(va_samples, win_probs):
+            if wp is None:
+                raise ValueError(
+                    f"Missing genuine window-level predictions for instance '{b.instance_id}' during Phase 7 OOF."
+                )
             n_w = int(wp.shape[0])
             if len(b.window_ids) != n_w or len(b.window_starts_s) != n_w or len(b.window_ends_s) != n_w:
                 raise ValueError(

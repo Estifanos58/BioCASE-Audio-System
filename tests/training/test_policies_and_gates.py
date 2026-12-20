@@ -98,6 +98,58 @@ def test_derive_training_masks_preserves_unknown_and_blocks_bad_rows() -> None:
     assert pd.isna(out.loc[1, "training_y"])
 
 
+def test_label_policy_rejects_non_permitted_and_unimplemented_switches() -> None:
+    def _base(**kw: object) -> TrainingLabelPolicy:
+        defaults: dict[str, object] = {
+            "metadata": PolicyMetadata(
+                version="1.0",
+                owner_approved=True,
+                approved_by="owner",
+                approval_date="2026-12-20",
+                source_release_id="r1",
+                rationale="unit test",
+            ),
+            "allowed_development_roles": ["train", "validation"],
+            "positives": PositiveLabelRule(allowed_label_origins=["folder_and_source_metadata"], allowed_label_strengths=["weak"]),
+            "negatives": NegativeLabelRule(
+                allowed_negative_strata=["environment_clean"],
+                authorize_downstream_training_mask_override=True,
+            ),
+            "per_target_loss_weights": {"red_billed_quelea": 1.0, "village_weaver": 1.0, "common_bulbul": 1.0},
+            "balancing_strategy": "none",
+            "incomplete_screen_policy": "exclude",
+            "possible_overlap_exposure_policy": "disclose",
+            "unknown_provenance_policy": "retain_disclose",
+        }
+        defaults.update(kw)
+        return TrainingLabelPolicy(**defaults)  # type: ignore[arg-type]
+
+    assert _base().unresolved_decisions() == []
+
+    dummy_df = pd.DataFrame(
+        [("i1", "red_billed_quelea", "1", "1", 1, "folder_and_source_metadata", "weak", "train", 1, "permitted", True, True, "target_positive", False)],
+        columns=[
+            "instance_id", "target_id", "target_state", "bag_state", "release_loss_mask",
+            "label_origin", "label_strength", "split_role", "development_fold", "formal_use_status",
+            "contamination_screen_complete", "clean_negative_eligible", "negative_stratum", "provenance_conflict_flag",
+        ],
+    )
+
+    # Non-permitted formal_use_status rejected in policy AND derive_training_masks
+    for bad_fu in (["pending"], ["permitted", "pending"], ["permitted", "excluded"], []):
+        p = _base(allowed_formal_use_statuses=bad_fu)
+        assert any("allowed_formal_use_statuses" in x for x in p.unresolved_decisions())
+        with pytest.raises(PolicyBlockedError, match="permitted"):
+            derive_training_masks(dummy_df, p)
+
+    # Enabled unimplemented switches rejected explicitly (never silently ignored!)
+    for flag in ("allow_silver_window_loss", "allow_human_localized_window_loss", "allow_cross_target_negatives"):
+        p = _base(**{flag: True})
+        assert any(flag in x for x in p.unresolved_decisions())
+        with pytest.raises(PolicyBlockedError, match=flag):
+            derive_training_masks(dummy_df, p)
+
+
 def test_hardware_optional_transformer_and_locked_test_gates() -> None:
     with pytest.raises(HardwareGateBlockedError):
         HardwareDecisionSpec().validate()

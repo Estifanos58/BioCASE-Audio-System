@@ -179,6 +179,7 @@ class RunManifest(BaseModel):
     runtime_environment: dict[str, Any] = Field(default_factory=dict)
     checkpoint_hashes: dict[str, str] = Field(default_factory=dict)
     oof_prediction_hashes: dict[str, str] = Field(default_factory=dict)
+    output_artifact_hashes: dict[str, str] = Field(default_factory=dict)
     metrics: dict[str, Any] = Field(default_factory=dict)
     confidence_intervals: dict[str, Any] = Field(default_factory=dict)
     exclusions: dict[str, Any] = Field(default_factory=dict)

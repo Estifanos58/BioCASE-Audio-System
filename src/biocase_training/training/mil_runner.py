@@ -74,6 +74,8 @@ class MILTrainConfig:
     kd_temperature: float = 2.0
     bootstrap_replicates: int = 200
     target_ids: tuple[str, ...] = DEFAULT_TARGETS
+    checkpoint_selection_mode: str = "fixed_epoch"  # "fixed_epoch" | "inner_group_val" (NEVER outer val!)
+    inner_val_fraction: float = 0.2
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -125,14 +127,35 @@ def _collate_bags(batch: list[BagTensorSample], apply_spec_aug: bool, rng_seed: 
     return out
 
 
-def _predict_bags(model: Any, samples: list[BagTensorSample], batch_size: int) -> tuple[np.ndarray, list[np.ndarray], list[np.ndarray]]:
-    """Run deterministic eval forward pass; returns (bag_probs [M, C], attn_weights_list, win_probs_list)."""
+def _compute_window_logits_if_supported(model: Any, x: Any) -> Any | None:
+    """Compute genuine per-window logits [B, N, C] if the model exposes them; otherwise return None."""
+    if hasattr(model, "forward_window_logits"):
+        return model.forward_window_logits(x)
+    if hasattr(model, "forward_windows") and hasattr(model, "mil_head"):
+        emb = model.forward_windows(x)
+        return model.mil_head.classifier(emb)
+    if hasattr(model, "classifier") and x.ndim == 3:
+        return model.classifier(x)
+    return None
+
+
+def _predict_bags(
+    model: Any,
+    samples: list[BagTensorSample],
+    batch_size: int,
+    require_window_logits: bool = False,
+) -> tuple[np.ndarray, list[np.ndarray], list[np.ndarray | None]]:
+    """Run deterministic eval forward pass; returns (bag_probs [M, C], attn_weights_list, win_probs_list).
+
+    Never repeats bag probabilities across windows: when a model does not expose genuine
+    per-window logits, returns `None` for that bag (or raises ValueError if `require_window_logits=True`).
+    """
     import torch
 
     model.eval()
     all_probs: list[np.ndarray] = []
     all_weights: list[np.ndarray] = []
-    all_win_probs: list[np.ndarray] = []
+    all_win_probs: list[np.ndarray | None] = []
     with torch.no_grad():
         for start in range(0, len(samples), max(1, int(batch_size))):
             sub = samples[start : start + max(1, int(batch_size))]
@@ -141,20 +164,56 @@ def _predict_bags(model: Any, samples: list[BagTensorSample], batch_size: int) -
             probs = torch.sigmoid(logits).cpu().numpy()
             w_np = weights.cpu().numpy()
             all_probs.append(probs)
-            # Optional per-window logits if model exposes forward_windows + mil_head.classifier
-            win_p_batch = None
-            if hasattr(model, "forward_windows") and hasattr(model, "mil_head"):
-                emb = model.forward_windows(col["x"])
-                win_p_batch = torch.sigmoid(model.mil_head.classifier(emb)).cpu().numpy()
+
+            win_logits_batch = _compute_window_logits_if_supported(model, col["x"])
+            if win_logits_batch is None and require_window_logits:
+                raise ValueError(
+                    f"Model '{type(model).__name__}' does not expose genuine per-window logits "
+                    "(implement `forward_window_logits` or `forward_windows` + `mil_head.classifier`). "
+                    "Refusing to repeat recording-level probabilities across windows."
+                )
+            win_p_batch = torch.sigmoid(win_logits_batch).cpu().numpy() if win_logits_batch is not None else None
             for i, b in enumerate(sub):
                 n = int(b.features.shape[0])
                 all_weights.append(w_np[i, :n])
                 if win_p_batch is not None:
-                    all_win_probs.append(win_p_batch[i, :n])
+                    wp = win_p_batch[i, :n]
+                    if not np.all(np.isfinite(wp)):
+                        raise ValueError(f"Non-finite window probabilities produced for instance '{b.instance_id}'.")
+                    all_win_probs.append(wp)
                 else:
-                    # Fallback broadcast bag prob with explicit marker when window logits aren't exposed
-                    all_win_probs.append(np.repeat(probs[i : i + 1], n, axis=0))
+                    all_win_probs.append(None)
     return np.concatenate(all_probs, axis=0), all_weights, all_win_probs
+
+
+def _split_inner_group_validation(
+    train_samples: list[BagTensorSample],
+    val_fraction: float,
+    seed: int,
+) -> tuple[list[BagTensorSample], list[BagTensorSample]]:
+    """Split training-fold samples into disjoint (inner_train, inner_val) by split_group_id ONLY."""
+    groups = sorted({str(b.split_group_id) for b in train_samples})
+    if len(groups) < 2:
+        raise ValueError("Need >= 2 split_group_id values inside train fold for inner_group_val selection.")
+    rng = np.random.default_rng(int(seed))
+    perm = rng.permutation(len(groups))
+    n_val = max(1, min(len(groups) - 1, int(round(len(groups) * float(val_fraction)))))
+    val_g = {groups[int(i)] for i in perm[:n_val]}
+    inner_tr = [b for b in train_samples if str(b.split_group_id) not in val_g]
+    inner_va = [b for b in train_samples if str(b.split_group_id) in val_g]
+    # Guard against hard_group_id / session_cluster_id leakage inside the inner split
+    for attr in ("hard_group_id", "session_cluster_id"):
+        ov = {str(getattr(b, attr)) for b in inner_tr} & {str(getattr(b, attr)) for b in inner_va}
+        if ov:
+            # Pull overlapping clusters together into inner_va (or inner_tr if inner_va would become all)
+            move_ids = {str(b.split_group_id) for b in inner_tr if str(getattr(b, attr)) in ov}
+            cand_tr = [b for b in inner_tr if str(b.split_group_id) not in move_ids]
+            if cand_tr:
+                inner_tr = cand_tr
+                inner_va = [b for b in train_samples if str(b.split_group_id) not in {str(x.split_group_id) for x in inner_tr}]
+            else:
+                raise ValueError(f"Inner validation split cannot separate '{attr}' inside training fold.")
+    return inner_tr, inner_va
 
 
 def _macro_ap_from_samples(samples: list[BagTensorSample], probs: np.ndarray, target_ids: tuple[str, ...]) -> float | None:
@@ -194,9 +253,25 @@ def train_single_fold_mil(
         if ov:
             raise AssertionError(f"Fold {held_out_fold} group leakage on '{attr}': {len(ov)} shared group(s).")
 
-    # Fail closed if any target lacks both classes in train
-    y_tr = np.stack([b.y for b in train_samples], axis=0)
-    m_tr = np.stack([b.mask for b in train_samples], axis=0)
+    sel_mode = str(cfg.checkpoint_selection_mode)
+    if sel_mode not in {"fixed_epoch", "inner_group_val"}:
+        raise ValueError(
+            f"Unsupported checkpoint_selection_mode={sel_mode!r}; expected 'fixed_epoch' or 'inner_group_val'. "
+            "Outer held-out fold labels are NEVER permitted for checkpoint selection."
+        )
+    if sel_mode == "inner_group_val":
+        fit_samples, inner_val_samples = _split_inner_group_validation(
+            train_samples,
+            val_fraction=float(cfg.inner_val_fraction),
+            seed=int(cfg.seed) + 101 * int(held_out_fold),
+        )
+    else:
+        fit_samples = list(train_samples)
+        inner_val_samples = []
+
+    # Fail closed if any target lacks both classes in the fitting set
+    y_tr = np.stack([b.y for b in fit_samples], axis=0)
+    m_tr = np.stack([b.mask for b in fit_samples], axis=0)
     support = validate_supervised_fold_support(y_tr, m_tr, cfg.target_ids, min_pos=min_pos_per_target, min_neg=min_neg_per_target)
 
     torch.manual_seed(int(cfg.seed) + int(held_out_fold))
@@ -237,7 +312,6 @@ def train_single_fold_mil(
         best_val_ap = float(meta_l.get("best_val_ap", -1.0))
         history = list(meta_l.get("history", []))
         if loaded.get("best_state_dict") is not None:
-            # Restore the TRUE best checkpoint weights (NOT merely the latest epoch!)
             best_state_dict = {k: v.detach().clone() for k, v in loaded["best_state_dict"].items()}
             best_epoch = int(loaded.get("best_epoch", loaded["epoch"]))
         else:
@@ -245,9 +319,9 @@ def train_single_fold_mil(
                 f"Resume checkpoint {ckpt_dir / 'latest.json'} is missing best_model.pt; cannot guarantee best-state restoration."
             )
 
-    # Index samples by split_group_id for group-level epoch shuffling
+    # Index fit_samples ONLY by split_group_id for group-level epoch shuffling
     by_group: dict[str, list[BagTensorSample]] = {}
-    for b in train_samples:
+    for b in fit_samples:
         by_group.setdefault(b.split_group_id, []).append(b)
     all_groups = list(by_group.keys())
 
@@ -270,9 +344,13 @@ def train_single_fold_mil(
             logits, _ = model(col["x"], valid_mask=col["valid_mask"])
             loss = masked_bce_with_logits_torch(logits, col["y"], col["mask"], target_weights=col["weights"])
 
-            if kd_w > 0.0 and "kd_targets" in col and hasattr(model, "forward_windows") and hasattr(model, "mil_head"):
-                emb = model.forward_windows(col["x"])
-                win_logits = model.mil_head.classifier(emb) / kd_tau
+            if kd_w > 0.0 and "kd_targets" in col:
+                raw_win_logits = _compute_window_logits_if_supported(model, col["x"])
+                if raw_win_logits is None:
+                    raise ValueError(
+                        f"Distillation (kd_weight={kd_w}) requires genuine per-window logits on '{type(model).__name__}'."
+                    )
+                win_logits = raw_win_logits / kd_tau
                 kd_m = col["kd_mask"].unsqueeze(-1).expand_as(win_logits)
                 kd_bce = F.binary_cross_entropy_with_logits(win_logits, col["kd_targets"], reduction="none")
                 denom = kd_m.sum()
@@ -286,14 +364,36 @@ def train_single_fold_mil(
             epoch_losses.append(float(loss.item()))
         scheduler.step()
 
-        val_probs, _, _ = _predict_bags(model, val_samples, batch_size=bs)
-        val_ap = _macro_ap_from_samples(val_samples, val_probs, cfg.target_ids)
-        score = val_ap if val_ap is not None else -1.0
-        history.append({"epoch": epoch, "train_loss": round(float(np.mean(epoch_losses)), 5), "val_macro_ap": val_ap})
-        if score >= best_val_ap:
-            best_val_ap = score
+        # STRICT OOF ISOLATION: NEVER read outer held-out fold labels (`val_samples`) during training!
+        if sel_mode == "inner_group_val":
+            inner_probs, _, _ = _predict_bags(model, inner_val_samples, batch_size=bs)
+            inner_ap = _macro_ap_from_samples(inner_val_samples, inner_probs, cfg.target_ids)
+            score = inner_ap if inner_ap is not None else -1.0
+            history.append(
+                {
+                    "epoch": epoch,
+                    "train_loss": round(float(np.mean(epoch_losses)), 5),
+                    "inner_val_macro_ap": inner_ap,
+                    "outer_val_used_for_selection": False,
+                }
+            )
+            if score >= best_val_ap:
+                best_val_ap = score
+                best_epoch = epoch
+                best_state_dict = {k: v.detach().clone() for k, v in model.state_dict().items()}
+        else:
+            # Pre-registered fixed epoch schedule: always keep the completed epoch state (zero val peeking!)
+            best_val_ap = -1.0
             best_epoch = epoch
             best_state_dict = {k: v.detach().clone() for k, v in model.state_dict().items()}
+            history.append(
+                {
+                    "epoch": epoch,
+                    "train_loss": round(float(np.mean(epoch_losses)), 5),
+                    "inner_val_macro_ap": None,
+                    "outer_val_used_for_selection": False,
+                }
+            )
 
         save_torch_checkpoint(
             ckpt_dir=ckpt_dir,
@@ -311,6 +411,9 @@ def train_single_fold_mil(
                 "held_out_fold": int(held_out_fold),
                 "train_split_groups": sorted({str(b.split_group_id) for b in train_samples}),
                 "val_split_groups": sorted({str(b.split_group_id) for b in val_samples}),
+                "inner_val_split_groups": sorted({str(b.split_group_id) for b in inner_val_samples}),
+                "checkpoint_selection_mode": sel_mode,
+                "outer_val_used_for_selection": False,
                 "best_val_ap": best_val_ap,
                 "best_epoch": best_epoch,
                 "history": history,
@@ -320,9 +423,11 @@ def train_single_fold_mil(
     if best_state_dict is not None:
         model.load_state_dict(best_state_dict)
 
+    # Evaluate outer held-out fold ONCE strictly AFTER training & checkpoint selection are complete
     val_probs, val_weights, val_win_probs = _predict_bags(model, val_samples, batch_size=bs)
     oof_rows: list[dict[str, Any]] = []
     win_rows: list[dict[str, Any]] = []
+    window_preds_available = True
     for idx, b in enumerate(val_samples):
         for c, tid in enumerate(cfg.target_ids):
             if float(b.mask[c]) <= 0.0:
@@ -343,6 +448,9 @@ def train_single_fold_mil(
                 }
             )
         wp = val_win_probs[idx]
+        if wp is None:
+            window_preds_available = False
+            continue
         n_w = int(wp.shape[0])
         if (
             len(b.window_ids) != n_w
@@ -380,7 +488,10 @@ def train_single_fold_mil(
         "train_support": support,
         "history": history,
         "best_epoch": int(best_epoch),
+        "checkpoint_selection_mode": sel_mode,
+        "outer_val_used_for_selection": False,
         "best_val_macro_ap": best_val_ap if best_val_ap >= 0 else None,
+        "window_predictions_available": bool(window_preds_available),
         "oof_rows": oof_rows,
         "window_rows": win_rows,
         "pooling_diagnostics": pool_diag,

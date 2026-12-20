@@ -68,6 +68,10 @@ def build_dscnn_student(
             h = self.pool_hw(self.backbone(specs.reshape(b * n, 1, f, t))).flatten(1)
             return h.reshape(b, n, -1)
 
+        def forward_window_logits(self, specs: torch.Tensor) -> torch.Tensor:
+            # specs: [B, N, n_mels, n_frames] -> per-window logits [B, N, num_targets]
+            return self.mil_head.classifier(self.forward_windows(specs))
+
         def forward(
             self,
             specs: torch.Tensor,
