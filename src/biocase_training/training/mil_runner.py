@@ -33,6 +33,7 @@ from biocase_training.registry.run_registry import (
     atomic_write_json,
     atomic_write_text,
     get_training_code_fingerprint,
+    sha256_file,
     sha256_json,
 )
 from biocase_training.training.trainer import deterministic_group_epoch_order, load_torch_checkpoint, save_torch_checkpoint
@@ -977,6 +978,9 @@ def run_mil_cross_validation(
     win_rows: list[dict[str, Any]] = []
     fold_summaries: list[dict[str, Any]] = []
     fit_groups_by_fold: dict[str, list[str]] = {}
+    fold_oof_bindings: dict[str, dict[str, Any]] = {}
+    fold_ckpt_hashes: dict[str, str] = {}
+    fold_ckpt_paths: dict[str, str] = {}
 
     for f in folds:
         if train_samples_override_by_fold is not None and f in train_samples_override_by_fold:
@@ -988,6 +992,26 @@ def run_mil_cross_validation(
         oof_rows.extend(res["oof_rows"])
         win_rows.extend(res["window_rows"])
         fit_groups_by_fold[str(f)] = res["train_split_groups"]
+        latest_p = Path(res["latest_checkpoint_json"])
+        latest_meta = json.loads(latest_p.read_text(encoding="utf-8"))
+        best_file = str(latest_meta.get("best_model_file") or "")
+        best_p = latest_p.parent / best_file
+        best_sha = sha256_file(best_p) if best_file and best_p.is_file() else ""
+        if best_sha and str(latest_meta.get("best_model_sha256") or "") != best_sha:
+            raise AssertionError(f"Fold {f} best_model.pt SHA-256 mismatch after training.")
+        fold_key = f"fold_{int(f)}"
+        if best_sha:
+            fold_ckpt_hashes[fold_key] = best_sha
+            fold_ckpt_paths[fold_key] = f"{fold_key}/checkpoints/{best_file}"
+            from biocase_training.training.teacher_pipeline import compute_oof_fold_rows_sha256
+
+            fold_oof_df = pd.DataFrame(res["oof_rows"])
+            fold_oof_bindings[fold_key] = {
+                "fold": int(f),
+                "checkpoint_sha256": best_sha,
+                "oof_rows_sha256": compute_oof_fold_rows_sha256(fold_oof_df),
+                "row_count": int(len(fold_oof_df)),
+            }
         fold_summaries.append(
             {
                 "fold": f,
@@ -1005,6 +1029,7 @@ def run_mil_cross_validation(
     oof_df = pd.DataFrame(oof_rows)
     oof_path = output_dir / "oof_predictions.parquet"
     oof_df.to_parquet(oof_path, index=False)
+    oof_sha = sha256_file(oof_path)
 
     thresholds: dict[str, float] = {}
     per_target: dict[str, Any] = {}
@@ -1117,7 +1142,11 @@ def run_mil_cross_validation(
         "within_cohort_shortcut_comparison": within_cohort_comp,
         "fit_groups_by_fold": fit_groups_by_fold,
         "fold_summaries": fold_summaries,
+        "checkpoint_hashes": fold_ckpt_hashes,
+        "checkpoint_paths": fold_ckpt_paths,
+        "fold_oof_bindings": fold_oof_bindings,
         "oof_predictions_path": str(oof_path),
+        "oof_predictions_sha256": oof_sha,
         "window_predictions_count": len(win_rows),
     }
     atomic_write_json(output_dir / "cv_summary.json", summary)
@@ -1200,6 +1229,9 @@ def run_multi_seed_mil_cv(
                 "shortcut_gate": s_res["shortcut_gate"],
                 "summary_path": str(s_dir / "cv_summary.json"),
                 "oof_predictions_path": s_res["oof_predictions_path"],
+                "oof_predictions_sha256": s_res["oof_predictions_sha256"],
+                "fold_oof_bindings": s_res["fold_oof_bindings"],
+                "checkpoint_hashes": s_res["checkpoint_hashes"],
             }
         )
         if s_res["macro_average_precision"] is not None:

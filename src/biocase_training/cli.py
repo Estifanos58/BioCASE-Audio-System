@@ -31,10 +31,14 @@ from biocase_training.data.manifests import (
     summarize_cross_target_candidates,
 )
 from biocase_training.distillation.oof_align import OOFLeakageError
-from biocase_training.evaluation.locked_test import run_one_shot_locked_test_evaluation
+from biocase_training.evaluation.locked_test import (
+    compute_preprocessing_fingerprint_from_config,
+    run_one_shot_locked_test_evaluation,
+)
 from biocase_training.evaluation.metrics import (
     FinalLockedTestPermit,
     LockedTestGuardError,
+    evaluate_shortcut_gate,
     paired_cluster_bootstrap_delta_ap,
 )
 from biocase_training.export.deployment import (
@@ -55,7 +59,11 @@ from biocase_training.labels.policy import (
     load_training_label_policy,
 )
 from biocase_training.models.birdnet.adapter import load_local_birdnet_v3_adapter
-from biocase_training.models.interfaces import ModelContractError
+from biocase_training.models.interfaces import (
+    ModelContractError,
+    SUPPORTED_TRAINING_ARCHITECTURES,
+    reconstruct_model_from_verified_checkpoint,
+)
 from biocase_training.models.perch.adapter import load_local_perch_v2_adapter
 from biocase_training.models.student.models import build_dscnn_student
 from biocase_training.models.task_trained.models import build_task_trained_crnn_mil
@@ -88,6 +96,7 @@ from biocase_training.training.mil_runner import (
 from biocase_training.training.teacher_pipeline import (
     attach_aligned_teacher_targets_to_student_bags,
     compare_direct_vs_distilled_student,
+    compute_oof_fold_rows_sha256,
     generate_fitted_teacher_oof_from_folds,
     generate_nested_teacher_oof_for_distillation,
     package_and_audit_oof_teacher_predictions,
@@ -1532,6 +1541,11 @@ def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Pa
             replicates=bootstrap_replicates,
             seed=comparison_seed,
         )
+        verified_within_gate = evaluate_shortcut_gate(
+            verified_within,
+            practical_delta_macro_ap=selp.shortcut_gate.practical_delta_macro_ap,
+            require_ci_lower_above_margin=bool(selp.shortcut_gate.require_paired_ci_lower_bound_above_margin),
+        )
         reported_within = cand.get("within_cohort_shortcut_comparison")
         reported_pair = reported_within.get("paired_comparison") if isinstance(reported_within, dict) else None
         if not isinstance(reported_pair, dict) or any(
@@ -1539,29 +1553,70 @@ def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Pa
             for key in ("status", "delta_ci_low", "delta_macro_ap_mean")
         ):
             raise click.ClickException("Candidate within-cohort shortcut comparison does not match verified OOF data.")
+        if reported_within.get("passed") is not None and bool(reported_within.get("passed")) != bool(verified_within_gate.get("passed", False)):
+            raise click.ClickException(
+                "Candidate within-cohort shortcut 'passed' flag disagrees with recomputed gate result."
+            )
         cand["within_cohort_shortcut_comparison"] = {
             **reported_within,
+            **verified_within_gate,
+            "status": verified_within.get("status"),
             "paired_comparison": verified_within,
         }
         ck_hashes = cand.get("checkpoint_hashes")
         ck_paths = cand.get("checkpoint_paths")
         if not isinstance(ck_hashes, dict) or not ck_hashes or not isinstance(ck_paths, dict) or set(ck_hashes) != set(ck_paths):
             raise click.ClickException(f"Candidate summary '{p}' must bind every checkpoint hash to a checkpoint path.")
+        n_seeds = int(cand.get("n_seeds", 1))
+        if n_seeds < 1:
+            raise click.ClickException(f"Candidate summary '{p}' has invalid n_seeds={n_seeds}.")
+        expected_ck_keys: set[str]
+        resolved_seed_sums: list[dict] | None = None
+        if n_seeds == 1:
+            expected_ck_keys = {f"fold_{f}" for f in expected_folds}
+        else:
+            raw_seed_sums = cand.get("seed_summaries")
+            if not isinstance(raw_seed_sums, list) or len(raw_seed_sums) != n_seeds:
+                raise click.ClickException(
+                    f"Candidate summary '{p}' declares n_seeds={n_seeds} without matching seed_summaries."
+                )
+            expected_ck_keys = set()
+            resolved_seed_sums = []
+            seen_seeds: set[int] = set()
+            for s_entry in raw_seed_sums:
+                if not isinstance(s_entry, dict) or s_entry.get("seed") is None:
+                    raise click.ClickException(f"Candidate summary '{p}' has invalid seed_summaries entry.")
+                s_val = int(s_entry["seed"])
+                if s_val in seen_seeds:
+                    raise click.ClickException(f"Candidate summary '{p}' contains duplicate seed {s_val}.")
+                seen_seeds.add(s_val)
+                s_oof_raw = s_entry.get("oof_predictions_path")
+                s_oof_sha = str(s_entry.get("oof_predictions_sha256") or "")
+                if not s_oof_raw or not s_oof_sha:
+                    raise click.ClickException(f"Candidate summary '{p}' seed {s_val} lacks OOF binding.")
+                s_oof_p = Path(str(s_oof_raw))
+                if not s_oof_p.is_absolute():
+                    s_oof_p = (p.parent / s_oof_p).resolve()
+                if not s_oof_p.is_file() or sha256_file(s_oof_p) != s_oof_sha:
+                    raise click.ClickException(f"Candidate seed {s_val} OOF file missing or hash-mismatched: {s_oof_p}.")
+                for f in expected_folds:
+                    expected_ck_keys.add(f"seed_{s_val}_fold_{f}")
+                resolved_seed_sums.append({**s_entry, "oof_predictions_path": str(s_oof_p)})
+            cand["seed_summaries"] = resolved_seed_sums
+        if set(ck_hashes.keys()) != expected_ck_keys:
+            raise click.ClickException(
+                f"Candidate summary '{p}' checkpoint key coverage mismatch: "
+                f"missing={sorted(expected_ck_keys - set(ck_hashes))}, extra={sorted(set(ck_hashes) - expected_ck_keys)}."
+            )
+
         artifacts: dict[str, dict[str, str]] = {}
+        loaded_models_by_key: dict[str, tuple[object, object, float, int]] = {}
         for ck_key, expected_ck_sha in ck_hashes.items():
             ck_path = Path(str(ck_paths[ck_key]))
             if not ck_path.is_absolute():
                 ck_path = (p.parent / ck_path).resolve()
             if not ck_path.is_file() or sha256_file(ck_path) != str(expected_ck_sha):
                 raise click.ClickException(f"Candidate checkpoint missing or hash-mismatched: {ck_path}.")
-            try:
-                import torch
-            except ImportError as exc:
-                raise click.ClickException("PyTorch is required to verify candidate checkpoint provenance.") from exc
-            ck_payload = torch.load(str(ck_path), map_location="cpu", weights_only=False)
-            ck_meta = ck_payload.get("metadata") if isinstance(ck_payload, dict) else None
-            if not isinstance(ck_meta, dict):
-                raise click.ClickException(f"Candidate checkpoint is missing metadata: {ck_path}.")
             try:
                 ck_fold = int(str(ck_key).split("_")[-1])
             except ValueError:
@@ -1577,6 +1632,32 @@ def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Pa
                     "val_ids": sorted(val_rows["instance_id"].astype(str).unique()),
                 }
             )
+            cand_arch = str(cand.get("architecture") or "")
+            if cand_arch in SUPPORTED_TRAINING_ARCHITECTURES:
+                try:
+                    ck_model, ck_meta, ck_fcfg, ck_wl, ck_fwc = reconstruct_model_from_verified_checkpoint(
+                        ck_path,
+                        expected_checkpoint_sha256=str(expected_ck_sha),
+                        expected_dataset_release_id=info.run_id,
+                        expected_dataset_manifest_sha256=info.manifest_sha256,
+                        expected_dataset_schema_version=info.schema_version,
+                        expected_architecture=cand_arch,
+                        expected_model_family=str(cand.get("model_family") or ""),
+                        expected_model_config_sha256=sha256_json(cand.get("model_config") or {}),
+                        expected_preprocessing_config=cand.get("preprocessing_config"),
+                    )
+                except (ModelContractError, FileNotFoundError) as exc:
+                    raise click.ClickException(f"Candidate checkpoint '{ck_key}' validation failed: {exc}") from None
+                loaded_models_by_key[str(ck_key)] = (ck_model, ck_fcfg, ck_wl, ck_fwc)
+            else:
+                try:
+                    import torch
+                except ImportError as exc:
+                    raise click.ClickException("PyTorch is required to verify candidate checkpoint provenance.") from exc
+                ck_payload = torch.load(str(ck_path), map_location="cpu", weights_only=False)
+                ck_meta = ck_payload.get("metadata") if isinstance(ck_payload, dict) else None
+                if not isinstance(ck_meta, dict) or not isinstance(ck_payload.get("model_state_dict"), dict):
+                    raise click.ClickException(f"Candidate checkpoint is missing metadata or model_state_dict: {ck_path}.")
             checkpoint_mismatches = []
             for key, expected_value in (
                 ("dataset_release_id", info.run_id),
@@ -1604,6 +1685,122 @@ def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Pa
                     f"Candidate checkpoint provenance/group mismatch for {ck_key}: {sorted(set(checkpoint_mismatches))}."
                 )
             artifacts[str(ck_key)] = {"path": str(ck_path), "sha256": str(expected_ck_sha)}
+
+        # Verify fold-level OOF bindings AND actual forward-pass predictions from verified fold checkpoints
+        def _verify_oof_matches_checkpoints(oof_to_check: pd.DataFrame, ck_key_prefix: str) -> None:
+            import torch
+
+            bag_seed = int(hyperparameters.get("seed", 202604))
+            sample_cache: dict[tuple[str, float, int, int], list[BagTensorSample]] = {}
+            for fold in expected_folds:
+                ck_k = f"{ck_key_prefix}fold_{fold}"
+                if ck_k not in loaded_models_by_key:
+                    continue
+                ck_model, ck_fcfg, ck_wl, ck_fwc = loaded_models_by_key[ck_k]
+                cache_k = (str(ck_fcfg.fingerprint()), float(ck_wl), int(ck_fwc), int(bag_seed))
+                if cache_k not in sample_cache:
+                    b_samples, _, _ = _load_bag_samples_from_release(
+                        reader,
+                        candidate_manifest,
+                        label_policy,
+                        ck_wl,
+                        ck_fcfg.sample_rate_hz,
+                        ck_fwc,
+                        ck_fcfg,
+                        output_dir / "_verify_feature_cache",
+                        seed=bag_seed,
+                        load_raw_waveforms=False,
+                    )
+                    sample_cache[cache_k] = b_samples
+                val_bags = [b for b in sample_cache[cache_k] if int(b.development_fold) == int(fold)]
+                fold_oof = oof_to_check[pd.to_numeric(oof_to_check["development_fold"], errors="coerce") == int(fold)].copy()
+                pred_map: dict[tuple[str, str], float] = {}
+                with torch.no_grad():
+                    for b in val_bags:
+                        x = torch.tensor(b.features, dtype=torch.float32).unsqueeze(0)
+                        vm = torch.ones((1, int(b.features.shape[0])), dtype=torch.bool)
+                        logits, _ = ck_model(x, valid_mask=vm)
+                        probs = torch.sigmoid(logits).squeeze(0).cpu().numpy()
+                        for c_idx, tid in enumerate(DEFAULT_TARGETS):
+                            pred_map[(str(b.instance_id), str(tid))] = float(probs[c_idx])
+                for r in fold_oof.itertuples(index=False):
+                    key = (str(r.instance_id), str(r.target_id))
+                    if key not in pred_map:
+                        raise click.ClickException(
+                            f"Candidate OOF row {key} for '{ck_k}' has no matching development validation bag."
+                        )
+                    if not np.isclose(float(r.prob), pred_map[key], rtol=1e-4, atol=1e-4):
+                        raise click.ClickException(
+                            f"Candidate OOF prediction mismatch vs verified checkpoint '{ck_k}' for {key}: "
+                            f"oof={float(r.prob):.6f}, checkpoint={pred_map[key]:.6f}."
+                        )
+
+        if n_seeds == 1:
+            fold_bindings = cand.get("fold_oof_bindings")
+            if not isinstance(fold_bindings, dict) or set(fold_bindings.keys()) != {f"fold_{f}" for f in expected_folds}:
+                raise click.ClickException(f"Candidate summary '{p}' missing complete fold_oof_bindings.")
+            for f in expected_folds:
+                fk = f"fold_{f}"
+                b = fold_bindings.get(fk)
+                fdf = candidate_oof[pd.to_numeric(candidate_oof["development_fold"], errors="coerce") == int(f)]
+                if (
+                    not isinstance(b, dict)
+                    or str(b.get("checkpoint_sha256") or "") != str(ck_hashes[fk])
+                    or str(b.get("oof_rows_sha256") or "") != compute_oof_fold_rows_sha256(fdf)
+                    or int(b.get("row_count", -1)) != len(fdf)
+                ):
+                    raise click.ClickException(f"Candidate summary '{p}' OOF-to-checkpoint binding mismatch for '{fk}'.")
+            if loaded_models_by_key:
+                _verify_oof_matches_checkpoints(candidate_oof, "")
+                cand["oof_checkpoint_inference_verified"] = True
+        else:
+            assert resolved_seed_sums is not None
+            seed_oofs: list[pd.DataFrame] = []
+            for s_entry in resolved_seed_sums:
+                s_val = int(s_entry["seed"])
+                s_oof = pd.read_parquet(Path(str(s_entry["oof_predictions_path"])))
+                s_bindings = s_entry.get("fold_oof_bindings")
+                if not isinstance(s_bindings, dict) or set(s_bindings.keys()) != {f"fold_{f}" for f in expected_folds}:
+                    raise click.ClickException(f"Candidate summary '{p}' seed {s_val} missing complete fold_oof_bindings.")
+                for f in expected_folds:
+                    fk = f"fold_{f}"
+                    s_ck_k = f"seed_{s_val}_fold_{f}"
+                    b = s_bindings.get(fk)
+                    fdf = s_oof[pd.to_numeric(s_oof["development_fold"], errors="coerce") == int(f)]
+                    if (
+                        not isinstance(b, dict)
+                        or str(b.get("checkpoint_sha256") or "") != str(ck_hashes[s_ck_k])
+                        or str(b.get("oof_rows_sha256") or "") != compute_oof_fold_rows_sha256(fdf)
+                        or int(b.get("row_count", -1)) != len(fdf)
+                    ):
+                        raise click.ClickException(
+                            f"Candidate summary '{p}' OOF-to-checkpoint binding mismatch for '{s_ck_k}'."
+                        )
+                if loaded_models_by_key:
+                    _verify_oof_matches_checkpoints(s_oof, f"seed_{s_val}_")
+                seed_oofs.append(s_oof[["instance_id", "target_id", "prob"]].assign(
+                    instance_id=lambda d: d["instance_id"].astype(str),
+                    target_id=lambda d: d["target_id"].astype(str),
+                ))
+            mean_seed_oof = pd.concat(seed_oofs, ignore_index=True).groupby(["instance_id", "target_id"], as_index=False)["prob"].mean()
+            chk_mean = candidate_oof[["instance_id", "target_id", "prob"]].merge(
+                mean_seed_oof.rename(columns={"prob": "seed_mean_prob"}),
+                on=["instance_id", "target_id"],
+                how="outer",
+                validate="one_to_one",
+            )
+            if chk_mean["prob"].isna().any() or chk_mean["seed_mean_prob"].isna().any() or not np.allclose(
+                chk_mean["prob"].to_numpy(dtype=np.float64),
+                chk_mean["seed_mean_prob"].to_numpy(dtype=np.float64),
+                rtol=1e-5,
+                atol=1e-5,
+            ):
+                raise click.ClickException(
+                    f"Candidate summary '{p}' ensemble OOF does not match the mean of verified per-seed OOF files."
+                )
+            if loaded_models_by_key:
+                cand["oof_checkpoint_inference_verified"] = True
+
         cand["checkpoint_artifacts"] = artifacts
         cand["oof_predictions_path"] = str(oof_path)
         candidates.append(cand)
@@ -2383,35 +2580,57 @@ def eval_locked_test_cmd(
         else (predictions.with_suffix(predictions.suffix + ".provenance.json") if predictions is not None else None)
     )
 
+    verified_infer_bundle: tuple[object, object, float, int] | None = None
+    if infer_from_checkpoint:
+        # Validate preprocessing artifact, checkpoint hash, release provenance, architecture,
+        # model_config, and state_dict compatibility BEFORE acquiring the irreversible one-shot lock.
+        computed_pp_fp = compute_preprocessing_fingerprint_from_config(preprocessing_config)
+        pp_text = preprocessing_config.read_text(encoding="utf-8")
+        pp_parsed = (
+            json.loads(pp_text)
+            if preprocessing_config.suffix.lower() == ".json"
+            else yaml.safe_load(pp_text)
+        )
+        if not isinstance(pp_parsed, dict) or not pp_parsed:
+            raise click.ClickException(f"Preprocessing config '{preprocessing_config}' must be a non-empty mapping.")
+        if str(permit.model_architecture or "") != str(model_family):
+            raise click.ClickException(
+                f"Requested --model-family={model_family!r} disagrees with permit.model_architecture={permit.model_architecture!r}."
+            )
+        try:
+            v_model, _, v_fcfg, v_wl, v_fwc = reconstruct_model_from_verified_checkpoint(
+                checkpoint,
+                expected_checkpoint_sha256=permit.model_checkpoint_sha256,
+                expected_dataset_release_id=info.run_id,
+                expected_dataset_manifest_sha256=info.manifest_sha256,
+                expected_dataset_schema_version=info.schema_version,
+                expected_architecture=str(permit.model_architecture),
+                expected_model_family=str(model_family),
+                expected_model_config_sha256=str(permit.model_config_sha256),
+                expected_preprocessing_config=pp_parsed,
+                expected_preprocessing_fingerprint=computed_pp_fp,
+            )
+        except (ModelContractError, FileNotFoundError) as exc:
+            raise click.ClickException(f"Locked-test checkpoint reconstruction failed before lock acquisition: {exc}") from None
+        verified_infer_bundle = (v_model, v_fcfg, v_wl, v_fwc)
+
     def _infer_locked_test() -> pd.DataFrame:
         import torch
 
-        state_dict, _ = _extract_checkpoint_state_and_provenance(checkpoint)
-        pp_raw = _load_yaml_dict_optional(preprocessing_config)
-        fcfg = _build_feature_config_from_dict(pp_raw, "ei_mfe" if model_family == "dscnn_student" else "log_mel", int(pp_raw.get("sample_rate_hz", 16000)), int(pp_raw.get("n_mels", 40)), 7500.0)
-        wl = float(pp_raw.get("window_length_s", 1.5))
-        fwc = int(pp_raw.get("fixed_window_count", 2))
-        if model_family == "dscnn_student":
-            model = build_dscnn_student(
-                n_mels=fcfg.n_mels,
-                width=int(pp_raw.get("width", 48)),
-                num_blocks=int(pp_raw.get("num_blocks", 3)),
-                pooling_mode=str(pp_raw.get("pooling_mode", "mean")),
-                dropout=float(pp_raw.get("dropout", 0.15)),
-            )
-        else:
-            model = build_task_trained_crnn_mil(
-                n_mels=fcfg.n_mels,
-                base_channels=int(pp_raw.get("base_channels", 32)),
-                rnn_hidden=int(pp_raw.get("rnn_hidden", 128)),
-                pooling_mode=str(pp_raw.get("pooling_mode", "mean")),
-                dropout=float(pp_raw.get("dropout", 0.25)),
-            )
-        model.load_state_dict(state_dict)
+        assert verified_infer_bundle is not None
+        model, fcfg, wl, fwc = verified_infer_bundle
         model.eval()
         ewi = reader.read_table("policy/evaluation_window_index.parquet")
         mf_lt = build_recording_target_manifest(reader, allowed_roles={"locked_test"})
-        bags, _ = build_recording_bags(ewi, window_length_s=wl, fixed_window_count=fwc, seed=202604, teacher_view=False, allowed_roles={"locked_test"}, sampling_strategy="uniform_stratified")
+        bags, _ = build_recording_bags(
+            ewi,
+            window_length_s=wl,
+            fixed_window_count=fwc,
+            seed=202604,
+            teacher_view=False,
+            allowed_roles={"locked_test"},
+            sampling_strategy="uniform_stratified",
+        )
         sr_col = "canonical_32k_path" if fcfg.sample_rate_hz == 32000 else "canonical_16k_path"
         sha_col = "canonical_32k_sha256" if fcfg.sample_rate_hz == 32000 else "canonical_16k_sha256"
         audio_meta = mf_lt[mf_lt["split_role"] == "locked_test"].drop_duplicates(subset=["instance_id"]).set_index("instance_id")
@@ -2423,12 +2642,15 @@ def eval_locked_test_cmd(
                 row = audio_meta.loc[bag.instance_id]
                 rel_p = str(row.get(sr_col) or "")
                 a_sha = str(row.get(sha_col) or "")
-                if not rel_p:
-                    continue
-                wave, sr = load_canonical_audio(reader.release_root, rel_p, expected_sr_hz=fcfg.sample_rate_hz, expected_sha256=a_sha or None)
+                if not rel_p or not a_sha:
+                    raise LockedTestGuardError(
+                        f"Locked-test instance '{bag.instance_id}' missing canonical audio path or SHA-256 ({sr_col})."
+                    )
+                wave, sr = load_canonical_audio(reader.release_root, rel_p, expected_sr_hz=fcfg.sample_rate_hz, expected_sha256=a_sha)
                 specs = [extract_features(wave[int(round(s_s * sr)) : int(round(e_s * sr))], fcfg) for s_s, e_s in zip(bag.start_s, bag.end_s)]
                 x = torch.tensor(np.stack(specs, axis=0), dtype=torch.float32).unsqueeze(0)
-                logits, _ = model(x)
+                valid_mask = torch.ones((1, len(specs)), dtype=torch.bool)
+                logits, _ = model(x, valid_mask=valid_mask)
                 probs = torch.sigmoid(logits).squeeze(0).cpu().numpy()
                 for c, tid in enumerate(DEFAULT_TARGETS):
                     rows.append({"instance_id": bag.instance_id, "target_id": tid, "prob": float(probs[c])})

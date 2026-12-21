@@ -10,10 +10,12 @@ import pandas as pd
 
 from biocase_training.distillation.oof_align import (
     OOFLeakageError,
+    _is_valid_sha256_hex,
     align_teacher_to_student_windows,
     audit_nested_oof_teacher_predictions,
     audit_oof_teacher_predictions,
     derive_expected_fit_groups_by_fold,
+    derive_expected_nested_fold_sets,
 )
 from biocase_training.evaluation.metrics import (
     evaluate_shortcut_gate,
@@ -38,6 +40,81 @@ from biocase_training.training.mil_runner import (
     run_multi_seed_mil_cv,
     train_single_fold_mil,
 )
+
+
+def compute_oof_fold_rows_sha256(oof_df: pd.DataFrame) -> str:
+    """Compute canonical content SHA-256 over OOF prediction rows for checkpoint-to-OOF binding."""
+    required = ["instance_id", "target_id", "split_group_id", "development_fold", "split_role", "y", "prob"]
+    missing = [c for c in required if c not in oof_df.columns]
+    if missing:
+        raise ValueError(f"OOF rows missing required columns for canonical hash: {missing}")
+    norm = oof_df[required].copy()
+    norm["instance_id"] = norm["instance_id"].astype(str)
+    norm["target_id"] = norm["target_id"].astype(str)
+    norm["split_group_id"] = norm["split_group_id"].astype(str)
+    norm["development_fold"] = pd.to_numeric(norm["development_fold"], errors="raise").astype(int)
+    norm["split_role"] = norm["split_role"].astype(str)
+    norm["y"] = pd.to_numeric(norm["y"], errors="raise").astype(int)
+    norm["prob"] = pd.to_numeric(norm["prob"], errors="raise").astype(float)
+    records = [
+        {
+            "instance_id": str(r.instance_id),
+            "target_id": str(r.target_id),
+            "split_group_id": str(r.split_group_id),
+            "development_fold": int(r.development_fold),
+            "split_role": str(r.split_role),
+            "y": int(r.y),
+            "prob": round(float(r.prob), 8),
+        }
+        for r in norm.sort_values(["instance_id", "target_id"]).itertuples(index=False)
+    ]
+    return sha256_json(records)
+
+
+def _verify_single_seed_fold_oof_bindings(
+    oof_df: pd.DataFrame,
+    fold_oof_bindings: Any,
+    checkpoint_hashes: dict[str, str],
+    expected_folds: list[int],
+    *,
+    context: str,
+) -> list[str]:
+    """Validate that every fold's OOF rows are cryptographically bound to a verified fold checkpoint."""
+    reasons: list[str] = []
+    if not isinstance(fold_oof_bindings, dict) or not fold_oof_bindings:
+        return [f"{context}:missing_fold_oof_bindings"]
+    expected_fold_keys = {f"fold_{int(f)}" for f in expected_folds}
+    if set(fold_oof_bindings.keys()) != expected_fold_keys:
+        return [f"{context}:incomplete_or_unexpected_fold_oof_bindings"]
+    if set(checkpoint_hashes.keys()) != expected_fold_keys:
+        return [f"{context}:checkpoint_keys_do_not_match_expected_folds"]
+    for fold in expected_folds:
+        fk = f"fold_{int(fold)}"
+        binding = fold_oof_bindings.get(fk)
+        if not isinstance(binding, dict):
+            reasons.append(f"{context}:invalid_fold_oof_binding:{fk}")
+            continue
+        bound_ckpt_sha = str(binding.get("checkpoint_sha256") or "")
+        expected_ckpt_sha = str(checkpoint_hashes.get(fk) or "")
+        if not _is_valid_sha256_hex(bound_ckpt_sha) or bound_ckpt_sha != expected_ckpt_sha:
+            reasons.append(f"{context}:fold_oof_checkpoint_sha_mismatch:{fk}")
+            continue
+        fold_df = oof_df[pd.to_numeric(oof_df["development_fold"], errors="coerce") == int(fold)]
+        if fold_df.empty:
+            reasons.append(f"{context}:fold_oof_empty:{fk}")
+            continue
+        try:
+            actual_rows_sha = compute_oof_fold_rows_sha256(fold_df)
+        except Exception:
+            reasons.append(f"{context}:fold_oof_rows_unhashable:{fk}")
+            continue
+        if str(binding.get("oof_rows_sha256") or "") != actual_rows_sha:
+            reasons.append(f"{context}:fold_oof_rows_sha_mismatch:{fk}")
+        if int(binding.get("row_count", -1)) != len(fold_df):
+            reasons.append(f"{context}:fold_oof_row_count_mismatch:{fk}")
+        if binding.get("fold") is not None and int(binding["fold"]) != int(fold):
+            reasons.append(f"{context}:fold_oof_fold_mismatch:{fk}")
+    return reasons
 
 
 def select_research_teacher(
@@ -140,6 +217,101 @@ def select_research_teacher(
                     reasons.append(f"checkpoint_artifact_missing:{artifact_key}")
                 elif sha256_file(artifact_path) != expected_hash or str(artifact.get("sha256")) != expected_hash:
                     reasons.append(f"checkpoint_artifact_hash_mismatch:{artifact_key}")
+                elif dataset_release_id is not None:
+                    try:
+                        import torch
+
+                        ck_payload = torch.load(str(artifact_path), map_location="cpu", weights_only=False)
+                        ck_meta = ck_payload.get("metadata") if isinstance(ck_payload, dict) else None
+                        if not isinstance(ck_meta, dict) or not isinstance(ck_payload.get("model_state_dict"), dict):
+                            reasons.append(f"checkpoint_missing_metadata_or_state:{artifact_key}")
+                        else:
+                            if (
+                                ck_meta.get("dataset_release_id") != dataset_release_id
+                                or ck_meta.get("dataset_manifest_sha256") != dataset_manifest_sha256
+                                or ck_meta.get("dataset_schema_version") != dataset_schema_version
+                                or ck_meta.get("model_family") != model_family
+                                or ck_meta.get("model_architecture", ck_meta.get("model_family")) != architecture
+                                or ck_meta.get("model_config") != model_config
+                                or ck_meta.get("preprocessing_config") != c.get("preprocessing_config")
+                                or ck_meta.get("outer_val_used_for_selection") is not False
+                            ):
+                                reasons.append(f"checkpoint_provenance_mismatch:{artifact_key}")
+                    except Exception:
+                        reasons.append(f"checkpoint_unreadable:{artifact_key}")
+
+        # Verify candidate OOF predictions are bound to verified fold checkpoints when provenance/OOF is provided
+        require_oof_binding = dataset_release_id is not None
+        oof_path_raw = c.get("oof_predictions_path")
+        oof_sha_raw = c.get("oof_predictions_sha256")
+        fold_oof_bindings = c.get("fold_oof_bindings")
+        if require_oof_binding or oof_path_raw is not None or oof_sha_raw is not None or fold_oof_bindings is not None:
+            if not oof_path_raw or not _is_valid_sha256_hex(oof_sha_raw):
+                reasons.append("missing_verifiable_oof_predictions_binding")
+            else:
+                oof_p = Path(str(oof_path_raw))
+                if not oof_p.is_file() or sha256_file(oof_p) != str(oof_sha_raw):
+                    reasons.append("oof_predictions_missing_or_hash_mismatch")
+                elif isinstance(checkpoint_hashes, dict):
+                    try:
+                        c_oof_df = pd.read_parquet(oof_p)
+                        c_folds = sorted(int(f) for f in c.get("folds", []))
+                        if not c_folds:
+                            reasons.append("missing_candidate_folds_for_oof_binding")
+                        elif n_seeds == 1:
+                            reasons.extend(
+                                _verify_single_seed_fold_oof_bindings(
+                                    c_oof_df,
+                                    fold_oof_bindings,
+                                    {str(k): str(v) for k, v in checkpoint_hashes.items()},
+                                    c_folds,
+                                    context="oof_binding",
+                                )
+                            )
+                        else:
+                            seed_sums = c.get("seed_summaries")
+                            if not isinstance(seed_sums, list) or len(seed_sums) != n_seeds:
+                                reasons.append("unverified_multi_seed_count_missing_seed_summaries")
+                            else:
+                                seen_ck_keys: set[str] = set()
+                                for s_sum in seed_sums:
+                                    if not isinstance(s_sum, dict) or s_sum.get("seed") is None:
+                                        reasons.append("invalid_seed_summary_entry")
+                                        continue
+                                    s_val = int(s_sum["seed"])
+                                    s_oof_p_raw = s_sum.get("oof_predictions_path")
+                                    s_oof_sha = str(s_sum.get("oof_predictions_sha256") or "")
+                                    if not s_oof_p_raw or not _is_valid_sha256_hex(s_oof_sha):
+                                        reasons.append(f"seed_oof_binding_missing:{s_val}")
+                                        continue
+                                    s_oof_p = Path(str(s_oof_p_raw))
+                                    if not s_oof_p.is_file() or sha256_file(s_oof_p) != s_oof_sha:
+                                        reasons.append(f"seed_oof_hash_mismatch:{s_val}")
+                                        continue
+                                    s_ck_map: dict[str, str] = {}
+                                    for fold in c_folds:
+                                        cand_k = f"seed_{s_val}_fold_{fold}"
+                                        if cand_k not in checkpoint_hashes:
+                                            reasons.append(f"seed_checkpoint_missing:{cand_k}")
+                                        else:
+                                            s_ck_map[f"fold_{fold}"] = str(checkpoint_hashes[cand_k])
+                                            seen_ck_keys.add(cand_k)
+                                    if len(s_ck_map) == len(c_folds):
+                                        reasons.extend(
+                                            _verify_single_seed_fold_oof_bindings(
+                                                pd.read_parquet(s_oof_p),
+                                                s_sum.get("fold_oof_bindings"),
+                                                s_ck_map,
+                                                c_folds,
+                                                context=f"seed_{s_val}",
+                                            )
+                                        )
+                                if seen_ck_keys != set(checkpoint_hashes.keys()):
+                                    reasons.append("unexpected_or_unbound_multi_seed_checkpoints")
+                    except Exception:
+                        reasons.append("oof_predictions_unreadable_for_binding")
+        if bool(c.get("oof_checkpoint_inference_verified") is False):
+            reasons.append("oof_checkpoint_inference_mismatch")
 
         support = c.get("support_summary")
         if not isinstance(support, dict):
@@ -175,9 +347,26 @@ def select_research_teacher(
             else:
                 reasons.append("missing_target_cohort_support")
 
+        within_passed = False
+        within = c.get("within_cohort_shortcut_comparison")
+        if isinstance(within, dict) and isinstance(within.get("paired_comparison"), dict):
+            recomputed_within_gate = evaluate_shortcut_gate(
+                within["paired_comparison"],
+                practical_delta_macro_ap=margin,
+                require_ci_lower_above_margin=req_ci,
+            )
+            within_passed = bool(recomputed_within_gate.get("passed", False))
+            if within.get("passed") is not None and bool(within.get("passed")) != within_passed:
+                reasons.append("within_cohort_shortcut_passed_flag_mismatch")
+        elif isinstance(within, dict) and within.get("status") == "ok" and bool(within.get("passed", False)):
+            if shortcut_policy is not None and shortcut_policy.require_within_cohort_check:
+                reasons.append("within_cohort_shortcut_missing_verifiable_paired_comparison")
+                within_passed = False
+            else:
+                within_passed = True
+
         if shortcut_policy is not None and shortcut_policy.require_within_cohort_check:
-            within = c.get("within_cohort_shortcut_comparison")
-            if not isinstance(within, dict) or within.get("status") != "ok" or not bool(within.get("passed", False)):
+            if not isinstance(within, dict) or within.get("status") != "ok" or not within_passed:
                 reasons.append("within_cohort_shortcut_check_missing_or_failed")
 
         outcome_set = set()
@@ -185,8 +374,7 @@ def select_research_teacher(
             outcome_set.add("shortcut_gate_failed")
         if shortcut_policy is not None:
             if shortcut_policy.require_within_cohort_check and (
-                not isinstance(c.get("within_cohort_shortcut_comparison"), dict)
-                or not bool(c["within_cohort_shortcut_comparison"].get("passed", False))
+                not isinstance(within, dict) or within.get("status") != "ok" or not within_passed
             ):
                 outcome_set.add("within_cohort_shortcut_failed")
             if any(reason.startswith("insufficient_cohort_support:") for reason in reasons):
@@ -201,6 +389,10 @@ def select_research_teacher(
             "architecture": architecture,
             "model_config": model_config if isinstance(model_config, dict) else {},
             "model_config_sha256": sha256_json(model_config) if isinstance(model_config, dict) else None,
+            "oof_predictions_path": c.get("oof_predictions_path"),
+            "oof_predictions_sha256": c.get("oof_predictions_sha256"),
+            "fold_oof_bindings": c.get("fold_oof_bindings"),
+            "oof_checkpoint_inference_verified": c.get("oof_checkpoint_inference_verified"),
             "checkpoint_hashes": checkpoint_hashes if isinstance(checkpoint_hashes, dict) else {},
             "checkpoint_identity_sha256": sha256_json(checkpoint_hashes) if isinstance(checkpoint_hashes, dict) else None,
             "checkpoint_artifacts": checkpoint_artifacts if isinstance(checkpoint_artifacts, dict) else {},
@@ -788,16 +980,23 @@ def generate_nested_teacher_oof_for_distillation(
         digest = str(checkpoint_hashes[key])
         if not artifact_path.is_file() or sha256_file(artifact_path) != digest or str(artifact.get("sha256")) != digest:
             raise OOFLeakageError(f"Phase 6 selected teacher checkpoint is missing or hash-mismatched for '{key}'.")
+    expected_nested = derive_expected_nested_fold_sets(split_assignments_df)
     outer_folds = sorted({int(b.development_fold) for b in samples if int(b.development_fold) >= 0})
     if len(outer_folds) < 3:
         raise ValueError(
             f"Nested teacher OOF distillation requires >= 3 development folds "
             f"(1 outer held-out + >= 2 inner folds); found {outer_folds}."
         )
+    if outer_folds != expected_nested["folds"]:
+        raise OOFLeakageError(
+            f"Nested OOF sample folds disagree with frozen split_assignments_df: "
+            f"samples={outer_folds}, frozen={expected_nested['folds']}."
+        )
 
     rows: list[dict[str, Any]] = []
     fit_groups_by_outer_inner: dict[str, dict[str, list[str]]] = {}
     head_shas_by_outer_inner: dict[str, dict[str, str]] = {}
+    head_checkpoints_by_outer_inner: dict[str, dict[str, dict[str, str]]] = {}
     audits_by_outer: dict[str, Any] = {}
 
     for outer_f in outer_folds:
@@ -806,11 +1005,26 @@ def generate_nested_teacher_oof_for_distillation(
         fg_inner: dict[int, set[str]] = {}
         fit_groups_by_outer_inner[str(outer_f)] = {}
         head_shas_by_outer_inner[str(outer_f)] = {}
+        head_checkpoints_by_outer_inner[str(outer_f)] = {}
         outer_rows: list[dict[str, Any]] = []
 
         for inner_f in inner_folds:
             tr_in = [b for b in outer_pool if int(b.development_fold) != inner_f]
             va_in = [b for b in outer_pool if int(b.development_fold) == inner_f]
+            expected_fit_groups = expected_nested["fit_groups_by_oi"][outer_f][inner_f]
+            expected_val_groups = expected_nested["val_groups_by_oi"][outer_f][inner_f]
+            expected_fit_ids = expected_nested["fit_instances_by_oi"][outer_f][inner_f]
+            expected_val_ids = expected_nested["val_instances_by_oi"][outer_f][inner_f]
+            if (
+                {str(b.instance_id) for b in tr_in} != expected_fit_ids
+                or {str(b.instance_id) for b in va_in} != expected_val_ids
+                or {str(b.split_group_id) for b in tr_in} != expected_fit_groups
+                or {str(b.split_group_id) for b in va_in} != expected_val_groups
+            ):
+                raise OOFLeakageError(
+                    f"Nested OOF sample split disagrees with independently reconstructed frozen assignments "
+                    f"for outer_fold={outer_f}, inner_fold={inner_f}."
+                )
             sub_dir = output_dir / f"outer_{outer_f}" / f"inner_{inner_f}"
             in_cfg = MILTrainConfig(
                 **{
@@ -837,14 +1051,12 @@ def generate_nested_teacher_oof_for_distillation(
                 )
             payload = torch.load(str(best_p), map_location="cpu", weights_only=False)
             ck_meta = payload.get("metadata") if isinstance(payload, dict) else None
-            if not isinstance(ck_meta, dict):
-                raise OOFLeakageError("Nested OOF inner checkpoint is missing metadata.")
-            expected_fit = {str(b.split_group_id) for b in tr_in}
-            expected_val = {str(b.split_group_id) for b in va_in}
+            if not isinstance(ck_meta, dict) or not isinstance(payload.get("model_state_dict"), dict):
+                raise OOFLeakageError("Nested OOF inner checkpoint is missing metadata or model_state_dict.")
             if (
                 int(ck_meta.get("held_out_fold", -1)) != inner_f
-                or set(map(str, ck_meta.get("train_split_groups", []))) != expected_fit
-                or set(map(str, ck_meta.get("val_split_groups", []))) != expected_val
+                or set(map(str, ck_meta.get("train_split_groups", []))) != expected_fit_groups
+                or set(map(str, ck_meta.get("val_split_groups", []))) != expected_val_groups
                 or ck_meta.get("outer_val_used_for_selection") is not False
             ):
                 raise OOFLeakageError(
@@ -854,8 +1066,8 @@ def generate_nested_teacher_oof_for_distillation(
             expected_data_hash = sha256_json(
                 {
                     "fold": int(inner_f),
-                    "train_ids": sorted(b.instance_id for b in tr_in),
-                    "val_ids": sorted(b.instance_id for b in va_in),
+                    "train_ids": sorted(expected_fit_ids),
+                    "val_ids": sorted(expected_val_ids),
                 }
             )
             if ck_meta.get("data_manifest_hash") != expected_data_hash:
@@ -867,8 +1079,11 @@ def generate_nested_teacher_oof_for_distillation(
                 or ck_meta.get("dataset_manifest_sha256") != base_cfg.dataset_manifest_sha256
                 or ck_meta.get("dataset_schema_version") != base_cfg.dataset_schema_version
                 or ck_meta.get("model_family") != base_cfg.model_family
+                or ck_meta.get("model_architecture", ck_meta.get("model_family")) != selected["architecture"]
                 or ck_meta.get("model_config") != base_cfg.model_config
                 or ck_meta.get("preprocessing_config") != base_cfg.preprocessing_config
+                or ck_meta.get("policy_versions_and_hashes") != dict(base_cfg.policy_versions_and_hashes)
+                or ck_meta.get("split_fold_protocol") != base_cfg.split_fold_protocol
             ):
                 raise OOFLeakageError(
                     f"Nested OOF checkpoint provenance/configuration mismatch for outer_fold={outer_f}, inner_fold={inner_f}."
@@ -881,9 +1096,13 @@ def generate_nested_teacher_oof_for_distillation(
                     f"Nested OOF prediction count mismatch for outer_fold={outer_f}, inner_fold={inner_f}."
                 )
 
-            fg_inner[inner_f] = set(tr_res["train_split_groups"])
-            fit_groups_by_outer_inner[str(outer_f)][str(inner_f)] = sorted(fg_inner[inner_f])
+            fg_inner[inner_f] = set(expected_fit_groups)
+            fit_groups_by_outer_inner[str(outer_f)][str(inner_f)] = sorted(expected_fit_groups)
             head_shas_by_outer_inner[str(outer_f)][str(inner_f)] = head_sha
+            head_checkpoints_by_outer_inner[str(outer_f)][str(inner_f)] = {
+                "path": str(best_p.resolve()),
+                "sha256": head_sha,
+            }
 
             for b, wp in zip(va_in, win_probs):
                 if wp is None:
@@ -951,6 +1170,7 @@ def generate_nested_teacher_oof_for_distillation(
         "unique_instances": int(nested_df["instance_id"].nunique()),
         "fit_groups_by_outer_inner": fit_groups_by_outer_inner,
         "fitted_head_sha256_by_outer_inner": head_shas_by_outer_inner,
+        "fitted_head_checkpoints_by_outer_inner": head_checkpoints_by_outer_inner,
         "audits_by_outer_fold": audits_by_outer,
     }
     atomic_write_json(output_dir / "nested_oof_teacher_audit.json", res)
@@ -1004,15 +1224,12 @@ def verify_nested_teacher_oof_artifact(
         raise OOFLeakageError("Nested OOF teacher predictions are empty.")
     if not {"window_id", "instance_id", "development_fold", "start_s", "end_s"}.issubset(expected_window_df.columns):
         raise OOFLeakageError("Expected development window index is missing exact window identity/timestamp columns.")
-    expected_outer_folds = sorted(
-        int(f)
-        for f in split_assignments_df.loc[
-            split_assignments_df["split_role"].astype(str).isin({"train", "validation"})
-            & (split_assignments_df.get("formal_use_status", pd.Series(["permitted"] * len(split_assignments_df))).astype(str) == "permitted")
-            & (split_assignments_df["development_fold"].astype(int) >= 0),
-            "development_fold",
-        ].unique()
-    )
+    expected_nested = derive_expected_nested_fold_sets(split_assignments_df)
+    expected_outer_folds = expected_nested["folds"]
+    if len(expected_outer_folds) < 3:
+        raise OOFLeakageError(
+            f"Nested OOF verification requires >= 3 frozen development folds; found {expected_outer_folds}."
+        )
     actual_outer_folds = sorted(int(f) for f in nested_df["outer_fold"].unique())
     if actual_outer_folds != expected_outer_folds:
         raise OOFLeakageError(
@@ -1027,22 +1244,82 @@ def verify_nested_teacher_oof_artifact(
     expected_window_df = expected_window_df.copy()
     expected_window_df["window_id"] = expected_window_df["window_id"].astype(str)
     expected_window_df["instance_id"] = expected_window_df["instance_id"].astype(str)
+    expected_window_df["development_fold"] = pd.to_numeric(expected_window_df["development_fold"], errors="coerce")
+    if expected_window_df["development_fold"].isna().any():
+        raise OOFLeakageError("Expected development window index contains invalid development_fold values.")
+    expected_window_df["development_fold"] = expected_window_df["development_fold"].astype(int)
+    if expected_window_df.duplicated(["window_id", "instance_id"]).any():
+        raise OOFLeakageError("Expected development window index contains duplicate (window_id, instance_id) rows.")
+    exp_starts = pd.to_numeric(expected_window_df["start_s"], errors="coerce").to_numpy(dtype=np.float64)
+    exp_ends = pd.to_numeric(expected_window_df["end_s"], errors="coerce").to_numpy(dtype=np.float64)
+    if not np.isfinite(exp_starts).all() or not np.isfinite(exp_ends).all() or bool((exp_ends <= exp_starts).any()):
+        raise OOFLeakageError("Expected development window index contains invalid non-finite or empty intervals.")
+    all_expected_dev_iids = set(expected_nested["filtered_df"]["instance_id"].astype(str))
+    win_df_iids = set(expected_window_df["instance_id"])
+    if win_df_iids != all_expected_dev_iids:
+        raise OOFLeakageError(
+            f"Expected development window index instance coverage disagrees with frozen split_assignments_df: "
+            f"missing={len(all_expected_dev_iids - win_df_iids)}, extra={len(win_df_iids - all_expected_dev_iids)}."
+        )
+
     fg_oi = audit.get("fit_groups_by_outer_inner")
-    if not isinstance(fg_oi, dict) or not fg_oi:
-        raise OOFLeakageError("Nested OOF audit missing fit_groups_by_outer_inner provenance.")
-    for outer_f in sorted(int(f) for f in nested_df["outer_fold"].unique()):
-        inner_map_raw = fg_oi.get(str(outer_f))
-        if not isinstance(inner_map_raw, dict) or not inner_map_raw:
-            raise OOFLeakageError(f"Nested OOF audit missing inner fit groups for outer_fold={outer_f}.")
+    if not isinstance(fg_oi, dict) or set(fg_oi.keys()) != {str(f) for f in expected_outer_folds}:
+        raise OOFLeakageError("Nested OOF audit missing or mismatched fit_groups_by_outer_inner provenance.")
+    head_shas_oi = audit.get("fitted_head_sha256_by_outer_inner")
+    if not isinstance(head_shas_oi, dict) or set(head_shas_oi.keys()) != {str(f) for f in expected_outer_folds}:
+        raise OOFLeakageError("Nested OOF audit missing or mismatched fitted_head_sha256_by_outer_inner provenance.")
+    head_ckpts_oi = audit.get("fitted_head_checkpoints_by_outer_inner")
+    if not isinstance(head_ckpts_oi, dict) or set(head_ckpts_oi.keys()) != {str(f) for f in expected_outer_folds}:
+        raise OOFLeakageError(
+            "Nested OOF audit missing or mismatched fitted_head_checkpoints_by_outer_inner provenance."
+        )
+
+    expected_teacher_sha = str(audit.get("teacher_checkpoint_sha256") or "")
+    if not _is_valid_sha256_hex(expected_teacher_sha):
+        raise OOFLeakageError("Nested OOF audit missing valid teacher_checkpoint_sha256 provenance.")
+
+    try:
+        import torch
+    except ImportError as exc:
+        raise OOFLeakageError("PyTorch is required to verify nested OOF inner-fold checkpoints.") from exc
+
+    audit_parent = Path(audit_report_path).resolve().parent
+    for outer_f in expected_outer_folds:
+        outer_key = str(outer_f)
+        inner_map_raw = fg_oi.get(outer_key)
+        inner_shas_raw = head_shas_oi.get(outer_key)
+        inner_ckpts_raw = head_ckpts_oi.get(outer_key)
+        expected_inner_folds = set(expected_outer_folds) - {outer_f}
+        expected_inner_keys = {str(f) for f in expected_inner_folds}
+        if not isinstance(inner_map_raw, dict) or set(inner_map_raw.keys()) != expected_inner_keys:
+            raise OOFLeakageError(f"Nested OOF fit-group records are incomplete or mismatched for outer_fold={outer_f}.")
+        if not isinstance(inner_shas_raw, dict) or set(inner_shas_raw.keys()) != expected_inner_keys:
+            raise OOFLeakageError(f"Nested OOF head SHA-256 records are incomplete or mismatched for outer_fold={outer_f}.")
+        if not isinstance(inner_ckpts_raw, dict) or set(inner_ckpts_raw.keys()) != expected_inner_keys:
+            raise OOFLeakageError(
+                f"Nested OOF inner checkpoint artifact bindings are incomplete or mismatched for outer_fold={outer_f}."
+            )
         inner_map = {int(k): {str(g) for g in v} for k, v in inner_map_raw.items()}
         audit_nested_oof_teacher_predictions(nested_df, split_assignments_df, outer_fold=outer_f, teacher_fit_groups_by_inner_fold=inner_map)
-        expected_inner_folds = set(expected_outer_folds) - {outer_f}
-        if set(inner_map) != expected_inner_folds:
-            raise OOFLeakageError(f"Nested OOF fit-group records are incomplete for outer_fold={outer_f}.")
-        for inner_f in expected_inner_folds:
+        for inner_f in sorted(expected_inner_folds):
+            inner_key = str(inner_f)
+            expected_fit_groups = expected_nested["fit_groups_by_oi"][outer_f][inner_f]
+            expected_val_groups = expected_nested["val_groups_by_oi"][outer_f][inner_f]
+            expected_fit_ids = expected_nested["fit_instances_by_oi"][outer_f][inner_f]
+            expected_val_ids = expected_nested["val_instances_by_oi"][outer_f][inner_f]
+            if inner_map[inner_f] != expected_fit_groups:
+                raise OOFLeakageError(
+                    f"Nested OOF fit groups disagree with independently reconstructed frozen assignments "
+                    f"for outer_fold={outer_f}, inner_fold={inner_f}."
+                )
             expected_windows = expected_window_df[
-                expected_window_df["development_fold"].astype(int) == inner_f
+                expected_window_df["development_fold"] == inner_f
             ][["window_id", "instance_id", "start_s", "end_s"]]
+            if set(expected_windows["instance_id"]) != expected_val_ids:
+                raise OOFLeakageError(
+                    f"Expected window index fold assignment disagrees with frozen split_assignments_df "
+                    f"for outer_fold={outer_f}, inner_fold={inner_f}."
+                )
             actual_windows = nested_df[
                 (nested_df["outer_fold"].astype(int) == outer_f)
                 & (nested_df["inner_fold"].astype(int) == inner_f)
@@ -1063,7 +1340,7 @@ def verify_nested_teacher_oof_artifact(
                 raise OOFLeakageError(
                     f"Nested OOF window timestamps mismatch for outer_fold={outer_f}, inner_fold={inner_f}."
                 )
-            exp_head_sha = str((audit.get("fitted_head_sha256_by_outer_inner") or {}).get(str(outer_f), {}).get(str(inner_f)) or "")
+            exp_head_sha = str(inner_shas_raw.get(inner_key) or "")
             actual_head_shas = set(
                 nested_df.loc[
                     (nested_df["outer_fold"].astype(int) == outer_f)
@@ -1071,13 +1348,72 @@ def verify_nested_teacher_oof_artifact(
                     "fitted_head_sha256",
                 ].astype(str)
             )
-            if not exp_head_sha or actual_head_shas != {exp_head_sha}:
+            if not _is_valid_sha256_hex(exp_head_sha) or actual_head_shas != {exp_head_sha}:
                 raise OOFLeakageError(
                     f"Nested OOF checkpoint hash mismatch for outer_fold={outer_f}, inner_fold={inner_f}."
                 )
+            ckpt_binding = inner_ckpts_raw.get(inner_key)
+            if not isinstance(ckpt_binding, dict) or not ckpt_binding.get("path"):
+                raise OOFLeakageError(
+                    f"Nested OOF inner checkpoint binding invalid for outer_fold={outer_f}, inner_fold={inner_f}."
+                )
+            ckpt_path = Path(str(ckpt_binding["path"]))
+            if not ckpt_path.is_absolute():
+                ckpt_path = (audit_parent / ckpt_path).resolve()
+            if not ckpt_path.is_file():
+                raise OOFLeakageError(
+                    f"Nested OOF inner checkpoint file missing for outer_fold={outer_f}, inner_fold={inner_f}: {ckpt_path}."
+                )
+            actual_file_sha = sha256_file(ckpt_path)
+            if actual_file_sha != exp_head_sha or str(ckpt_binding.get("sha256") or "") != exp_head_sha:
+                raise OOFLeakageError(
+                    f"Nested OOF inner checkpoint file SHA-256 mismatch for outer_fold={outer_f}, inner_fold={inner_f}: "
+                    f"expected={exp_head_sha!r}, actual={actual_file_sha!r}."
+                )
+            ck_payload = torch.load(str(ckpt_path), map_location="cpu", weights_only=False)
+            ck_meta = ck_payload.get("metadata") if isinstance(ck_payload, dict) else None
+            if not isinstance(ck_meta, dict) or not isinstance(ck_payload.get("model_state_dict"), dict):
+                raise OOFLeakageError(
+                    f"Nested OOF inner checkpoint missing metadata or state_dict for outer_fold={outer_f}, inner_fold={inner_f}."
+                )
+            expected_data_hash = sha256_json(
+                {
+                    "fold": int(inner_f),
+                    "train_ids": sorted(expected_fit_ids),
+                    "val_ids": sorted(expected_val_ids),
+                }
+            )
+            if (
+                int(ck_meta.get("held_out_fold", -1)) != inner_f
+                or ck_meta.get("outer_val_used_for_selection") is not False
+                or set(map(str, ck_meta.get("train_split_groups", []))) != expected_fit_groups
+                or set(map(str, ck_meta.get("val_split_groups", []))) != expected_val_groups
+                or ck_meta.get("data_manifest_hash") != expected_data_hash
+            ):
+                raise OOFLeakageError(
+                    f"Nested OOF inner checkpoint group/isolation metadata mismatch for outer_fold={outer_f}, inner_fold={inner_f}."
+                )
+            for meta_key, audit_key in (
+                ("dataset_release_id", "dataset_release_id"),
+                ("dataset_manifest_sha256", "dataset_manifest_sha256"),
+                ("dataset_schema_version", "dataset_schema_version"),
+                ("model_family", "model_family"),
+                ("model_config", "model_config"),
+                ("preprocessing_config", "preprocessing_config"),
+                ("policy_versions_and_hashes", "policy_versions_and_hashes"),
+                ("split_fold_protocol", "split_fold_protocol"),
+            ):
+                if audit.get(audit_key) is not None and ck_meta.get(meta_key) != audit.get(audit_key):
+                    raise OOFLeakageError(
+                        f"Nested OOF inner checkpoint {meta_key} mismatch for outer_fold={outer_f}, inner_fold={inner_f}."
+                    )
+            expected_arch = audit.get("teacher_architecture") or audit.get("architecture")
+            if expected_arch is not None and ck_meta.get("model_architecture", ck_meta.get("model_family")) != expected_arch:
+                raise OOFLeakageError(
+                    f"Nested OOF inner checkpoint architecture mismatch for outer_fold={outer_f}, inner_fold={inner_f}."
+                )
     teacher_shas = set(nested_df["teacher_checkpoint_sha256"].astype(str))
-    expected_teacher_sha = str(audit.get("teacher_checkpoint_sha256") or "")
-    if not expected_teacher_sha or teacher_shas != {expected_teacher_sha}:
+    if teacher_shas != {expected_teacher_sha}:
         raise OOFLeakageError("Nested OOF rows do not match the frozen Phase 6 teacher checkpoint identity.")
     return nested_df, audit
 

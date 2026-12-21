@@ -12,10 +12,9 @@ from biocase_training.audio.features import FingerprintedFeatureCache, compute_w
 from biocase_training.evaluation.metrics import (
     assert_locked_test_excluded,
     cluster_bootstrap_macro_ap,
-    compute_binary_target_metrics,
     compute_cohort_metrics,
+    compute_nested_oof_threshold_metrics,
     evaluate_full_and_candidate_clean,
-    select_oof_threshold,
 )
 from biocase_training.labels.policy import DEFAULT_TARGETS, PolicyBlockedError, TrainingLabelPolicy, derive_training_masks
 from biocase_training.models.interfaces import AudioEncoderAdapter, ModelContractError
@@ -185,17 +184,40 @@ def run_frozen_encoder_benchmark(
     if not zs_df.empty:
         zs_df.to_parquet(output_dir / "zero_shot_native_predictions.parquet", index=False)
         zs_per_t: dict[str, Any] = {}
+        zs_thresholds: dict[str, float] = {}
         zs_aps: list[float] = []
+        eval_modes: set[str] = set()
         for tid in sorted(zs_df["target_id"].unique()):
             tdf = zs_df[zs_df["target_id"] == tid]
-            th = select_oof_threshold(tdf["y"].to_numpy(), tdf["prob"].to_numpy(), split_roles=tdf["split_role"])
-            m = compute_binary_target_metrics(tdf["y"].to_numpy(), tdf["prob"].to_numpy(), threshold=th, n_groups=int(tdf["split_group_id"].nunique()))
+            elig_h = (
+                float(tdf["decoded_duration_s"].fillna(0.0).sum() / 3600.0)
+                if "decoded_duration_s" in tdf.columns
+                else None
+            )
+            m = compute_nested_oof_threshold_metrics(
+                tdf,
+                method=str(threshold_method),
+                n_groups=int(tdf["split_group_id"].nunique()),
+                eligible_hours=elig_h,
+            )
             zs_per_t[tid] = m
+            zs_thresholds[tid] = float(m["deployment_threshold"])
+            if m.get("status") == "ok":
+                eval_modes.add(str(m.get("threshold_eval_mode")))
             if m["average_precision"] is not None:
                 zs_aps.append(float(m["average_precision"]))
+        zs_eval_mode = (
+            "nested_out_of_fold"
+            if eval_modes == {"nested_out_of_fold"}
+            else (next(iter(eval_modes)) if len(eval_modes) == 1 else "unavailable_insufficient_folds")
+        )
         zs_summary = {
             "status": "ok",
             "is_zero_shot_native": True,
+            "threshold_method": str(threshold_method),
+            "threshold_eval_mode": zs_eval_mode,
+            "thresholds_oof": zs_thresholds,
+            "deployment_thresholds_oof": zs_thresholds,
             "macro_average_precision": round(float(np.mean(zs_aps)), 5) if zs_aps else None,
             "per_target": zs_per_t,
             "cluster_bootstrap": cluster_bootstrap_macro_ap(zs_df, prob_col="prob", replicates=bootstrap_replicates, seed=seed),

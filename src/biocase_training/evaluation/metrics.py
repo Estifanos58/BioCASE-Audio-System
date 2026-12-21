@@ -191,7 +191,18 @@ def compute_nested_oof_threshold_metrics(
         n_groups=n_groups,
         eligible_hours=eligible_hours,
     )
-    folds = sorted(int(f) for f in target_df[fold_col].unique()) if fold_col in target_df.columns else []
+    if fold_col in target_df.columns:
+        fold_num = pd.to_numeric(target_df[fold_col], errors="coerce")
+        if fold_num.isna().any() or not fold_num.eq(np.floor(fold_num)).all():
+            raise ValueError(f"Column '{fold_col}' must contain integer fold assignments.")
+        fold_vals = fold_num.to_numpy(dtype=np.int64)
+        if bool((fold_vals < 0).any()):
+            folds = []
+        else:
+            folds = sorted(int(f) for f in np.unique(fold_vals))
+    else:
+        fold_vals = np.array([], dtype=np.int64)
+        folds = []
     if len(folds) < 2 or base["status"] != "ok":
         if base["status"] == "ok":
             base.update(
@@ -216,10 +227,18 @@ def compute_nested_oof_threshold_metrics(
 
     nested_preds = np.zeros_like(y_all, dtype=np.int64)
     nested_ths: dict[str, float] = {}
-    fold_vals = target_df[fold_col].to_numpy(dtype=np.int64)
+    has_group_col = "split_group_id" in target_df.columns
     for f in folds:
         val_m = fold_vals == f
         tr_m = ~val_m
+        if has_group_col:
+            tr_groups = set(target_df.loc[tr_m, "split_group_id"].astype(str))
+            val_groups = set(target_df.loc[val_m, "split_group_id"].astype(str))
+            ov = tr_groups & val_groups
+            if ov:
+                raise ValueError(
+                    f"Threshold evaluation group leakage across fold {f}: {len(ov)} shared split_group_id(s)."
+                )
         th_f = select_oof_threshold(
             y_all[tr_m],
             p_all[tr_m],

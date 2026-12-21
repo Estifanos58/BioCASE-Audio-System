@@ -27,6 +27,11 @@ from biocase_training.labels.policy import (
     load_selection_policy,
     load_training_label_policy,
 )
+from biocase_training.models.interfaces import (
+    ModelContractError,
+    SUPPORTED_TRAINING_ARCHITECTURES,
+    validate_model_config_for_architecture,
+)
 from biocase_training.registry.run_registry import (
     atomic_write_json,
     atomic_write_text,
@@ -311,6 +316,16 @@ def verify_permit_against_artifacts(
     model_config = metadata.get("model_config")
     if not isinstance(model_config, dict) or sha256_json(model_config) != str(permit.model_config_sha256):
         raise LockedTestGuardError("Checkpoint model_config missing or SHA-256 does not match the permit.")
+    if "architecture" in model_config and str(model_config.get("architecture") or "") != architecture:
+        raise LockedTestGuardError(
+            f"Checkpoint model_config.architecture={model_config.get('architecture')!r} "
+            f"does not match checkpoint architecture={architecture!r}."
+        )
+    if architecture in SUPPORTED_TRAINING_ARCHITECTURES:
+        try:
+            validate_model_config_for_architecture(architecture, model_config)
+        except ModelContractError as exc:
+            raise LockedTestGuardError(f"Invalid locked-test checkpoint model_config: {exc}") from exc
     checkpoint_preprocessing = metadata.get("preprocessing_config")
     if not isinstance(checkpoint_preprocessing, dict) or sha256_json(checkpoint_preprocessing) != computed_pp_fp:
         raise LockedTestGuardError(

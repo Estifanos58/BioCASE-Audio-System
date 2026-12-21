@@ -26,6 +26,76 @@ class AlignedDistillationTarget:
     alignment_method: str = "overlap_weighted_mean"
 
 
+def _is_valid_sha256_hex(value: Any) -> bool:
+    s = str(value or "")
+    return len(s) == 64 and all(ch in "0123456789abcdef" for ch in s.lower())
+
+
+def derive_expected_nested_fold_sets(
+    split_assignments_df: pd.DataFrame,
+    allowed_roles: set[str] | None = None,
+) -> dict[str, Any]:
+    """Independently reconstruct expected outer/inner fit and validation sets from frozen Dataset v1 folds.
+
+    Strictly excludes `locked_test`, `excluded`, and non-permitted rows (when `formal_use_status` is present).
+    """
+    required = {"instance_id", "split_group_id", "split_role", "development_fold"}
+    missing = [c for c in required if c not in split_assignments_df.columns]
+    if missing:
+        raise ValueError(f"split_assignments_df missing required columns to derive nested fold sets: {missing}")
+    roles = set(allowed_roles or {"train", "validation"}) - {"locked_test", "excluded"}
+    df = split_assignments_df[split_assignments_df["split_role"].astype(str).isin(roles)].copy()
+    if "formal_use_status" in df.columns:
+        df = df[df["formal_use_status"].astype(str) == "permitted"].copy()
+    fold_num = pd.to_numeric(df["development_fold"], errors="coerce")
+    if fold_num.isna().any() or not fold_num.eq(np.floor(fold_num)).all():
+        raise ValueError("split_assignments_df contains non-integer or missing development_fold values.")
+    df["development_fold"] = fold_num.astype(int)
+    df = df[df["development_fold"] >= 0].copy()
+    df["instance_id"] = df["instance_id"].astype(str)
+    df["split_group_id"] = df["split_group_id"].astype(str)
+    if df["instance_id"].duplicated().any():
+        raise OOFLeakageError("split_assignments_df contains duplicate permitted development instance_id rows.")
+
+    folds = sorted(int(f) for f in df["development_fold"].unique())
+    instances_by_fold: dict[int, set[str]] = {}
+    groups_by_fold: dict[int, set[str]] = {}
+    for f in folds:
+        f_rows = df[df["development_fold"] == f]
+        instances_by_fold[f] = set(f_rows["instance_id"])
+        groups_by_fold[f] = set(f_rows["split_group_id"])
+
+    fit_groups_by_oi: dict[int, dict[int, set[str]]] = {}
+    val_groups_by_oi: dict[int, dict[int, set[str]]] = {}
+    fit_instances_by_oi: dict[int, dict[int, set[str]]] = {}
+    val_instances_by_oi: dict[int, dict[int, set[str]]] = {}
+    for outer_f in folds:
+        fit_groups_by_oi[outer_f] = {}
+        val_groups_by_oi[outer_f] = {}
+        fit_instances_by_oi[outer_f] = {}
+        val_instances_by_oi[outer_f] = {}
+        for inner_f in folds:
+            if inner_f == outer_f:
+                continue
+            fit_rows = df[(df["development_fold"] != outer_f) & (df["development_fold"] != inner_f)]
+            val_rows = df[df["development_fold"] == inner_f]
+            fit_groups_by_oi[outer_f][inner_f] = set(fit_rows["split_group_id"])
+            val_groups_by_oi[outer_f][inner_f] = set(val_rows["split_group_id"])
+            fit_instances_by_oi[outer_f][inner_f] = set(fit_rows["instance_id"])
+            val_instances_by_oi[outer_f][inner_f] = set(val_rows["instance_id"])
+
+    return {
+        "filtered_df": df,
+        "folds": folds,
+        "instances_by_fold": instances_by_fold,
+        "groups_by_fold": groups_by_fold,
+        "fit_groups_by_oi": fit_groups_by_oi,
+        "val_groups_by_oi": val_groups_by_oi,
+        "fit_instances_by_oi": fit_instances_by_oi,
+        "val_instances_by_oi": val_instances_by_oi,
+    }
+
+
 def derive_expected_fit_groups_by_fold(
     split_assignments_df: pd.DataFrame,
     allowed_roles: set[str] | None = None,
@@ -345,9 +415,14 @@ def audit_nested_oof_teacher_predictions(
                 f"missing={len(expected_instances - actual_instances)}, extra={len(actual_instances - expected_instances)}."
             )
         head_shas = set(sub.loc[sub["inner_fold"].astype(int) == int(inner_f), "fitted_head_sha256"].astype(str))
-        if len(head_shas) != 1 or any(len(h) != 64 for h in head_shas):
+        if len(head_shas) != 1 or any(not _is_valid_sha256_hex(h) for h in head_shas):
             raise OOFLeakageError(
-                f"Nested OOF inner fold {inner_f} must bind exactly one SHA-256 checkpoint identity."
+                f"Nested OOF inner fold {inner_f} must bind exactly one valid SHA-256 checkpoint identity."
+            )
+        teacher_shas = set(sub.loc[sub["inner_fold"].astype(int) == int(inner_f), "teacher_checkpoint_sha256"].astype(str))
+        if len(teacher_shas) != 1 or any(not _is_valid_sha256_hex(h) for h in teacher_shas):
+            raise OOFLeakageError(
+                f"Nested OOF inner fold {inner_f} must bind exactly one valid teacher_checkpoint_sha256."
             )
 
     for r in joined.itertuples(index=False):
