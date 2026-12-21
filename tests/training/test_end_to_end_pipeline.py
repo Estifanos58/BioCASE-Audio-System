@@ -1302,6 +1302,8 @@ def test_run_manifest_completeness_on_export_and_registry(tmp_path: Path) -> Non
         ),
         encoding="utf-8",
     )
+    rel = _make_synthetic_release(tmp_path / "rel_exp")
+    info = DatasetV1Reader(rel).preflight(verify_all_audio_checksums=False)
     stu = build_dscnn_student(n_mels=16, width=8, num_blocks=1)
     ckpt_p = tmp_path / "stu.pt"
     torch.save(
@@ -1310,9 +1312,9 @@ def test_run_manifest_completeness_on_export_and_registry(tmp_path: Path) -> Non
             "best_epoch": 2,
             "model_state_dict": stu.state_dict(),
             "metadata": {
-                "dataset_release_id": "run_20261220T071549Z",
-                "dataset_manifest_sha256": "a" * 64,
-                "dataset_schema_version": "1.4",
+                "dataset_release_id": info.run_id,
+                "dataset_manifest_sha256": info.manifest_sha256,
+                "dataset_schema_version": info.schema_version,
                 "split_fold_protocol": "option_a_five_fold_combined_train_validation",
                 "policy_versions_and_hashes": {"training_label_policy": "b" * 64},
                 "preprocessing_config": {"feature_type": "ei_mfe", "sample_rate_hz": 16000, "n_mels": 16},
@@ -1327,7 +1329,19 @@ def test_run_manifest_completeness_on_export_and_registry(tmp_path: Path) -> Non
     out_dir = tmp_path / "dep_out"
     res = CliRunner().invoke(
         main,
-        ["export-student", "--student-config", str(cfg_p), "--checkpoint", str(ckpt_p), "--mode", "host-proxy", "--output-dir", str(out_dir)],
+        [
+            "export-student",
+            "--release-root",
+            str(rel),
+            "--student-config",
+            str(cfg_p),
+            "--checkpoint",
+            str(ckpt_p),
+            "--mode",
+            "host-proxy",
+            "--output-dir",
+            str(out_dir),
+        ],
     )
     assert res.exit_code == 0, res.output
     idx_p = out_dir / "registry" / "registry_index.jsonl"
@@ -1351,19 +1365,21 @@ def test_run_manifest_completeness_on_export_and_registry(tmp_path: Path) -> Non
         "metrics",
     ):
         assert man.get(key), f"Missing RunManifest field: {key}"
-    assert man["dataset_release_id"] == "run_20261220T071549Z"
-    assert man["dataset_manifest_sha256"] == "a" * 64
-    assert man["dataset_schema_version"] == "1.4"
+    assert man["dataset_release_id"] == info.run_id
+    assert man["dataset_manifest_sha256"] == info.manifest_sha256
+    assert man["dataset_schema_version"] == info.schema_version
     assert man["split_fold_protocol"] == "option_a_five_fold_combined_train_validation"
     assert man["policy_versions_and_hashes"] == {"training_label_policy": "b" * 64}
     assert man["training_hyperparameters"]["source_teacher_oof_sha256"] == "d" * 64
     assert "source_checkpoint" in man["input_manifest_hashes"]
     assert "student_config" in man["input_manifest_hashes"]
+    for table_rel in info.verified_table_checksums:
+        assert table_rel in man["input_manifest_hashes"]
     assert man["metrics"]["esp32_deployable"] is False
     assert "host_proxy_measurement_report.json" in man["output_artifact_hashes"]
     rep_json = json.loads((out_dir / "host_proxy_measurement_report.json").read_text(encoding="utf-8"))
     assert rep_json["source_checkpoint_sha256"] == sha256_file(ckpt_p)
-    assert rep_json["dataset_provenance"]["dataset_manifest_sha256"] == "a" * 64
+    assert rep_json["dataset_provenance"]["dataset_manifest_sha256"] == info.manifest_sha256
 
 
 def test_crnn_and_dscnn_padded_windows_isolated_in_train_and_eval(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1732,12 +1748,74 @@ def test_phase_6_requires_release_provenance_and_phase_9_rejects_unprovenanced_c
     r_miss = runner.invoke(main, ["select-teacher", "--policy-dir", str(pdir), "--candidate-summary", str(sa), "--output-dir", str(tmp_path / "t_miss")])
     assert r_miss.exit_code != 0
 
-    # Phase 6 with mismatched candidate manifest hash MUST fail
-    sbad = tmp_path / "cand_bad" / "benchmark_summary.json"
-    sbad.parent.mkdir()
-    sbad.write_text(json.dumps({"experiment_id": "bad", "dataset_manifest_sha256": "0" * 64}), encoding="utf-8")
-    r_bad = runner.invoke(main, ["select-teacher", "--release-root", str(rel), "--policy-dir", str(pdir), "--candidate-summary", str(sbad), "--output-dir", str(tmp_path / "t_bad")])
-    assert r_bad.exit_code != 0
+    base_cand = {
+        "experiment_id": "bad_cand",
+        "macro_average_precision": 0.90,
+        "n_seeds": 1,
+        "dataset_release_id": info.run_id,
+        "dataset_manifest_sha256": info.manifest_sha256,
+        "dataset_schema_version": info.schema_version,
+        "shortcut_comparison": {"status": "ok", "delta_ci_low": 0.10, "delta_macro_ap_mean": 0.15},
+    }
+    bad_cases: list[tuple[str, dict]] = [
+        ("missing_all", {k: v for k, v in base_cand.items() if k not in {"dataset_release_id", "dataset_manifest_sha256", "dataset_schema_version"}}),
+        ("missing_release_id", {k: v for k, v in base_cand.items() if k != "dataset_release_id"}),
+        ("missing_manifest_sha", {k: v for k, v in base_cand.items() if k != "dataset_manifest_sha256"}),
+        ("missing_schema_ver", {k: v for k, v in base_cand.items() if k != "dataset_schema_version"}),
+        ("placeholder_release_id", {**base_cand, "dataset_release_id": "not_applicable"}),
+        ("placeholder_manifest_sha", {**base_cand, "dataset_manifest_sha256": "summary_inputs_only"}),
+        ("placeholder_schema_ver", {**base_cand, "dataset_schema_version": "unspecified"}),
+        ("mismatch_release_id", {**base_cand, "dataset_release_id": "wrong_run"}),
+        ("mismatch_manifest_sha", {**base_cand, "dataset_manifest_sha256": "0" * 64}),
+        ("mismatch_schema_ver", {**base_cand, "dataset_schema_version": "9.9"}),
+    ]
+    for case_name, payload in bad_cases:
+        sbad = tmp_path / f"cand_{case_name}" / "benchmark_summary.json"
+        sbad.parent.mkdir()
+        sbad.write_text(json.dumps(payload), encoding="utf-8")
+        r_bad = runner.invoke(
+            main,
+            ["select-teacher", "--release-root", str(rel), "--policy-dir", str(pdir), "--candidate-summary", str(sbad), "--output-dir", str(tmp_path / f"t_{case_name}")],
+        )
+        assert r_bad.exit_code != 0, f"Expected failure for Phase 6 case '{case_name}', got exit_code=0"
+        assert not (tmp_path / f"t_{case_name}" / "teacher_freeze.json").exists()
+
+    # Mixing one valid candidate with one unverified candidate MUST still fail closed
+    s_unver = tmp_path / "cand_unver" / "benchmark_summary.json"
+    s_unver.parent.mkdir()
+    s_unver.write_text(
+        json.dumps({k: v for k, v in base_cand.items() if k not in {"dataset_release_id", "dataset_manifest_sha256", "dataset_schema_version"}}),
+        encoding="utf-8",
+    )
+    r_mix = runner.invoke(
+        main,
+        ["select-teacher", "--release-root", str(rel), "--policy-dir", str(pdir), "--candidate-summary", str(sa), "--candidate-summary", str(s_unver), "--output-dir", str(tmp_path / "t_mix")],
+    )
+    assert r_mix.exit_code != 0
+    assert not (tmp_path / "t_mix" / "teacher_freeze.json").exists()
+
+    # Direct select_research_teacher with release provenance MUST also reject unverified / mismatched candidates
+    from biocase_training.labels.policy import load_selection_policy
+
+    selp_obj, _ = load_selection_policy(pdir / "selection_policy.yaml", require_approved=True)
+    with pytest.raises(ValueError, match="requires real Dataset v1 release provenance"):
+        select_research_teacher(
+            [{"experiment_id": "unverified", "macro_average_precision": 0.9, "n_seeds": 1}],
+            selp_obj,
+            tmp_path / "t_direct_unver",
+            dataset_release_id=info.run_id,
+            dataset_manifest_sha256=info.manifest_sha256,
+            dataset_schema_version=info.schema_version,
+        )
+    with pytest.raises(ValueError, match="provenance mismatch"):
+        select_research_teacher(
+            [{**base_cand, "dataset_manifest_sha256": "0" * 64}],
+            selp_obj,
+            tmp_path / "t_direct_mismatch",
+            dataset_release_id=info.run_id,
+            dataset_manifest_sha256=info.manifest_sha256,
+            dataset_schema_version=info.schema_version,
+        )
 
     # Phase 6 with real release root & duplicate basenames succeeds with complete provenance
     t_out = tmp_path / "t_ok"
@@ -1751,6 +1829,10 @@ def test_phase_6_requires_release_provenance_and_phase_9_rejects_unprovenanced_c
     assert freeze["dataset_manifest_sha256"] == info.manifest_sha256
     assert freeze["dataset_schema_version"] == info.schema_version
     assert len(freeze["candidate_sources"]) == 2
+    for cs in freeze["candidate_sources"]:
+        assert cs["dataset_release_id"] == info.run_id
+        assert cs["dataset_manifest_sha256"] == info.manifest_sha256
+        assert cs["dataset_schema_version"] == info.schema_version
     idx_entry = json.loads((t_out / "registry" / "registry_index.jsonl").read_text(encoding="utf-8").splitlines()[-1])
     man = json.loads((t_out / "registry" / idx_entry["manifest_path"]).read_text(encoding="utf-8"))
     assert man["dataset_release_id"] == info.run_id
@@ -1760,7 +1842,7 @@ def test_phase_6_requires_release_provenance_and_phase_9_rejects_unprovenanced_c
     assert "candidate_summary/cand_b/benchmark_summary.json" in man["input_manifest_hashes"]
     assert set(man["output_artifact_hashes"].keys()) == {"teacher_freeze.json", "teacher_selection_report.md"}
 
-    # Phase 9 rejects raw state_dict, placeholder provenance, and mismatched --release-root
+    # Phase 9 requires --release-root and rejects missing, placeholder, and mismatched checkpoint provenance
     cfg_p = tmp_path / "student.yaml"
     cfg_p.write_text(
         yaml.safe_dump(
@@ -1783,55 +1865,62 @@ def test_phase_6_requires_release_provenance_and_phase_9_rejects_unprovenanced_c
         encoding="utf-8",
     )
     stu = build_dscnn_student(n_mels=16, width=8, num_blocks=1)
+    good_meta = {
+        "dataset_release_id": info.run_id,
+        "dataset_manifest_sha256": info.manifest_sha256,
+        "dataset_schema_version": info.schema_version,
+        "split_fold_protocol": "option_a_five_fold_combined_train_validation",
+    }
+    good_ck = tmp_path / "good.pt"
+    torch.save({"model_state_dict": stu.state_dict(), "metadata": good_meta}, str(good_ck))
+
+    # Mandatory --release-root in BOTH host-proxy and esp32 modes
+    for mode_name in ("host-proxy", "esp32"):
+        r_no_rel = runner.invoke(main, ["export-student", "--student-config", str(cfg_p), "--checkpoint", str(good_ck), "--mode", mode_name, "--output-dir", str(tmp_path / f"e_norel_{mode_name}")])
+        assert r_no_rel.exit_code != 0
+        assert "--release-root" in r_no_rel.output
+
+    # Raw state_dict without metadata (even with --release-root)
     raw_ck = tmp_path / "raw.pt"
     torch.save(stu.state_dict(), str(raw_ck))
-    assert runner.invoke(main, ["export-student", "--student-config", str(cfg_p), "--checkpoint", str(raw_ck), "--mode", "host-proxy", "--output-dir", str(tmp_path / "e_raw")]).exit_code != 0
+    assert runner.invoke(main, ["export-student", "--release-root", str(rel), "--student-config", str(cfg_p), "--checkpoint", str(raw_ck), "--mode", "host-proxy", "--output-dir", str(tmp_path / "e_raw")]).exit_code != 0
 
-    ph_ck = tmp_path / "ph.pt"
-    torch.save(
-        {
-            "model_state_dict": stu.state_dict(),
-            "metadata": {
-                "dataset_release_id": "not_applicable",
-                "dataset_manifest_sha256": info.manifest_sha256,
-                "dataset_schema_version": info.schema_version,
-                "split_fold_protocol": "option_a",
-            },
-        },
-        str(ph_ck),
-    )
-    assert runner.invoke(main, ["export-student", "--student-config", str(cfg_p), "--checkpoint", str(ph_ck), "--mode", "host-proxy", "--output-dir", str(tmp_path / "e_ph")]).exit_code != 0
+    bad_ck_cases: list[tuple[str, dict]] = [
+        ("missing_all", {"split_fold_protocol": "option_a"}),
+        ("missing_release_id", {k: v for k, v in good_meta.items() if k != "dataset_release_id"}),
+        ("missing_manifest_sha", {k: v for k, v in good_meta.items() if k != "dataset_manifest_sha256"}),
+        ("missing_schema_ver", {k: v for k, v in good_meta.items() if k != "dataset_schema_version"}),
+        ("placeholder_release_id", {**good_meta, "dataset_release_id": "not_applicable"}),
+        ("placeholder_manifest_sha", {**good_meta, "dataset_manifest_sha256": "unspecified"}),
+        ("placeholder_schema_ver", {**good_meta, "dataset_schema_version": ""}),
+        ("mismatch_release_id", {**good_meta, "dataset_release_id": "other_run"}),
+        ("mismatch_manifest_sha", {**good_meta, "dataset_manifest_sha256": "0" * 64}),
+        ("mismatch_schema_ver", {**good_meta, "dataset_schema_version": "9.9"}),
+    ]
+    for case_name, meta_dict in bad_ck_cases:
+        ck_bad = tmp_path / f"ck_{case_name}.pt"
+        torch.save({"model_state_dict": stu.state_dict(), "metadata": meta_dict}, str(ck_bad))
+        out_bad = tmp_path / f"e_{case_name}"
+        r_ck_bad = runner.invoke(main, ["export-student", "--release-root", str(rel), "--student-config", str(cfg_p), "--checkpoint", str(ck_bad), "--mode", "host-proxy", "--output-dir", str(out_bad)])
+        assert r_ck_bad.exit_code != 0, f"Expected failure for Phase 9 case '{case_name}', got exit_code=0"
+        assert not (out_bad / "host_proxy_measurement_report.json").exists()
 
-    bad_rel_ck = tmp_path / "bad_rel.pt"
-    torch.save(
-        {
-            "model_state_dict": stu.state_dict(),
-            "metadata": {
-                "dataset_release_id": "other_run",
-                "dataset_manifest_sha256": info.manifest_sha256,
-                "dataset_schema_version": info.schema_version,
-                "split_fold_protocol": "option_a",
-            },
-        },
-        str(bad_rel_ck),
-    )
-    assert runner.invoke(main, ["export-student", "--student-config", str(cfg_p), "--checkpoint", str(bad_rel_ck), "--release-root", str(rel), "--mode", "host-proxy", "--output-dir", str(tmp_path / "e_badrel")]).exit_code != 0
+    # In esp32 mode, provenance mismatch MUST fail before reaching HardwareGateBlockedError
+    ck_mis = tmp_path / "ck_esp32_mismatch.pt"
+    torch.save({"model_state_dict": stu.state_dict(), "metadata": {**good_meta, "dataset_manifest_sha256": "0" * 64}}, str(ck_mis))
+    r_esp_bad = runner.invoke(main, ["export-student", "--release-root", str(rel), "--student-config", str(cfg_p), "--checkpoint", str(ck_mis), "--mode", "esp32", "--output-dir", str(tmp_path / "e_esp_bad")])
+    assert r_esp_bad.exit_code != 0
+    assert "disagrees with --release-root" in r_esp_bad.output
 
-    good_ck = tmp_path / "good.pt"
-    torch.save(
-        {
-            "model_state_dict": stu.state_dict(),
-            "metadata": {
-                "dataset_release_id": info.run_id,
-                "dataset_manifest_sha256": info.manifest_sha256,
-                "dataset_schema_version": info.schema_version,
-                "split_fold_protocol": "option_a_five_fold_combined_train_validation",
-            },
-        },
-        str(good_ck),
-    )
-    r_exp = runner.invoke(main, ["export-student", "--student-config", str(cfg_p), "--checkpoint", str(good_ck), "--release-root", str(rel), "--mode", "host-proxy", "--output-dir", str(tmp_path / "e_good")])
+    r_exp = runner.invoke(main, ["export-student", "--release-root", str(rel), "--student-config", str(cfg_p), "--checkpoint", str(good_ck), "--mode", "host-proxy", "--output-dir", str(tmp_path / "e_good")])
     assert r_exp.exit_code == 0, r_exp.output
+    exp_idx = json.loads((tmp_path / "e_good" / "registry" / "registry_index.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    exp_man = json.loads((tmp_path / "e_good" / "registry" / exp_idx["manifest_path"]).read_text(encoding="utf-8"))
+    assert exp_man["dataset_release_id"] == info.run_id
+    assert exp_man["dataset_manifest_sha256"] == info.manifest_sha256
+    assert exp_man["dataset_schema_version"] == info.schema_version
+    for table_rel in info.verified_table_checksums:
+        assert table_rel in exp_man["input_manifest_hashes"]
 
 
 def test_phase_0_1_1_5_run_manifests_complete_and_hashed(tmp_path: Path) -> None:

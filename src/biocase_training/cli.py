@@ -921,20 +921,28 @@ def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Pa
     summary_hashes = _disambiguated_input_hashes(summaries)
     for (s_key, s_sha), p in zip(summary_hashes.items(), summaries):
         cand = json.loads(p.read_text(encoding="utf-8"))
-        c_sha = cand.get("dataset_manifest_sha256")
-        if c_sha is not None and str(c_sha) != str(info.manifest_sha256):
-            raise click.ClickException(
-                f"Candidate summary '{p}' dataset_manifest_sha256 mismatch: summary={c_sha!r}, release={info.manifest_sha256!r}."
+        if not isinstance(cand, dict):
+            raise click.ClickException(f"Candidate summary '{p}' must be a JSON object.")
+        try:
+            c_rel, c_sha, c_sch = validate_dataset_provenance(
+                cand.get("dataset_release_id"),
+                cand.get("dataset_manifest_sha256"),
+                cand.get("dataset_schema_version"),
+                context=f"Candidate summary '{p}'",
             )
-        c_rel = cand.get("dataset_release_id")
-        if c_rel is not None and str(c_rel) != str(info.run_id):
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from None
+        mismatches: list[str] = []
+        if c_rel != str(info.run_id):
+            mismatches.append(f"dataset_release_id={c_rel!r} != {info.run_id!r}")
+        if c_sha != str(info.manifest_sha256):
+            mismatches.append(f"dataset_manifest_sha256={c_sha!r} != {info.manifest_sha256!r}")
+        if c_sch != str(info.schema_version):
+            mismatches.append(f"dataset_schema_version={c_sch!r} != {info.schema_version!r}")
+        if mismatches:
             raise click.ClickException(
-                f"Candidate summary '{p}' dataset_release_id mismatch: summary={c_rel!r}, release={info.run_id!r}."
-            )
-        c_sch = cand.get("dataset_schema_version")
-        if c_sch is not None and str(c_sch) != str(info.schema_version):
-            raise click.ClickException(
-                f"Candidate summary '{p}' dataset_schema_version mismatch: summary={c_sch!r}, release={info.schema_version!r}."
+                f"Candidate summary '{p}' Dataset v1 provenance mismatch against release '{release_root}': "
+                + "; ".join(mismatches)
             )
         candidates.append(cand)
         candidate_sources.append(
@@ -942,6 +950,9 @@ def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Pa
                 "experiment_id": str(cand.get("experiment_id") or cand.get("model_name") or "unknown"),
                 "path": s_key,
                 "sha256": s_sha,
+                "dataset_release_id": c_rel,
+                "dataset_manifest_sha256": c_sha,
+                "dataset_schema_version": c_sch,
             }
         )
 
@@ -1304,36 +1315,34 @@ def train_student_cmd(
 @main.command("export-student")
 @click.option("--student-config", type=click.Path(path_type=Path), default=Path("configs/training/student.yaml"))
 @click.option("--checkpoint", type=click.Path(path_type=Path), required=True)
-@click.option("--release-root", type=click.Path(path_type=Path), default=None, help="Optional Dataset v1 release root to verify checkpoint provenance against.")
+@click.option("--release-root", type=click.Path(path_type=Path), required=True, help="Dataset v1 release root required to verify checkpoint provenance.")
 @click.option("--mode", type=click.Choice(["esp32", "host-proxy"]), default="esp32", help="'esp32' gates real TFLite Micro INT8 export; 'host-proxy' runs non-ESP32 PyTorch dynamic INT8 Linear check.")
 @click.option("--output-dir", type=click.Path(path_type=Path), default=Path("reports/model_training/deployment"))
-def export_student_cmd(student_config: Path, checkpoint: Path, release_root: Path | None, mode: str, output_dir: Path) -> None:
+def export_student_cmd(student_config: Path, checkpoint: Path, release_root: Path, mode: str, output_dir: Path) -> None:
     """Phase 9: Hardware-gated ESP32 TFLite INT8 export or clearly labeled host-only dynamic INT8 proxy."""
     import torch
 
-    if release_root is not None:
-        assert_output_outside_release(output_dir, release_root)
+    assert_output_outside_release(output_dir, release_root)
     raw = yaml.safe_load(student_config.read_text(encoding="utf-8"))
     spec = HardwareDecisionSpec(**raw.get("hardware_decision", {}))
     spec.validate()
     state_dict, ck_prov = _extract_checkpoint_state_and_provenance(checkpoint)
+    info = DatasetV1Reader(release_root).preflight(verify_all_audio_checksums=False)
+    if (
+        ck_prov["dataset_release_id"] != info.run_id
+        or ck_prov["dataset_manifest_sha256"] != info.manifest_sha256
+        or ck_prov["dataset_schema_version"] != info.schema_version
+    ):
+        raise click.ClickException(
+            "Checkpoint Dataset v1 provenance disagrees with --release-root: "
+            f"checkpoint=({ck_prov['dataset_release_id']}, {ck_prov['dataset_manifest_sha256']}, {ck_prov['dataset_schema_version']}) "
+            f"vs release=({info.run_id}, {info.manifest_sha256}, {info.schema_version})."
+        )
     export_inputs = {
+        **info.verified_table_checksums,
         "student_config": sha256_file(student_config),
         "source_checkpoint": sha256_file(checkpoint),
     }
-    if release_root is not None:
-        info = DatasetV1Reader(release_root).preflight(verify_all_audio_checksums=False)
-        if (
-            ck_prov["dataset_release_id"] != info.run_id
-            or ck_prov["dataset_manifest_sha256"] != info.manifest_sha256
-            or ck_prov["dataset_schema_version"] != info.schema_version
-        ):
-            raise click.ClickException(
-                "Checkpoint Dataset v1 provenance disagrees with --release-root: "
-                f"checkpoint=({ck_prov['dataset_release_id']}, {ck_prov['dataset_manifest_sha256']}, {ck_prov['dataset_schema_version']}) "
-                f"vs release=({info.run_id}, {info.manifest_sha256}, {info.schema_version})."
-            )
-        export_inputs.update(info.verified_table_checksums)
 
     model = build_dscnn_student(n_mels=int(raw.get("n_mels", 40)), width=int(raw.get("width", 48)), num_blocks=int(raw.get("num_blocks", 3)))
     model.load_state_dict(state_dict)

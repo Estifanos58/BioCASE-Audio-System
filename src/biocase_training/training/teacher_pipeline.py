@@ -19,7 +19,13 @@ from biocase_training.evaluation.metrics import (
     paired_cluster_bootstrap_delta_ap,
 )
 from biocase_training.labels.policy import DEFAULT_TARGETS, SelectionPolicy
-from biocase_training.registry.run_registry import atomic_write_json, atomic_write_text, sha256_file, sha256_json
+from biocase_training.registry.run_registry import (
+    atomic_write_json,
+    atomic_write_text,
+    sha256_file,
+    sha256_json,
+    validate_dataset_provenance,
+)
 from biocase_training.training.mil_runner import BagTensorSample, MILTrainConfig, run_mil_cross_validation
 
 
@@ -38,6 +44,28 @@ def select_research_teacher(
     If no candidate passes the shortcut gate and support criteria, reports `no_qualified_teacher`
     rather than weakening criteria post-hoc.
     """
+    if any(v is not None for v in (dataset_release_id, dataset_manifest_sha256, dataset_schema_version)):
+        rel_id, rel_sha, rel_schema = validate_dataset_provenance(
+            dataset_release_id,
+            dataset_manifest_sha256,
+            dataset_schema_version,
+            context="select_research_teacher",
+        )
+        for c in candidates:
+            c_name = str(c.get("experiment_id") or c.get("model_name") or "unknown")
+            c_rel, c_sha, c_sch = validate_dataset_provenance(
+                c.get("dataset_release_id"),
+                c.get("dataset_manifest_sha256"),
+                c.get("dataset_schema_version"),
+                context=f"Candidate '{c_name}'",
+            )
+            if c_rel != rel_id or c_sha != rel_sha or c_sch != rel_schema:
+                raise ValueError(
+                    f"Candidate '{c_name}' Dataset v1 provenance mismatch: "
+                    f"candidate=({c_rel}, {c_sha}, {c_sch}) != release=({rel_id}, {rel_sha}, {rel_schema})."
+                )
+        dataset_release_id, dataset_manifest_sha256, dataset_schema_version = rel_id, rel_sha, rel_schema
+
     output_dir.mkdir(parents=True, exist_ok=True)
     margin = selection_policy.shortcut_gate.practical_delta_macro_ap
     req_ci = bool(selection_policy.shortcut_gate.require_paired_ci_lower_bound_above_margin)
