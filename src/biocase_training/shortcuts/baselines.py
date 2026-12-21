@@ -19,8 +19,8 @@ from biocase_training.evaluation.metrics import (
     cluster_bootstrap_macro_ap,
     compute_binary_target_metrics,
     compute_cohort_metrics,
+    compute_nested_oof_threshold_metrics,
     evaluate_full_and_candidate_clean,
-    select_oof_threshold,
 )
 from biocase_training.models.perch.adapter import summarize_perch_5s_coverage
 from biocase_training.release.reader import DatasetV1Reader
@@ -154,11 +154,9 @@ def run_task_matched_shortcut_baseline(
     aps: list[float] = []
     for tid in targets:
         t_oof = oof_df[oof_df["target_id"] == tid]
-        th = select_oof_threshold(t_oof["y"].to_numpy(), t_oof["prob"].to_numpy(), split_roles=t_oof["split_role"])
-        m = compute_binary_target_metrics(
-            t_oof["y"].to_numpy(),
-            t_oof["prob"].to_numpy(),
-            threshold=th,
+        m = compute_nested_oof_threshold_metrics(
+            t_oof,
+            method="max_f1",
             n_groups=int(t_oof["split_group_id"].nunique()),
             eligible_hours=float(t_oof["decoded_duration_s"].sum() / 3600.0),
         )

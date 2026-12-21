@@ -130,6 +130,7 @@ class MILTrainConfig:
     split_fold_protocol: str | None = None
     policy_versions_and_hashes: dict[str, Any] = field(default_factory=dict)
     preprocessing_config: dict[str, Any] = field(default_factory=dict)
+    model_config: dict[str, Any] = field(default_factory=dict)
     source_teacher_oof_sha256: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -444,12 +445,17 @@ def train_single_fold_mil(
         {
             "training_code_fingerprint": code_fp,
             "data_manifest_hash": data_hash,
+            "dataset_release_id": cfg.dataset_release_id,
             "dataset_manifest_sha256": cfg.dataset_manifest_sha256,
+            "dataset_schema_version": cfg.dataset_schema_version,
             "policy_versions_and_hashes": dict(cfg.policy_versions_and_hashes),
             "preprocessing_config": dict(cfg.preprocessing_config),
+            "model_config": dict(cfg.model_config),
             "augmentation_config": cfg.augmentation_config.to_dict() if cfg.augmentation_config is not None else {"spec_augment_train_only": bool(cfg.spec_augment_train_only)},
             "model_family": cfg.model_family,
+            "split_fold_protocol": cfg.split_fold_protocol,
             "pooling_mode": cfg.pooling_mode,
+            "target_ids": list(cfg.target_ids),
             "balancing_strategy": cfg.balancing_strategy,
             "learning_rate": float(cfg.learning_rate),
             "weight_decay": float(cfg.weight_decay),
@@ -606,6 +612,9 @@ def train_single_fold_mil(
                 "dataset_release_id": cfg.dataset_release_id,
                 "dataset_manifest_sha256": cfg.dataset_manifest_sha256,
                 "dataset_schema_version": cfg.dataset_schema_version,
+                "model_family": cfg.model_family,
+                "model_architecture": cfg.model_family,
+                "model_config": dict(cfg.model_config),
                 "split_fold_protocol": cfg.split_fold_protocol,
                 "policy_versions_and_hashes": dict(cfg.policy_versions_and_hashes),
                 "preprocessing_config": dict(cfg.preprocessing_config),
@@ -708,29 +717,91 @@ def validate_baseline_oof_against_eval(
     baseline_oof_df: pd.DataFrame,
     baseline_audit: dict[str, Any] | None = None,
     expected_dataset_manifest_sha256: str | None = None,
+    expected_dataset_release_id: str | None = None,
+    expected_dataset_schema_version: str | None = None,
+    expected_policy_hashes: dict[str, Any] | None = None,
 ) -> pd.DataFrame:
     """Strictly validate baseline OOF predictions and enforce exact 100% coverage against model OOF rows."""
-    required = {"instance_id", "target_id", "prob"}
+    required = {
+        "instance_id",
+        "target_id",
+        "split_group_id",
+        "development_fold",
+        "split_role",
+        "y",
+        "prob",
+    }
     missing = sorted(required - set(baseline_oof_df.columns))
     if missing:
         raise ValueError(f"Baseline OOF table missing required columns: {missing}")
+    if not isinstance(baseline_audit, dict):
+        raise ValueError("Baseline OOF comparisons require a complete baseline provenance audit.")
+    if (
+        not expected_dataset_release_id
+        or not expected_dataset_manifest_sha256
+        or not expected_dataset_schema_version
+        or not expected_policy_hashes
+    ):
+        raise ValueError("Baseline OOF comparisons require active Dataset v1 and approved policy provenance.")
     if "split_role" in baseline_oof_df.columns:
         assert_locked_test_excluded(baseline_oof_df["split_role"], "baseline_oof")
 
-    if baseline_audit is not None and expected_dataset_manifest_sha256:
-        rec_sha = str(baseline_audit.get("dataset_manifest_sha256") or "")
-        if rec_sha != str(expected_dataset_manifest_sha256):
-            raise ValueError(
-                f"Baseline OOF dataset_manifest_sha256 mismatch: audit={rec_sha!r}, current={expected_dataset_manifest_sha256!r}."
-            )
+    for key, expected in (
+        ("dataset_release_id", expected_dataset_release_id),
+        ("dataset_manifest_sha256", expected_dataset_manifest_sha256),
+        ("dataset_schema_version", expected_dataset_schema_version),
+    ):
+        actual = str(baseline_audit.get(key) or "")
+        if expected is not None and actual != str(expected):
+            raise ValueError(f"Baseline OOF {key} mismatch: audit={actual!r}, current={expected!r}.")
+        if not actual:
+            raise ValueError(f"Baseline OOF audit missing {key}.")
+    if baseline_audit.get("policy_versions_and_hashes") != expected_policy_hashes:
+        raise ValueError("Baseline OOF policy hashes do not match the active approved policy set.")
+    baseline_id = str(baseline_audit.get("baseline_id") or "")
+    baseline_config = baseline_audit.get("baseline_config")
+    baseline_config_sha = str(baseline_audit.get("baseline_config_sha256") or "")
+    code_fp = str(baseline_audit.get("code_fingerprint") or "")
+    if (
+        not baseline_id
+        or not isinstance(baseline_config, dict)
+        or not baseline_config
+        or sha256_json(baseline_config) != baseline_config_sha
+        or code_fp != get_training_code_fingerprint()
+    ):
+        raise ValueError("Baseline OOF audit has missing or inconsistent baseline identity/configuration provenance.")
+    expected_identity = sha256_json(
+        {
+            "baseline_id": baseline_id,
+            "baseline_config_sha256": baseline_config_sha,
+            "code_fingerprint": code_fp,
+        }
+    )
+    if str(baseline_audit.get("baseline_identity_sha256") or "") != expected_identity:
+        raise ValueError("Baseline OOF baseline_identity_sha256 does not match its configuration and code identity.")
 
-    bdf = baseline_oof_df[["instance_id", "target_id", "prob"]].copy()
+    bdf = baseline_oof_df[list(required)].copy()
     bdf["instance_id"] = bdf["instance_id"].astype(str)
     bdf["target_id"] = bdf["target_id"].astype(str)
+    bdf["split_group_id"] = bdf["split_group_id"].astype(str)
+    bdf["split_role"] = bdf["split_role"].astype(str)
+    bdf["development_fold"] = pd.to_numeric(bdf["development_fold"], errors="coerce")
+    bdf["y"] = pd.to_numeric(bdf["y"], errors="coerce")
     prob_num = pd.to_numeric(bdf["prob"], errors="coerce")
-    bad_nan_inf = prob_num.isna() | ~np.isfinite(prob_num.to_numpy(dtype=np.float64))
+    bad_nan_inf = (
+        bdf["development_fold"].isna()
+        | bdf["y"].isna()
+        | prob_num.isna()
+        | ~np.isfinite(bdf["development_fold"].to_numpy(dtype=np.float64))
+        | ~np.isfinite(bdf["y"].to_numpy(dtype=np.float64))
+        | ~np.isfinite(prob_num.to_numpy(dtype=np.float64))
+    )
     if bool(bad_nan_inf.any()):
-        raise ValueError(f"Baseline OOF contains {int(bad_nan_inf.sum())} non-numeric/NaN/infinite probability value(s).")
+        raise ValueError(f"Baseline OOF contains {int(bad_nan_inf.sum())} non-numeric/NaN/infinite value(s).")
+    if not bdf["y"].isin([0, 1]).all() or not bdf["development_fold"].eq(np.floor(bdf["development_fold"])).all():
+        raise ValueError("Baseline OOF labels must be binary and development_fold values must be integers.")
+    bdf["development_fold"] = bdf["development_fold"].astype(int)
+    bdf["y"] = bdf["y"].astype(int)
     pv = prob_num.to_numpy(dtype=np.float64)
     if bool(((pv < 0.0) | (pv > 1.0)).any()):
         raise ValueError("Baseline OOF contains probability value(s) outside [0.0, 1.0].")
@@ -739,22 +810,146 @@ def validate_baseline_oof_against_eval(
     dup = bdf.duplicated(subset=["instance_id", "target_id"], keep=False)
     if bool(dup.any()):
         raise ValueError(f"Baseline OOF contains {int(dup.sum())} duplicate (instance_id, target_id) row(s).")
+    target_ids = sorted(bdf["target_id"].unique().tolist())
+    if target_ids != sorted(DEFAULT_TARGETS) or sorted(baseline_audit.get("target_ids", [])) != sorted(DEFAULT_TARGETS):
+        raise ValueError("Baseline OOF must cover exactly the three configured targets.")
+    fold_assignments = (
+        bdf[["instance_id", "development_fold"]]
+        .drop_duplicates()
+        .sort_values("instance_id")
+    )
+    if fold_assignments["instance_id"].duplicated().any():
+        raise ValueError("Baseline OOF assigns an instance to multiple development folds.")
+    expected_fold_assignments = {
+        str(row.instance_id): int(row.development_fold) for row in fold_assignments.itertuples(index=False)
+    }
+    if baseline_audit.get("fold_assignments") != expected_fold_assignments:
+        raise ValueError("Baseline OOF fold assignments do not match the provenance audit.")
+    rows_digest = _baseline_oof_rows_sha256(bdf)
+    if str(baseline_audit.get("oof_rows_sha256") or "") != rows_digest:
+        raise ValueError("Baseline OOF prediction content hash does not match the provenance audit.")
 
     odf = oof_df.copy()
     odf["instance_id"] = odf["instance_id"].astype(str)
     odf["target_id"] = odf["target_id"].astype(str)
-    merged = odf.merge(
-        bdf.rename(columns={"prob": "base_prob"}),
-        on=["instance_id", "target_id"],
-        how="left",
-        validate="one_to_one",
-    )
-    missing_cnt = int(merged["base_prob"].isna().sum())
-    if missing_cnt > 0:
+    key_cols = ["instance_id", "target_id"]
+    expected_keys = set(map(tuple, odf[key_cols].to_numpy()))
+    actual_keys = set(map(tuple, bdf[key_cols].to_numpy()))
+    if expected_keys != actual_keys:
         raise ValueError(
-            f"Baseline OOF missing {missing_cnt} required (instance_id, target_id) pair(s) needed for paired shortcut comparison."
+            "Baseline OOF exact instance/target coverage mismatch: "
+            f"missing={len(expected_keys - actual_keys)}, extra={len(actual_keys - expected_keys)}."
         )
+    bdf = bdf.rename(columns={"prob": "base_prob", "y": "baseline_y"})
+    merged = odf.merge(
+        bdf,
+        on=["instance_id", "target_id"],
+        how="inner",
+        validate="one_to_one",
+        suffixes=("", "_baseline"),
+    )
+    for column in ("split_group_id", "development_fold", "split_role"):
+        if column not in merged or f"{column}_baseline" not in merged or not (
+            merged[column].astype(str) == merged[f"{column}_baseline"].astype(str)
+        ).all():
+            raise ValueError(f"Baseline OOF {column} assignments mismatch against model OOF predictions.")
+    if "y" not in merged or not np.array_equal(
+        pd.to_numeric(merged["y"], errors="coerce").to_numpy(dtype=np.float64),
+        pd.to_numeric(merged["baseline_y"], errors="coerce").to_numpy(dtype=np.float64),
+    ):
+        raise ValueError("Baseline OOF labels mismatch against model OOF predictions.")
     return merged
+
+
+def _baseline_oof_rows_sha256(baseline_oof_df: pd.DataFrame) -> str:
+    rows = []
+    for row in baseline_oof_df.sort_values(["instance_id", "target_id"]).itertuples(index=False):
+        rows.append(
+            {
+                "instance_id": str(row.instance_id),
+                "target_id": str(row.target_id),
+                "split_group_id": str(row.split_group_id),
+                "development_fold": int(row.development_fold),
+                "split_role": str(row.split_role),
+                "y": int(row.y),
+                "prob": float(row.prob),
+            }
+        )
+    return sha256_json(rows)
+
+
+def build_baseline_oof_audit(
+    baseline_oof_df: pd.DataFrame,
+    baseline_id: str,
+    baseline_config: dict[str, Any],
+    dataset_release_id: str,
+    dataset_manifest_sha256: str,
+    dataset_schema_version: str,
+    policy_versions_and_hashes: dict[str, Any],
+    oof_predictions_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Create the content-bound provenance record required before baseline OOF comparisons."""
+    required = {
+        "instance_id",
+        "target_id",
+        "split_group_id",
+        "development_fold",
+        "split_role",
+        "y",
+        "prob",
+    }
+    if not required.issubset(baseline_oof_df.columns):
+        raise ValueError(f"Baseline OOF audit input missing columns: {sorted(required - set(baseline_oof_df.columns))}")
+    if not baseline_id.strip() or not baseline_config:
+        raise ValueError("Baseline identity and non-empty baseline configuration are required.")
+    if baseline_oof_df.duplicated(["instance_id", "target_id"]).any():
+        raise ValueError("Cannot audit duplicate baseline OOF instance/target rows.")
+    normalized = baseline_oof_df[list(required)].copy()
+    normalized["instance_id"] = normalized["instance_id"].astype(str)
+    normalized["target_id"] = normalized["target_id"].astype(str)
+    normalized["split_group_id"] = normalized["split_group_id"].astype(str)
+    normalized["split_role"] = normalized["split_role"].astype(str)
+    normalized["development_fold"] = pd.to_numeric(normalized["development_fold"], errors="raise").astype(int)
+    normalized["y"] = pd.to_numeric(normalized["y"], errors="raise").astype(int)
+    normalized["prob"] = pd.to_numeric(normalized["prob"], errors="raise").astype(float)
+    if not normalized["y"].isin([0, 1]).all() or not np.isfinite(normalized["prob"]).all():
+        raise ValueError("Baseline OOF audit input contains invalid labels or probabilities.")
+    if not np.isfinite(normalized["prob"]).all() or bool(
+        ((normalized["prob"] < 0.0) | (normalized["prob"] > 1.0)).any()
+    ):
+        raise ValueError("Baseline OOF audit probabilities must be finite values in [0.0, 1.0].")
+    assignments = normalized[["instance_id", "development_fold"]].drop_duplicates()
+    if assignments["instance_id"].duplicated().any():
+        raise ValueError("Baseline OOF audit input assigns an instance to multiple folds.")
+    fold_assignments = {
+        str(row.instance_id): int(row.development_fold)
+        for row in assignments.sort_values("instance_id").itertuples(index=False)
+    }
+    config_sha = sha256_json(baseline_config)
+    code_fp = get_training_code_fingerprint()
+    record: dict[str, Any] = {
+        "baseline_id": baseline_id,
+        "baseline_config": baseline_config,
+        "baseline_config_sha256": config_sha,
+        "baseline_identity_sha256": sha256_json(
+            {
+                "baseline_id": baseline_id,
+                "baseline_config_sha256": config_sha,
+                "code_fingerprint": code_fp,
+            }
+        ),
+        "code_fingerprint": code_fp,
+        "dataset_release_id": dataset_release_id,
+        "dataset_manifest_sha256": dataset_manifest_sha256,
+        "dataset_schema_version": dataset_schema_version,
+        "policy_versions_and_hashes": dict(policy_versions_and_hashes),
+        "target_ids": sorted(normalized["target_id"].unique().tolist()),
+        "fold_assignments": fold_assignments,
+        "oof_rows_sha256": _baseline_oof_rows_sha256(normalized),
+    }
+    if oof_predictions_sha256 is not None:
+        record["oof_predictions_sha256"] = oof_predictions_sha256
+    return record
 
 
 def run_mil_cross_validation(
@@ -833,15 +1028,39 @@ def run_mil_cross_validation(
         excl_ids |= set(oof_df.loc[oof_df["possible_overlap_cross_split"].astype(bool), "instance_id"].astype(str))
     overlap_sens = evaluate_full_and_candidate_clean(oof_df, prob_col="prob", candidate_excluded_ids=excl_ids, thresholds=thresholds)
     cohort_res = compute_cohort_metrics(oof_df, prob_col="prob")
+    support_summary = {
+        "per_target_per_fold": [
+            {
+                "target_id": str(tid),
+                "development_fold": int(fold),
+                "positive_groups": int(g.loc[g["y"] == 1, "split_group_id"].nunique()),
+                "negative_groups": int(g.loc[g["y"] == 0, "split_group_id"].nunique()),
+            }
+            for (tid, fold), g in oof_df.groupby(["target_id", "development_fold"], sort=True)
+        ],
+        "per_target_per_cohort": [
+            {
+                "target_id": str(tid),
+                "source_cohort": str(cohort),
+                "positive_groups": int(g.loc[g["y"] == 1, "split_group_id"].nunique()),
+                "negative_groups": int(g.loc[g["y"] == 0, "split_group_id"].nunique()),
+            }
+            for (tid, cohort), g in oof_df.groupby(["target_id", "source_cohort"], sort=True)
+        ],
+    }
 
     shortcut_comp: dict[str, Any] = {"status": "no_baseline_supplied"}
     shortcut_gate: dict[str, Any] = {"status": "inconclusive_no_baseline", "passed": False}
+    within_cohort_comp: dict[str, Any] = {"status": "no_baseline_supplied", "passed": False}
     if baseline_oof_df is not None:
         merged = validate_baseline_oof_against_eval(
             oof_df,
             baseline_oof_df,
             baseline_audit=baseline_audit,
             expected_dataset_manifest_sha256=cfg.dataset_manifest_sha256,
+            expected_dataset_release_id=cfg.dataset_release_id,
+            expected_dataset_schema_version=cfg.dataset_schema_version,
+            expected_policy_hashes=dict(cfg.policy_versions_and_hashes),
         )
         shortcut_comp = paired_cluster_bootstrap_delta_ap(
             merged,
@@ -851,6 +1070,20 @@ def run_mil_cross_validation(
             seed=cfg.seed,
         )
         shortcut_gate = evaluate_shortcut_gate(shortcut_comp, practical_delta_macro_ap=practical_delta_macro_ap)
+        xc = merged[merged["source_cohort"].astype(str) == "xeno-canto"].copy()
+        within_delta = paired_cluster_bootstrap_delta_ap(
+            xc,
+            model_prob_col="prob",
+            baseline_prob_col="base_prob",
+            replicates=cfg.bootstrap_replicates,
+            seed=cfg.seed,
+        ) if not xc.empty else {"status": "insufficient_xeno_canto_rows"}
+        within_cohort_comp = {
+            **evaluate_shortcut_gate(within_delta, practical_delta_macro_ap=practical_delta_macro_ap),
+            "status": within_delta.get("status"),
+            "paired_comparison": within_delta,
+            "cohort": "xeno-canto",
+        }
 
     summary = {
         "experiment_id": cfg.experiment_id,
@@ -878,8 +1111,10 @@ def run_mil_cross_validation(
         "cluster_bootstrap": ci,
         "overlap_sensitivity": overlap_sens,
         "cohort_metrics": cohort_res,
+        "support_summary": support_summary,
         "shortcut_comparison": shortcut_comp,
         "shortcut_gate": shortcut_gate,
+        "within_cohort_shortcut_comparison": within_cohort_comp,
         "fit_groups_by_fold": fit_groups_by_fold,
         "fold_summaries": fold_summaries,
         "oof_predictions_path": str(oof_path),
@@ -995,14 +1230,38 @@ def run_multi_seed_mil_cv(
             aps.append(float(m["average_precision"]))
 
     ci = cluster_bootstrap_macro_ap(agg_oof, prob_col="prob", replicates=base_cfg.bootstrap_replicates, seed=clean_seeds[0])
+    support_summary = {
+        "per_target_per_fold": [
+            {
+                "target_id": str(tid),
+                "development_fold": int(fold),
+                "positive_groups": int(g.loc[g["y"] == 1, "split_group_id"].nunique()),
+                "negative_groups": int(g.loc[g["y"] == 0, "split_group_id"].nunique()),
+            }
+            for (tid, fold), g in agg_oof.groupby(["target_id", "development_fold"], sort=True)
+        ],
+        "per_target_per_cohort": [
+            {
+                "target_id": str(tid),
+                "source_cohort": str(cohort),
+                "positive_groups": int(g.loc[g["y"] == 1, "split_group_id"].nunique()),
+                "negative_groups": int(g.loc[g["y"] == 0, "split_group_id"].nunique()),
+            }
+            for (tid, cohort), g in agg_oof.groupby(["target_id", "source_cohort"], sort=True)
+        ],
+    }
     shortcut_comp: dict[str, Any] = {"status": "no_baseline_supplied"}
     shortcut_gate: dict[str, Any] = {"status": "inconclusive_no_baseline", "passed": False}
+    within_cohort_comp: dict[str, Any] = {"status": "no_baseline_supplied", "passed": False}
     if baseline_oof_df is not None:
         merged = validate_baseline_oof_against_eval(
             agg_oof,
             baseline_oof_df,
             baseline_audit=baseline_audit,
             expected_dataset_manifest_sha256=base_cfg.dataset_manifest_sha256,
+            expected_dataset_release_id=base_cfg.dataset_release_id,
+            expected_dataset_schema_version=base_cfg.dataset_schema_version,
+            expected_policy_hashes=dict(base_cfg.policy_versions_and_hashes),
         )
         shortcut_comp = paired_cluster_bootstrap_delta_ap(
             merged,
@@ -1012,6 +1271,20 @@ def run_multi_seed_mil_cv(
             seed=clean_seeds[0],
         )
         shortcut_gate = evaluate_shortcut_gate(shortcut_comp, practical_delta_macro_ap=practical_delta_macro_ap)
+        xc = merged[merged["source_cohort"].astype(str) == "xeno-canto"].copy()
+        within_delta = paired_cluster_bootstrap_delta_ap(
+            xc,
+            model_prob_col="prob",
+            baseline_prob_col="base_prob",
+            replicates=base_cfg.bootstrap_replicates,
+            seed=clean_seeds[0],
+        ) if not xc.empty else {"status": "insufficient_xeno_canto_rows"}
+        within_cohort_comp = {
+            **evaluate_shortcut_gate(within_delta, practical_delta_macro_ap=practical_delta_macro_ap),
+            "status": within_delta.get("status"),
+            "paired_comparison": within_delta,
+            "cohort": "xeno-canto",
+        }
 
     summary = {
         "experiment_id": base_cfg.experiment_id,
@@ -1031,11 +1304,15 @@ def run_multi_seed_mil_cv(
         "cluster_bootstrap": ci,
         "shortcut_comparison": shortcut_comp,
         "shortcut_gate": shortcut_gate,
+        "within_cohort_shortcut_comparison": within_cohort_comp,
+        "support_summary": support_summary,
         "dataset_release_id": base_cfg.dataset_release_id,
         "dataset_manifest_sha256": base_cfg.dataset_manifest_sha256,
         "dataset_schema_version": base_cfg.dataset_schema_version,
         "split_fold_protocol": base_cfg.split_fold_protocol,
         "policy_versions_and_hashes": dict(base_cfg.policy_versions_and_hashes),
+        "preprocessing_config": dict(base_cfg.preprocessing_config),
+        "model_config": dict(base_cfg.model_config),
         "data_loading_report": data_loading_report,
         "folds": sorted({int(b.development_fold) for b in all_samples if int(b.development_fold) >= 0}),
         "oof_predictions_path": str(agg_oof_path),

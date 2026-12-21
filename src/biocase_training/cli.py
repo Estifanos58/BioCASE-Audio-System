@@ -11,6 +11,7 @@ from click.core import ParameterSource
 import numpy as np
 import pandas as pd
 import yaml
+from sklearn.metrics import average_precision_score
 
 from biocase_training.audio.bags import build_recording_bags
 from biocase_training.audio.canonical import load_canonical_audio
@@ -31,7 +32,11 @@ from biocase_training.data.manifests import (
 )
 from biocase_training.distillation.oof_align import OOFLeakageError
 from biocase_training.evaluation.locked_test import run_one_shot_locked_test_evaluation
-from biocase_training.evaluation.metrics import FinalLockedTestPermit, LockedTestGuardError
+from biocase_training.evaluation.metrics import (
+    FinalLockedTestPermit,
+    LockedTestGuardError,
+    paired_cluster_bootstrap_delta_ap,
+)
 from biocase_training.export.deployment import (
     HardwareDecisionSpec,
     HardwareGateBlockedError,
@@ -46,6 +51,7 @@ from biocase_training.labels.policy import (
     load_development_cv_policy,
     load_exposure_policy,
     load_selection_policy,
+    load_shortcut_policy,
     load_training_label_policy,
 )
 from biocase_training.models.birdnet.adapter import load_local_birdnet_v3_adapter
@@ -61,6 +67,7 @@ from biocase_training.registry.run_registry import (
     is_placeholder_provenance_value,
     register_run_manifest,
     sha256_file,
+    sha256_json,
     validate_dataset_provenance,
 )
 from biocase_training.release.reader import DatasetV1Reader, assert_output_outside_release
@@ -75,6 +82,8 @@ from biocase_training.training.mil_runner import (
     MILTrainConfig,
     run_mil_cross_validation,
     run_multi_seed_mil_cv,
+    build_baseline_oof_audit,
+    validate_baseline_oof_against_eval,
 )
 from biocase_training.training.teacher_pipeline import (
     attach_aligned_teacher_targets_to_student_bags,
@@ -219,6 +228,52 @@ def _load_yaml_dict_optional(path: Path | None) -> dict:
     if not isinstance(raw, dict):
         raise click.ClickException(f"Config file must be a YAML mapping: {path}")
     return raw
+
+
+def _validate_distillation_config(raw: dict) -> dict:
+    allowed = {
+        "enabled",
+        "alignment_method",
+        "min_overlap_fraction",
+        "min_coverage_fraction",
+        "temperature",
+        "kd_weight",
+        "require_oof_audit_pass",
+        "exclude_locked_test_from_targets",
+    }
+    unknown = sorted(set(raw) - allowed)
+    if unknown:
+        raise click.ClickException(f"Unsupported distillation config key(s): {unknown}.")
+    if raw.get("enabled") is not True:
+        raise click.ClickException("Knowledge distillation is disabled in distillation.yaml; refusing KD execution.")
+    if raw.get("require_oof_audit_pass") is not True:
+        raise click.ClickException("distillation.require_oof_audit_pass must be true.")
+    if raw.get("exclude_locked_test_from_targets") is not True:
+        raise click.ClickException("distillation.exclude_locked_test_from_targets must be true.")
+    method = str(raw.get("alignment_method", ""))
+    if method not in {"overlap_weighted_mean", "max_overlap_window"}:
+        raise click.ClickException(f"Unsupported distillation alignment_method: {method!r}.")
+    vals = {
+        "min_overlap_fraction": float(raw.get("min_overlap_fraction", float("nan"))),
+        "min_coverage_fraction": float(raw.get("min_coverage_fraction", float("nan"))),
+        "temperature": float(raw.get("temperature", float("nan"))),
+        "kd_weight": float(raw.get("kd_weight", float("nan"))),
+    }
+    if not 0.0 < vals["min_overlap_fraction"] <= 1.0:
+        raise click.ClickException("distillation.min_overlap_fraction must lie in (0, 1].")
+    if not 0.0 < vals["min_coverage_fraction"] <= 1.0:
+        raise click.ClickException("distillation.min_coverage_fraction must lie in (0, 1].")
+    if not np.isfinite(vals["temperature"]) or vals["temperature"] <= 0.0:
+        raise click.ClickException("distillation.temperature must be positive and finite.")
+    if not np.isfinite(vals["kd_weight"]) or not 0.0 < vals["kd_weight"] <= 1.0:
+        raise click.ClickException("distillation.kd_weight must lie in (0, 1].")
+    return {
+        "enabled": True,
+        "alignment_method": method,
+        **vals,
+        "require_oof_audit_pass": True,
+        "exclude_locked_test_from_targets": True,
+    }
 
 
 def _resolve_seeds(raw_cfg: dict, cli_seed: int | None, cli_seeds: str | None) -> list[int]:
@@ -686,7 +741,25 @@ def phase_1_5_audit_cmd(
         )
         for name, odf in oofs.items():
             if not odf.empty:
-                odf.to_parquet(sc_dir / f"{name}_oof.parquet", index=False)
+                oof_path = sc_dir / f"{name}_oof.parquet"
+                odf.to_parquet(oof_path, index=False)
+                summary = ablation_sums[name]
+                audit = build_baseline_oof_audit(
+                    odf,
+                    baseline_id=name,
+                    baseline_config={
+                        "features_used": summary.get("features_used"),
+                        "allowed_roles": summary.get("allowed_roles"),
+                        "seed": 202604,
+                        "bootstrap_replicates": bootstrap_replicates,
+                    },
+                    dataset_release_id=info.run_id,
+                    dataset_manifest_sha256=info.manifest_sha256,
+                    dataset_schema_version=info.schema_version,
+                    policy_versions_and_hashes=policy_hashes,
+                    oof_predictions_sha256=sha256_file(oof_path),
+                )
+                atomic_write_json(sc_dir / f"{name}_oof_audit.json", audit)
         meta_sum = ablation_sums.get("metadata_plus_duration")
         ltas_sum = ablation_sums.get("low_activity_ltas")
         atomic_write_json(sc_dir / "shortcut_baselines_summary.json", ablation_sums)
@@ -825,10 +898,19 @@ def train_mil_cmd(
     atomic_write_json(output_dir / "data_loading_report.json", load_report)
     fold_aug_hashes = _compute_fold_aug_pool_hashes(reader, allow_validation_role_sources=cvp.allow_validation_role_in_augmentation_pool)
 
-    if baseline_oof is not None and not baseline_oof.exists():
+    if (baseline_oof is None) != (baseline_audit is None):
+        raise click.ClickException("--baseline-oof and --baseline-audit must be supplied together.")
+    if baseline_oof is not None and not baseline_oof.is_file():
         raise FileNotFoundError(f"Specified --baseline-oof file does not exist: {baseline_oof}")
+    if baseline_audit is not None and not baseline_audit.is_file():
+        raise FileNotFoundError(f"Specified --baseline-audit file does not exist: {baseline_audit}")
     base_df = pd.read_parquet(baseline_oof) if baseline_oof is not None else None
     base_aud = json.loads(baseline_audit.read_text(encoding="utf-8")) if baseline_audit is not None else None
+    if baseline_oof is not None:
+        if not isinstance(base_aud, dict):
+            raise click.ClickException("--baseline-audit must contain a JSON object.")
+        if str(base_aud.get("oof_predictions_sha256") or "") != sha256_file(baseline_oof):
+            raise click.ClickException("--baseline-audit oof_predictions_sha256 does not match --baseline-oof.")
     pp_cfg = {
         "feature_type": fcfg.feature_type,
         "sample_rate_hz": fcfg.sample_rate_hz,
@@ -850,6 +932,7 @@ def train_mil_cmd(
 
     mil_cfg = MILTrainConfig(
         experiment_id=str(raw_cfg.get("experiment_id", "crnn_mil")),
+        model_family="crnn_mil",
         pooling_mode=eff_pool,
         epochs=eff_epochs,
         batch_size_bags=int(raw_cfg.get("batch_size_bags", 8)),
@@ -869,6 +952,15 @@ def train_mil_cmd(
         split_fold_protocol=str(selp.development_protocol),
         policy_versions_and_hashes=dict(policy_hashes),
         preprocessing_config=pp_cfg,
+        model_config={
+            "architecture": "crnn_mil",
+            "base_channels": base_ch,
+            "rnn_hidden": rnn_h,
+            "dropout": dropout,
+            "top_k": top_k,
+            "lse_temperature": lse_t,
+            "pooling_mode": eff_pool,
+        },
     )
     res = run_multi_seed_mil_cv(
         samples,
@@ -890,6 +982,28 @@ def train_mil_cmd(
         practical_delta_macro_ap=selp.shortcut_gate.practical_delta_macro_ap,
         data_loading_report=load_report,
     )
+    res["architecture"] = "crnn_mil"
+    res["target_ids"] = list(DEFAULT_TARGETS)
+    res["model_config"] = dict(mil_cfg.model_config)
+    res["preprocessing_config"] = dict(mil_cfg.preprocessing_config)
+    res["policy_versions_and_hashes"] = dict(policy_hashes)
+    res["split_fold_protocol"] = mil_cfg.split_fold_protocol
+    res["augmentation_config"] = aug_cfg.to_dict()
+    res["training_hyperparameters"] = {
+        "epochs": mil_cfg.epochs,
+        "batch_size_bags": mil_cfg.batch_size_bags,
+        "learning_rate": mil_cfg.learning_rate,
+        "weight_decay": mil_cfg.weight_decay,
+        "seed": mil_cfg.seed,
+        "bootstrap_replicates": mil_cfg.bootstrap_replicates,
+    }
+    if baseline_oof is not None and baseline_audit is not None:
+        res["baseline_oof_path"] = str(baseline_oof.resolve())
+        res["baseline_oof_sha256"] = sha256_file(baseline_oof)
+        res["baseline_audit_path"] = str(baseline_audit.resolve())
+        res["baseline_audit_sha256"] = sha256_file(baseline_audit)
+        res["baseline_audit"] = base_aud
+    res["oof_predictions_sha256"] = sha256_file(Path(res["oof_predictions_path"]))
     mil_inputs = dict(info.verified_table_checksums)
     mil_inputs["phase_1_5_report"] = sha256_file(phase_1_5_report)
     if cfg_path.exists():
@@ -908,10 +1022,31 @@ def train_mil_cmd(
         }
         oof_hashes = _collect_artifact_hashes(output_dir, ["oof_predictions.parquet"])
         out_hashes = _collect_artifact_hashes(output_dir, ["cv_summary.json", "multi_seed_summary.json", "data_loading_report.json"])
+        checkpoint_paths = {
+            f"seed_{s}_{fold_key}": f"seed_{s}/{fold_key}/checkpoints/best_model.pt"
+            for s in seed_list
+            for fold_key in _collect_fold_best_checkpoint_hashes(
+                output_dir / f"seed_{s}", expected_folds=res["folds"]
+            )
+        }
     else:
         ckpt_hashes = _collect_fold_best_checkpoint_hashes(output_dir, expected_folds=res["folds"])
         oof_hashes = _collect_artifact_hashes(output_dir, ["oof_predictions.parquet", "oof_window_predictions.parquet"])
         out_hashes = _collect_artifact_hashes(output_dir, ["cv_summary.json", "cv_summary.md", "fit_groups_by_fold.json", "data_loading_report.json"])
+        checkpoint_paths = {
+            fold_key: f"{fold_key}/checkpoints/best_model.pt" for fold_key in ckpt_hashes
+        }
+    res["checkpoint_hashes"] = dict(ckpt_hashes)
+    res["checkpoint_paths"] = checkpoint_paths
+    atomic_write_json(output_dir / "cv_summary.json", res)
+    if len(seed_list) > 1:
+        out_hashes = _collect_artifact_hashes(
+            output_dir, ["cv_summary.json", "multi_seed_summary.json", "data_loading_report.json"]
+        )
+    else:
+        out_hashes = _collect_artifact_hashes(
+            output_dir, ["cv_summary.json", "cv_summary.md", "fit_groups_by_fold.json", "data_loading_report.json"]
+        )
     register_run_manifest(
         RunManifest(
             run_id=_run_id("mil"),
@@ -997,6 +1132,11 @@ def benchmark_encoders_cmd(
     cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=True)
     selp, _ = load_selection_policy(policy_dir / "selection_policy.yaml", require_approved=True)
     exp_pol, _ = load_exposure_policy(policy_dir / "exposure_policy.yaml", require_approved=True)
+    exposure_matrix_as_records(
+        required_cohorts=exp_pol.required_cohorts,
+        allowed_exposure_labels=exp_pol.allowed_exposure_labels,
+        require_evidence_for_disjoint=exp_pol.require_evidence_for_disjoint,
+    )
 
     raw = yaml.safe_load(model_config.read_text(encoding="utf-8"))
     if model_type == "birdnet_v3":
@@ -1076,6 +1216,8 @@ def benchmark_encoders_cmd(
         split_fold_protocol=enc_protocol,
         policy_versions_and_hashes=policy_hashes,
         approved_checkpoint_sha256s=list(exp_pol.approved_pretrained_checkpoints),
+        required_exposure_cohorts=list(exp_pol.required_cohorts),
+        allowed_exposure_labels=list(exp_pol.allowed_exposure_labels),
         threshold_method=str(selp.threshold_method or "max_f1"),
     )
     enc_inputs = dict(info.verified_table_checksums)
@@ -1154,11 +1296,24 @@ def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Pa
     """Phase 6: Pre-registered research teacher selection over completed candidate summaries."""
     assert_output_outside_release(output_dir, release_root)
     require_gate_or_raise(policy_dir, "select-teacher")
-    info = DatasetV1Reader(release_root).preflight(verify_all_audio_checksums=False)
+    reader = DatasetV1Reader(release_root)
+    info = reader.preflight(verify_all_audio_checksums=False)
     policy_hashes = require_gate_or_raise(
         policy_dir, "select-teacher", expected_release_id=info.run_id, expected_schema_version=info.schema_version
     )
     selp, sel_sha = load_selection_policy(policy_dir / "selection_policy.yaml", require_approved=True)
+    shortcut_policy, _ = load_shortcut_policy(policy_dir / "shortcut_policy.yaml", require_approved=True)
+    label_policy, _ = load_training_label_policy(policy_dir / "training_label_policy.yaml", require_approved=True)
+    candidate_manifest = build_recording_target_manifest(reader)
+    eligible_candidate_rows = derive_training_masks(
+        candidate_manifest,
+        label_policy,
+        role_filter="development_all",
+    )
+    eligible_candidate_rows = eligible_candidate_rows[
+        (eligible_candidate_rows["training_loss_mask"] > 0.0)
+        & (eligible_candidate_rows["development_fold"].astype(int) >= 0)
+    ].copy()
 
     candidates: list[dict] = []
     candidate_sources: list[dict[str, str]] = []
@@ -1188,6 +1343,269 @@ def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Pa
                 f"Candidate summary '{p}' Dataset v1 provenance mismatch against release '{release_root}': "
                 + "; ".join(mismatches)
             )
+        if set(cand.get("target_ids") or []) != set(DEFAULT_TARGETS):
+            raise click.ClickException(f"Candidate summary '{p}' must declare exact three-target coverage.")
+        if cand.get("policy_versions_and_hashes") != policy_hashes:
+            raise click.ClickException(f"Candidate summary '{p}' policy hashes do not match the currently approved policies.")
+        oof_path_raw = cand.get("oof_predictions_path")
+        oof_sha_expected = str(cand.get("oof_predictions_sha256") or "")
+        if not oof_path_raw or not oof_sha_expected:
+            raise click.ClickException(f"Candidate summary '{p}' must bind an OOF predictions file and its SHA-256.")
+        oof_path = Path(str(oof_path_raw))
+        if not oof_path.is_absolute():
+            oof_path = (p.parent / oof_path).resolve()
+        if not oof_path.is_file() or sha256_file(oof_path) != oof_sha_expected:
+            raise click.ClickException(f"Candidate OOF artifact missing or hash-mismatched: {oof_path}.")
+        candidate_oof = pd.read_parquet(oof_path)
+        required_oof_cols = {
+            "instance_id",
+            "target_id",
+            "split_group_id",
+            "development_fold",
+            "split_role",
+            "source_cohort",
+            "y",
+            "prob",
+        }
+        if not required_oof_cols.issubset(candidate_oof.columns):
+            raise click.ClickException(f"Candidate OOF artifact '{oof_path}' lacks required columns.")
+        if candidate_oof.duplicated(["instance_id", "target_id"]).any():
+            raise click.ClickException(f"Candidate OOF artifact '{oof_path}' contains duplicate instance/target rows.")
+        probabilities = pd.to_numeric(candidate_oof["prob"], errors="coerce").to_numpy(dtype=np.float64)
+        if not np.isfinite(probabilities).all() or bool(((probabilities < 0.0) | (probabilities > 1.0)).any()):
+            raise click.ClickException(f"Candidate OOF artifact '{oof_path}' contains invalid probabilities.")
+        if not set(candidate_oof["split_role"].astype(str)).issubset({"train", "validation"}):
+            raise click.ClickException(f"Candidate OOF artifact '{oof_path}' contains non-development rows.")
+        if (pd.to_numeric(candidate_oof["development_fold"], errors="coerce") < 0).any():
+            raise click.ClickException(f"Candidate OOF artifact '{oof_path}' contains invalid development folds.")
+        eligible_candidate_rows["instance_id"] = eligible_candidate_rows["instance_id"].astype(str)
+        eligible_candidate_rows["target_id"] = eligible_candidate_rows["target_id"].astype(str)
+        candidate_oof["instance_id"] = candidate_oof["instance_id"].astype(str)
+        candidate_oof["target_id"] = candidate_oof["target_id"].astype(str)
+        expected_keyed = eligible_candidate_rows.set_index(["instance_id", "target_id"]).sort_index()
+        actual_keyed = candidate_oof.set_index(["instance_id", "target_id"]).sort_index()
+        if set(actual_keyed.index) != set(expected_keyed.index):
+            raise click.ClickException(
+                f"Candidate OOF exact target/instance coverage mismatch: {oof_path} "
+                f"(missing={len(set(expected_keyed.index) - set(actual_keyed.index))}, "
+                f"extra={len(set(actual_keyed.index) - set(expected_keyed.index))})."
+            )
+        compare = actual_keyed.join(
+            expected_keyed[["split_group_id", "development_fold", "split_role", "training_y"]],
+            how="left",
+            rsuffix="_expected",
+            validate="one_to_one",
+        )
+        for col in ("split_group_id", "development_fold", "split_role"):
+            if not (compare[col].astype(str) == compare[f"{col}_expected"].astype(str)).all():
+                raise click.ClickException(f"Candidate OOF {col} assignments mismatch against frozen Dataset v1.")
+        if not np.array_equal(
+            pd.to_numeric(compare["y"], errors="coerce").to_numpy(dtype=np.float64),
+            compare["training_y"].to_numpy(dtype=np.float64),
+        ):
+            raise click.ClickException("Candidate OOF labels mismatch against the approved development label policy.")
+        expected_macro_aps: list[float] = []
+        for target in DEFAULT_TARGETS:
+            target_rows = compare.loc[compare.index.get_level_values("target_id") == target]
+            labels = pd.to_numeric(target_rows["y"], errors="coerce").to_numpy(dtype=np.float64)
+            if set(labels.tolist()) != {0.0, 1.0}:
+                raise click.ClickException(
+                    f"Candidate OOF target '{target}' lacks both classes under the approved development mask."
+                )
+            expected_macro_aps.append(
+                float(average_precision_score(labels, pd.to_numeric(target_rows["prob"], errors="coerce")))
+            )
+        recomputed_macro_ap = round(float(np.mean(expected_macro_aps)), 5)
+        declared_macro_ap = cand.get("macro_average_precision")
+        if declared_macro_ap is None or not np.isclose(
+            float(declared_macro_ap), recomputed_macro_ap, rtol=0.0, atol=0.00001
+        ):
+            raise click.ClickException(
+                f"Candidate summary macro_average_precision={declared_macro_ap!r} does not match "
+                f"verified OOF predictions ({recomputed_macro_ap})."
+            )
+        cand["macro_average_precision"] = recomputed_macro_ap
+        expected_folds = sorted(
+            int(f) for f in eligible_candidate_rows["development_fold"].astype(int).unique() if int(f) >= 0
+        )
+        recorded_folds = sorted(int(f) for f in cand.get("folds", []))
+        if not recorded_folds or recorded_folds != expected_folds:
+            raise click.ClickException(
+                f"Candidate summary folds do not match frozen eligible Dataset v1 folds: "
+                f"recorded={recorded_folds}, expected={expected_folds}."
+            )
+        expected_support = {
+            "per_target_per_fold": [
+                {
+                    "target_id": str(target),
+                    "development_fold": int(fold),
+                    "positive_groups": int(group.loc[group["y"] == 1, "split_group_id"].nunique()),
+                    "negative_groups": int(group.loc[group["y"] == 0, "split_group_id"].nunique()),
+                }
+                for (target, fold), group in compare.groupby(["target_id", "development_fold"], sort=True)
+            ],
+            "per_target_per_cohort": [
+                {
+                    "target_id": str(target),
+                    "source_cohort": str(cohort),
+                    "positive_groups": int(group.loc[group["y"] == 1, "split_group_id"].nunique()),
+                    "negative_groups": int(group.loc[group["y"] == 0, "split_group_id"].nunique()),
+                }
+                for (target, cohort), group in compare.groupby(["target_id", "source_cohort"], sort=True)
+            ],
+        }
+        if cand.get("support_summary") != expected_support:
+            raise click.ClickException(f"Candidate summary support_summary does not match verified OOF rows: {p}.")
+        cand["support_summary"] = expected_support
+        baseline_path_raw = cand.get("baseline_oof_path")
+        baseline_sha = str(cand.get("baseline_oof_sha256") or "")
+        baseline_audit_path_raw = cand.get("baseline_audit_path")
+        baseline_audit_sha = str(cand.get("baseline_audit_sha256") or "")
+        if not baseline_path_raw or not baseline_sha or not baseline_audit_path_raw or not baseline_audit_sha:
+            raise click.ClickException(
+                f"Candidate summary '{p}' must bind the baseline OOF file and its provenance audit."
+            )
+        baseline_path = Path(str(baseline_path_raw))
+        if not baseline_path.is_absolute():
+            baseline_path = (p.parent / baseline_path).resolve()
+        baseline_audit_path = Path(str(baseline_audit_path_raw))
+        if not baseline_audit_path.is_absolute():
+            baseline_audit_path = (p.parent / baseline_audit_path).resolve()
+        if not baseline_path.is_file() or sha256_file(baseline_path) != baseline_sha:
+            raise click.ClickException(f"Candidate baseline OOF file missing or hash-mismatched: {baseline_path}.")
+        if not baseline_audit_path.is_file() or sha256_file(baseline_audit_path) != baseline_audit_sha:
+            raise click.ClickException(f"Candidate baseline OOF audit missing or hash-mismatched: {baseline_audit_path}.")
+        baseline_audit = json.loads(baseline_audit_path.read_text(encoding="utf-8"))
+        if not isinstance(baseline_audit, dict) or cand.get("baseline_audit") != baseline_audit:
+            raise click.ClickException(f"Candidate summary '{p}' baseline audit does not match its bound audit file.")
+        if str(baseline_audit.get("oof_predictions_sha256") or "") != sha256_file(baseline_path):
+            raise click.ClickException(f"Baseline audit OOF checksum does not match {baseline_path}.")
+        baseline_oof = pd.read_parquet(baseline_path)
+        try:
+            verified_comparison_rows = validate_baseline_oof_against_eval(
+                candidate_oof,
+                baseline_oof,
+                baseline_audit=baseline_audit,
+                expected_dataset_manifest_sha256=info.manifest_sha256,
+                expected_dataset_release_id=info.run_id,
+                expected_dataset_schema_version=info.schema_version,
+                expected_policy_hashes=policy_hashes,
+            )
+        except ValueError as exc:
+            raise click.ClickException(f"Candidate baseline provenance/coverage verification failed: {exc}") from None
+        hyperparameters = cand.get("training_hyperparameters")
+        if not isinstance(hyperparameters, dict):
+            raise click.ClickException(f"Candidate summary '{p}' is missing training hyperparameters for baseline verification.")
+        try:
+            bootstrap_replicates = int(hyperparameters["bootstrap_replicates"])
+            comparison_seed = int(hyperparameters["seed"])
+        except (KeyError, TypeError, ValueError):
+            raise click.ClickException(f"Candidate summary '{p}' has invalid baseline comparison settings.") from None
+        if bootstrap_replicates < 100:
+            raise click.ClickException(f"Candidate summary '{p}' bootstrap_replicates must be >= 100.")
+        verified_shortcut = paired_cluster_bootstrap_delta_ap(
+            verified_comparison_rows,
+            model_prob_col="prob",
+            baseline_prob_col="base_prob",
+            replicates=bootstrap_replicates,
+            seed=comparison_seed,
+        )
+        reported_shortcut = cand.get("shortcut_comparison")
+        for key in ("status", "delta_ci_low", "delta_macro_ap_mean"):
+            actual_value = reported_shortcut.get(key) if isinstance(reported_shortcut, dict) else None
+            expected_value = verified_shortcut.get(key)
+            if isinstance(expected_value, (int, float)):
+                if actual_value is None or not np.isclose(float(actual_value), float(expected_value), rtol=0.0, atol=1e-8):
+                    raise click.ClickException(f"Candidate summary shortcut_comparison.{key} does not match verified OOF data.")
+            elif actual_value != expected_value:
+                raise click.ClickException(f"Candidate summary shortcut_comparison.{key} does not match verified OOF data.")
+        cand["shortcut_comparison"] = verified_shortcut
+        xeno_rows = verified_comparison_rows[
+            verified_comparison_rows["source_cohort"].astype(str) == "xeno-canto"
+        ].copy()
+        if xeno_rows.empty:
+            raise click.ClickException("Candidate OOF does not provide the required xeno-canto within-cohort shortcut coverage.")
+        verified_within = paired_cluster_bootstrap_delta_ap(
+            xeno_rows,
+            model_prob_col="prob",
+            baseline_prob_col="base_prob",
+            replicates=bootstrap_replicates,
+            seed=comparison_seed,
+        )
+        reported_within = cand.get("within_cohort_shortcut_comparison")
+        reported_pair = reported_within.get("paired_comparison") if isinstance(reported_within, dict) else None
+        if not isinstance(reported_pair, dict) or any(
+            reported_pair.get(key) != verified_within.get(key)
+            for key in ("status", "delta_ci_low", "delta_macro_ap_mean")
+        ):
+            raise click.ClickException("Candidate within-cohort shortcut comparison does not match verified OOF data.")
+        cand["within_cohort_shortcut_comparison"] = {
+            **reported_within,
+            "paired_comparison": verified_within,
+        }
+        ck_hashes = cand.get("checkpoint_hashes")
+        ck_paths = cand.get("checkpoint_paths")
+        if not isinstance(ck_hashes, dict) or not ck_hashes or not isinstance(ck_paths, dict) or set(ck_hashes) != set(ck_paths):
+            raise click.ClickException(f"Candidate summary '{p}' must bind every checkpoint hash to a checkpoint path.")
+        artifacts: dict[str, dict[str, str]] = {}
+        for ck_key, expected_ck_sha in ck_hashes.items():
+            ck_path = Path(str(ck_paths[ck_key]))
+            if not ck_path.is_absolute():
+                ck_path = (p.parent / ck_path).resolve()
+            if not ck_path.is_file() or sha256_file(ck_path) != str(expected_ck_sha):
+                raise click.ClickException(f"Candidate checkpoint missing or hash-mismatched: {ck_path}.")
+            try:
+                import torch
+            except ImportError as exc:
+                raise click.ClickException("PyTorch is required to verify candidate checkpoint provenance.") from exc
+            ck_payload = torch.load(str(ck_path), map_location="cpu", weights_only=False)
+            ck_meta = ck_payload.get("metadata") if isinstance(ck_payload, dict) else None
+            if not isinstance(ck_meta, dict):
+                raise click.ClickException(f"Candidate checkpoint is missing metadata: {ck_path}.")
+            try:
+                ck_fold = int(str(ck_key).split("_")[-1])
+            except ValueError:
+                raise click.ClickException(f"Candidate checkpoint key does not identify a fold: {ck_key!r}.") from None
+            fit_rows = eligible_candidate_rows[eligible_candidate_rows["development_fold"].astype(int) != ck_fold]
+            val_rows = eligible_candidate_rows[eligible_candidate_rows["development_fold"].astype(int) == ck_fold]
+            expected_fit_groups = set(fit_rows["split_group_id"].astype(str))
+            expected_val_groups = set(val_rows["split_group_id"].astype(str))
+            expected_data_hash = sha256_json(
+                {
+                    "fold": ck_fold,
+                    "train_ids": sorted(fit_rows["instance_id"].astype(str).unique()),
+                    "val_ids": sorted(val_rows["instance_id"].astype(str).unique()),
+                }
+            )
+            checkpoint_mismatches = []
+            for key, expected_value in (
+                ("dataset_release_id", info.run_id),
+                ("dataset_manifest_sha256", info.manifest_sha256),
+                ("dataset_schema_version", info.schema_version),
+                ("model_family", cand.get("model_family")),
+                ("model_architecture", cand.get("architecture")),
+                ("model_config", cand.get("model_config")),
+                ("preprocessing_config", cand.get("preprocessing_config")),
+                ("policy_versions_and_hashes", policy_hashes),
+                ("split_fold_protocol", cand.get("split_fold_protocol")),
+                ("data_manifest_hash", expected_data_hash),
+            ):
+                if ck_meta.get(key) != expected_value:
+                    checkpoint_mismatches.append(key)
+            if (
+                int(ck_meta.get("held_out_fold", -1)) != ck_fold
+                or set(map(str, ck_meta.get("train_split_groups", []))) != expected_fit_groups
+                or set(map(str, ck_meta.get("val_split_groups", []))) != expected_val_groups
+                or ck_meta.get("outer_val_used_for_selection") is not False
+            ):
+                checkpoint_mismatches.append("frozen_fold_groups_or_selection_isolation")
+            if checkpoint_mismatches:
+                raise click.ClickException(
+                    f"Candidate checkpoint provenance/group mismatch for {ck_key}: {sorted(set(checkpoint_mismatches))}."
+                )
+            artifacts[str(ck_key)] = {"path": str(ck_path), "sha256": str(expected_ck_sha)}
+        cand["checkpoint_artifacts"] = artifacts
+        cand["oof_predictions_path"] = str(oof_path)
         candidates.append(cand)
         candidate_sources.append(
             {
@@ -1197,6 +1615,9 @@ def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Pa
                 "dataset_release_id": c_rel,
                 "dataset_manifest_sha256": c_sha,
                 "dataset_schema_version": c_sch,
+                "oof_predictions_path": str(oof_path),
+                "oof_predictions_sha256": oof_sha_expected,
+                "checkpoint_artifacts": artifacts,
             }
         )
 
@@ -1209,6 +1630,7 @@ def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Pa
         dataset_schema_version=info.schema_version,
         selection_policy_sha256=sel_sha,
         candidate_sources=candidate_sources,
+        shortcut_policy=shortcut_policy,
     )
     sel_inputs = dict(info.verified_table_checksums)
     for k, v in summary_hashes.items():
@@ -1246,8 +1668,8 @@ def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Pa
 @click.option("--fold-checkpoints-dir", type=click.Path(path_type=Path), default=None, help="Generate fitted-head OOF from fold_*/checkpoints/best_model.pt.")
 @click.option("--nested", is_flag=True, default=False, help="Generate strictly nested outer/inner teacher OOF predictions for Phase 8 distillation.")
 @click.option("--config", "cfg_path", type=click.Path(path_type=Path), default=None, help="Optional YAML config for --nested teacher training.")
+@click.option("--teacher-freeze", type=click.Path(path_type=Path), default=Path("reports/model_training/teacher/teacher_freeze.json"))
 @click.option("--fit-groups", type=click.Path(path_type=Path), default=None, help="Optional fit_groups_by_fold.json to cross-check (required only in --oof-windows mode).")
-@click.option("--teacher-checkpoint-sha256", type=str, required=True)
 @click.option("--fitted-head-sha256", type=str, default=None)
 @click.option("--zero-shot-native", is_flag=True, default=False)
 @click.option("--model-family", type=click.Choice(["crnn_mil", "dscnn_student"]), default="crnn_mil")
@@ -1267,8 +1689,8 @@ def generate_oof_cmd(
     fold_checkpoints_dir: Path | None,
     nested: bool,
     cfg_path: Path | None,
+    teacher_freeze: Path,
     fit_groups: Path | None,
-    teacher_checkpoint_sha256: str,
     fitted_head_sha256: str | None,
     zero_shot_native: bool,
     model_family: str,
@@ -1298,6 +1720,21 @@ def generate_oof_cmd(
     policy_hashes = require_gate_or_raise(
         policy_dir, "generate-oof", expected_release_id=info.run_id, expected_schema_version=info.schema_version
     )
+    freeze = verify_teacher_freeze_artifact(
+        teacher_freeze,
+        expected_release_id=info.run_id,
+        expected_manifest_sha256=info.manifest_sha256,
+        expected_schema_version=info.schema_version,
+        expected_selection_policy_sha256=policy_hashes.get("selection_policy"),
+        expected_policy_hashes=policy_hashes,
+    )
+    selected_teacher = freeze["selected_teacher"]
+    teacher_checkpoint_sha256 = str(selected_teacher["checkpoint_identity_sha256"])
+    if str(selected_teacher["model_family"]) != model_family or str(selected_teacher["architecture"]) != model_family:
+        raise click.ClickException(
+            f"Requested teacher family/architecture {model_family!r} does not match the Phase 6 selected teacher "
+            f"({selected_teacher['model_family']!r}/{selected_teacher['architecture']!r})."
+        )
     cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=True)
     oof_protocol = str(cvp.protocol or "frozen_stage6_folds")
     sa_df = reader.read_table("policy/split_assignments.parquet")
@@ -1310,6 +1747,7 @@ def generate_oof_cmd(
         fg_map = {int(k): set(v) for k, v in raw_fg.items()}
 
     oof_base_inputs = dict(info.verified_table_checksums)
+    oof_base_inputs["teacher_freeze"] = sha256_file(teacher_freeze)
     if fit_groups is not None:
         oof_base_inputs[f"fit_groups/{fit_groups.name}"] = sha256_file(fit_groups)
 
@@ -1317,26 +1755,38 @@ def generate_oof_cmd(
         lp, _ = load_training_label_policy(policy_dir / "training_label_policy.yaml", require_approved=True)
         raw_cfg = _load_yaml_dict_optional(cfg_path)
         aug_cfg = _load_augmentation_config(policy_dir, allow_val_sources_default=cvp.allow_validation_role_in_augmentation_pool)
+        frozen_pp = dict(selected_teacher.get("preprocessing_config") or {})
+        model_config = dict(selected_teacher["model_config"])
+        train_config = dict(selected_teacher.get("training_hyperparameters") or {})
+        eff_window_length_s = float(frozen_pp.get("window_length_s", float("nan")))
+        eff_fixed_window_count = int(frozen_pp.get("fixed_window_count", 0))
+        if not np.isfinite(eff_window_length_s) or eff_window_length_s <= 0 or eff_fixed_window_count <= 0:
+            raise click.ClickException("Phase 6 selected teacher has invalid frozen window preprocessing configuration.")
+        if raw_cfg:
+            for key, frozen_val in model_config.items():
+                if key in raw_cfg and raw_cfg[key] != frozen_val:
+                    raise click.ClickException(f"--config value {key!r} differs from the Phase 6 frozen teacher config.")
         if model_family == "dscnn_student":
-            fcfg = _build_feature_config_from_dict(dict(raw_cfg.get("feature_config") or {}), "ei_mfe", sample_rate_hz, 40, 7500.0)
-            factory = lambda: build_dscnn_student(n_mels=fcfg.n_mels, width=int(raw_cfg.get("width", 48)), num_blocks=int(raw_cfg.get("num_blocks", 3)), pooling_mode=pooling_mode)  # noqa: E731
+            fcfg = _build_feature_config_from_dict(frozen_pp, str(frozen_pp.get("feature_type", "ei_mfe")), sample_rate_hz, 40, 7500.0)
+            factory = lambda: build_dscnn_student(n_mels=fcfg.n_mels, width=int(model_config["width"]), num_blocks=int(model_config["num_blocks"]), pooling_mode=str(model_config["pooling_mode"]), dropout=float(model_config["dropout"]))  # noqa: E731
         else:
-            fcfg = _build_feature_config_from_dict(dict(raw_cfg.get("feature_config") or {}), "log_mel", sample_rate_hz, 64, 14000.0)
-            factory = lambda: build_task_trained_crnn_mil(n_mels=fcfg.n_mels, base_channels=int(raw_cfg.get("base_channels", 32)), rnn_hidden=int(raw_cfg.get("rnn_hidden", 128)), pooling_mode=pooling_mode)  # noqa: E731
+            fcfg = _build_feature_config_from_dict(frozen_pp, str(frozen_pp.get("feature_type", "log_mel")), sample_rate_hz, 64, 14000.0)
+            factory = lambda: build_task_trained_crnn_mil(n_mels=fcfg.n_mels, base_channels=int(model_config["base_channels"]), rnn_hidden=int(model_config["rnn_hidden"]), pooling_mode=str(model_config["pooling_mode"]), dropout=float(model_config.get("dropout", 0.25)), top_k=int(model_config.get("top_k", 2)), lse_temperature=float(model_config.get("lse_temperature", 1.0)))  # noqa: E731
         samples, _, load_report = _load_bag_samples_from_release(
-            reader, manifest_df, lp, window_length_s, fcfg.sample_rate_hz, fixed_window_count, fcfg, output_dir / "feature_cache",
+            reader, manifest_df, lp, eff_window_length_s, fcfg.sample_rate_hz, eff_fixed_window_count, fcfg, output_dir / "feature_cache",
             seed=seed, load_raw_waveforms=aug_cfg.has_waveform_transforms,
         )
         atomic_write_json(output_dir / "data_loading_report.json", load_report)
-        pp_cfg = {"feature_type": fcfg.feature_type, "sample_rate_hz": fcfg.sample_rate_hz, "n_mels": fcfg.n_mels, "window_length_s": window_length_s, "fixed_window_count": fixed_window_count, "fingerprint": fcfg.fingerprint()}
+        pp_cfg = frozen_pp
         base_cfg = MILTrainConfig(
-            experiment_id=str(raw_cfg.get("experiment_id", f"nested_teacher_{model_family}")),
+            experiment_id=f"nested_teacher_{model_family}",
             model_family=model_family,
-            pooling_mode=pooling_mode,
-            epochs=int(raw_cfg.get("epochs", epochs)),
-            batch_size_bags=int(raw_cfg.get("batch_size_bags", batch_size)),
-            learning_rate=float(raw_cfg.get("learning_rate", learning_rate)),
-            seed=int(raw_cfg.get("seed", seed)),
+            pooling_mode=str(model_config.get("pooling_mode", pooling_mode)),
+            epochs=int(train_config.get("epochs", epochs)),
+            batch_size_bags=int(train_config.get("batch_size_bags", batch_size)),
+            learning_rate=float(train_config.get("learning_rate", learning_rate)),
+            weight_decay=float(train_config.get("weight_decay", 1e-4)),
+            seed=int(train_config.get("seed", seed)),
             augmentation_config=aug_cfg,
             spec_augment_train_only=aug_cfg.spec_augment_enabled,
             balancing_strategy=str(lp.balancing_strategy or "none"),
@@ -1346,12 +1796,13 @@ def generate_oof_cmd(
             split_fold_protocol=oof_protocol,
             policy_versions_and_hashes=dict(policy_hashes),
             preprocessing_config=pp_cfg,
+            model_config=model_config,
         )
         res = generate_nested_teacher_oof_for_distillation(
             samples=samples,
             model_factory=factory,
             base_cfg=base_cfg,
-            teacher_checkpoint_sha256=teacher_checkpoint_sha256,
+            teacher_freeze_path=teacher_freeze,
             split_assignments_df=sa_with_status,
             output_dir=output_dir,
             batch_size=batch_size,
@@ -1539,6 +1990,7 @@ def train_student_cmd(
 ) -> None:
     """Phase 8: Controlled direct vs nested-OOF-distilled DS-CNN student comparison (fail-closed)."""
     assert_output_outside_release(output_dir, release_root)
+    dist_cfg_raw = _validate_distillation_config(_load_yaml_dict_optional(distillation_config))
     require_gate_or_raise(policy_dir, "train-student")
     reader = DatasetV1Reader(release_root)
     info = reader.preflight(verify_all_audio_checksums=False)
@@ -1551,16 +2003,16 @@ def train_student_cmd(
     verify_phase_1_5_readiness(phase_1_5_report, info.manifest_sha256, policy_hashes, cvp)
 
     # Require a selected, frozen Phase 6 teacher matching this release & selection policy
-    verify_teacher_freeze_artifact(
+    freeze_data = verify_teacher_freeze_artifact(
         teacher_freeze,
         expected_release_id=info.run_id,
         expected_manifest_sha256=info.manifest_sha256,
         expected_schema_version=info.schema_version,
         expected_selection_policy_sha256=sel_sha,
+        expected_policy_hashes=policy_hashes,
     )
 
     stu_cfg_raw = _load_yaml_dict_optional(student_config)
-    dist_cfg_raw = _load_yaml_dict_optional(distillation_config)
     aug_cfg = _load_augmentation_config(policy_dir, allow_val_sources_default=cvp.allow_validation_role_in_augmentation_pool)
 
     eff_sr = int(sample_rate_hz) if _cli_overrode(ctx, "sample_rate_hz") else int(stu_cfg_raw.get("sample_rate_hz", sample_rate_hz))
@@ -1570,8 +2022,8 @@ def train_student_cmd(
     eff_kd_w = float(kd_weight) if _cli_overrode(ctx, "kd_weight") else float(dist_cfg_raw.get("kd_weight", kd_weight))
     eff_kd_t = float(kd_temperature) if _cli_overrode(ctx, "kd_temperature") else float(dist_cfg_raw.get("temperature", kd_temperature))
     eff_min_cov = float(min_distill_coverage) if _cli_overrode(ctx, "min_distill_coverage") else float(dist_cfg_raw.get("min_coverage_fraction", min_distill_coverage))
-    align_method = str(dist_cfg_raw.get("alignment_method", "overlap_weighted_mean"))
-    min_ov = float(dist_cfg_raw.get("min_overlap_fraction", 0.5))
+    align_method = str(dist_cfg_raw["alignment_method"])
+    min_ov = float(dist_cfg_raw["min_overlap_fraction"])
     seed_list = _resolve_seeds(stu_cfg_raw, seed, seeds)
 
     manifest_df = build_recording_target_manifest(reader)
@@ -1579,14 +2031,6 @@ def train_student_cmd(
     status_lut = manifest_df[["instance_id", "formal_use_status"]].drop_duplicates(subset=["instance_id"])
     sa_with_status = sa_df.merge(status_lut, on="instance_id", how="left")
     audit_path = teacher_oof_audit if teacher_oof_audit is not None else teacher_oof.parent / "nested_oof_teacher_audit.json"
-    nested_oof, _ = verify_nested_teacher_oof_artifact(
-        nested_oof_path=teacher_oof,
-        audit_report_path=audit_path,
-        split_assignments_df=sa_with_status,
-        expected_dataset_manifest_sha256=info.manifest_sha256,
-        expected_dataset_release_id=info.run_id,
-        expected_dataset_schema_version=info.schema_version,
-    )
     fcfg = FeatureConfig(
         feature_type=str(stu_cfg_raw.get("feature_type", "ei_mfe")),
         sample_rate_hz=eff_sr,
@@ -1598,6 +2042,17 @@ def train_student_cmd(
         seed=seed_list[0], load_raw_waveforms=aug_cfg.has_waveform_transforms,
     )
     atomic_write_json(output_dir / "data_loading_report.json", load_report)
+    nested_oof, _ = verify_nested_teacher_oof_artifact(
+        nested_oof_path=teacher_oof,
+        audit_report_path=audit_path,
+        split_assignments_df=sa_with_status,
+        expected_dataset_manifest_sha256=info.manifest_sha256,
+        expected_dataset_release_id=info.run_id,
+        expected_dataset_schema_version=info.schema_version,
+        expected_window_df=win_df,
+        expected_policy_hashes=policy_hashes,
+        expected_teacher_freeze_sha256=sha256_file(teacher_freeze),
+    )
     fold_aug_hashes = _compute_fold_aug_pool_hashes(reader, allow_validation_role_sources=cvp.allow_validation_role_in_augmentation_pool)
 
     # Build fold-isolated nested distillation training sets (outer fold f never enters its own teacher!)
@@ -1651,6 +2106,13 @@ def train_student_cmd(
         split_fold_protocol=stu_protocol,
         policy_versions_and_hashes=dict(policy_hashes),
         preprocessing_config=stu_pp_cfg,
+        model_config={
+            "architecture": "dscnn_student",
+            "width": int(stu_cfg_raw.get("width", 48)),
+            "num_blocks": int(stu_cfg_raw.get("num_blocks", 3)),
+            "dropout": float(stu_cfg_raw.get("dropout", 0.15)),
+            "pooling_mode": str(stu_cfg_raw.get("pooling_mode", "mean")),
+        },
         source_teacher_oof_sha256=teacher_oof_sha,
     )
     stu_width = int(stu_cfg_raw.get("width", 48))
@@ -1749,6 +2211,14 @@ def train_student_cmd(
                 "kd_weight": eff_kd_w,
                 "kd_temperature": eff_kd_t,
                 "min_distill_coverage": eff_min_cov,
+                "distillation_config": {
+                    **dist_cfg_raw,
+                    "effective_kd_weight": eff_kd_w,
+                    "effective_temperature": eff_kd_t,
+                    "effective_min_coverage_fraction": eff_min_cov,
+                    "effective_alignment_method": align_method,
+                    "effective_min_overlap_fraction": min_ov,
+                },
                 "nested_teacher_oof_used": True,
                 "checkpoint_selection_mode": base_cfg.checkpoint_selection_mode,
             },
@@ -1878,7 +2348,7 @@ def export_student_cmd(student_config: Path, checkpoint: Path, release_root: Pat
 @click.option("--infer-from-checkpoint", is_flag=True, default=False, help="Run inference directly from --checkpoint over locked-test canonical audio AFTER lock acquisition.")
 @click.option("--model-family", type=click.Choice(["dscnn_student", "crnn_mil"]), default="dscnn_student")
 @click.option("--checkpoint", type=click.Path(path_type=Path), required=True)
-@click.option("--policy-dir", type=click.Path(path_type=Path), default=None, help="Optional policy directory to enforce full cross-policy approval gate.")
+@click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"), show_default=True, help="Complete policy directory; every required policy must be approved.")
 @click.option("--label-policy", type=click.Path(path_type=Path), default=Path("configs/training/training_label_policy.yaml"))
 @click.option("--selection-policy", type=click.Path(path_type=Path), default=Path("configs/training/selection_policy.yaml"))
 @click.option("--preprocessing-config", type=click.Path(path_type=Path), required=True, help="Actual YAML/JSON preprocessing config artifact used to compute the fingerprint.")
@@ -1940,7 +2410,7 @@ def eval_locked_test_cmd(
         model.load_state_dict(state_dict)
         model.eval()
         ewi = reader.read_table("policy/evaluation_window_index.parquet")
-        mf_lt = build_recording_target_manifest(reader)
+        mf_lt = build_recording_target_manifest(reader, allowed_roles={"locked_test"})
         bags, _ = build_recording_bags(ewi, window_length_s=wl, fixed_window_count=fwc, seed=202604, teacher_view=False, allowed_roles={"locked_test"}, sampling_strategy="uniform_stratified")
         sr_col = "canonical_32k_path" if fcfg.sample_rate_hz == 32000 else "canonical_16k_path"
         sha_col = "canonical_32k_sha256" if fcfg.sample_rate_hz == 32000 else "canonical_16k_sha256"
@@ -1975,7 +2445,7 @@ def eval_locked_test_cmd(
         label_policy_path=label_policy,
         selection_policy_path=selection_policy,
         preprocessing_config_path=preprocessing_config,
-        manifest_loader=lambda: build_recording_target_manifest(reader),
+        manifest_loader=lambda: build_recording_target_manifest(reader, allowed_roles={"locked_test"}),
         cross_split_candidates_loader=lambda: reader.read_table("facts/cross_split_candidates.parquet"),
         dataset_release_id=info.run_id,
         dataset_schema_version=info.schema_version,
@@ -1983,7 +2453,6 @@ def eval_locked_test_cmd(
         checkpoint_inference_fn=_infer_locked_test if infer_from_checkpoint else None,
         predictions_file_path=predictions,
         predictions_provenance_path=prov_path,
-        require_approved_policies=True,
     )
     lt_inputs = dict(info.verified_table_checksums)
     lt_inputs["permit_file"] = sha256_file(permit_file)

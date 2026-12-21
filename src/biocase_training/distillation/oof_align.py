@@ -243,10 +243,16 @@ def audit_nested_oof_teacher_predictions(
         raise OOFLeakageError(f"No nested teacher OOF predictions found for student outer_fold={outer_fold}.")
 
     sa_cols = ["instance_id", "split_group_id", "split_role", "development_fold"]
+    if "formal_use_status" in split_assignments_df.columns:
+        sa_cols.append("formal_use_status")
     for opt in ("hard_group_id", "session_cluster_id"):
         if opt in split_assignments_df.columns:
             sa_cols.append(opt)
     sa_sub = split_assignments_df[sa_cols].rename(columns={"development_fold": "_sa_development_fold"}).copy()
+    if "formal_use_status" in sa_sub.columns:
+        sa_sub = sa_sub[sa_sub["formal_use_status"].astype(str) == "permitted"].copy()
+    sa_sub = sa_sub[sa_sub["split_role"].astype(str).isin({"train", "validation"})].copy()
+    sa_sub = sa_sub[sa_sub["_sa_development_fold"].astype(int) >= 0]
     joined = sub.merge(sa_sub, on="instance_id", how="left", validate="many_to_one")
     if joined["split_group_id"].isna().any():
         raise OOFLeakageError("Nested OOF teacher table contains instance_id(s) absent from split_assignments.")
@@ -261,6 +267,29 @@ def audit_nested_oof_teacher_predictions(
             f"Nested OOF teacher table for outer_fold={outer_fold} has inner_fold disagreeing with frozen split_assignments."
         )
 
+    expected_fold_ids = set(sa_sub["_sa_development_fold"].astype(int).unique()) - {int(outer_fold)}
+    actual_fold_ids = set(sub["inner_fold"].astype(int).unique())
+    if actual_fold_ids != expected_fold_ids or set(int(f) for f in teacher_fit_groups_by_inner_fold) != expected_fold_ids:
+        raise OOFLeakageError(
+            f"Nested OOF fold coverage mismatch for outer_fold={outer_fold}: "
+            f"expected_inner_folds={sorted(expected_fold_ids)}, predictions={sorted(actual_fold_ids)}, "
+            f"fit_records={sorted(int(f) for f in teacher_fit_groups_by_inner_fold)}."
+        )
+    prob_cols = [c for c in nested_df.columns if str(c).startswith("prob_")]
+    if not prob_cols:
+        raise OOFLeakageError("Nested OOF teacher table has no target probability columns.")
+    probs = nested_df[prob_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float64)
+    if not np.isfinite(probs).all() or bool(((probs < 0.0) | (probs > 1.0)).any()):
+        raise OOFLeakageError("Nested OOF teacher probabilities must be finite values in [0.0, 1.0].")
+    if not np.isfinite(joined["start_s"].to_numpy(dtype=np.float64)).all() or not np.isfinite(
+        joined["end_s"].to_numpy(dtype=np.float64)
+    ).all() or bool((joined["end_s"].astype(float) <= joined["start_s"].astype(float)).any()):
+        raise OOFLeakageError("Nested OOF teacher timestamps must be finite intervals with end_s > start_s.")
+    if "window_id" not in sub.columns or sub["window_id"].astype(str).str.strip().eq("").any():
+        raise OOFLeakageError("Nested OOF teacher rows require non-empty window_id values.")
+    if sub.duplicated(["outer_fold", "window_id"]).any():
+        raise OOFLeakageError("Nested OOF teacher table contains duplicate window_id rows within an outer fold.")
+
     outer_rows = sa_sub[sa_sub["_sa_development_fold"].astype(int) == int(outer_fold)]
     outer_split_groups = set(outer_rows["split_group_id"].astype(str))
     sa_by_sg = sa_sub.groupby("split_group_id", sort=False)
@@ -268,12 +297,24 @@ def audit_nested_oof_teacher_predictions(
     outer_session_groups = set(outer_rows["session_cluster_id"].astype(str)) if "session_cluster_id" in outer_rows.columns else set()
 
     for inner_f, fit_groups in teacher_fit_groups_by_inner_fold.items():
+        expected_fit = set(
+            sa_sub.loc[
+                (sa_sub["_sa_development_fold"].astype(int) != int(outer_fold))
+                & (sa_sub["_sa_development_fold"].astype(int) != int(inner_f)),
+                "split_group_id",
+            ].astype(str)
+        )
         fg = {str(g) for g in fit_groups}
         ov_sg = fg & outer_split_groups
         if ov_sg:
             raise OOFLeakageError(
                 f"Cross-fold teacher leakage! outer_fold={outer_fold}, inner_fold={inner_f} fit set contains "
                 f"{len(ov_sg)} held-out outer split_group_id(s): {sorted(ov_sg)[:5]}"
+            )
+        if fg != expected_fit:
+            raise OOFLeakageError(
+                f"Nested OOF fit groups are not the exact frozen assignment for outer_fold={outer_fold}, "
+                f"inner_fold={inner_f}: missing={len(expected_fit - fg)}, extra={len(fg - expected_fit)}."
             )
         if outer_hard_groups:
             fit_hg = {str(h) for g in fg if g in sa_by_sg.groups for h in sa_by_sg.get_group(g)["hard_group_id"].astype(str)}
@@ -291,6 +332,23 @@ def audit_nested_oof_teacher_predictions(
                     f"Cross-fold teacher leakage on session_cluster_id for outer_fold={outer_fold}, inner_fold={inner_f}: "
                     f"{len(ov_sc)} shared cluster(s)."
                 )
+
+        expected_instances = set(
+            sa_sub.loc[sa_sub["_sa_development_fold"].astype(int) == int(inner_f), "instance_id"].astype(str)
+        )
+        actual_instances = set(
+            sub.loc[sub["inner_fold"].astype(int) == int(inner_f), "instance_id"].astype(str)
+        )
+        if actual_instances != expected_instances:
+            raise OOFLeakageError(
+                f"Nested OOF prediction group coverage mismatch for outer_fold={outer_fold}, inner_fold={inner_f}: "
+                f"missing={len(expected_instances - actual_instances)}, extra={len(actual_instances - expected_instances)}."
+            )
+        head_shas = set(sub.loc[sub["inner_fold"].astype(int) == int(inner_f), "fitted_head_sha256"].astype(str))
+        if len(head_shas) != 1 or any(len(h) != 64 for h in head_shas):
+            raise OOFLeakageError(
+                f"Nested OOF inner fold {inner_f} must bind exactly one SHA-256 checkpoint identity."
+            )
 
     for r in joined.itertuples(index=False):
         inf_f = int(r.inner_fold)

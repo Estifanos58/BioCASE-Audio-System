@@ -53,10 +53,10 @@ class ExposureEntry:
     citation: str
     rationale: str
 
-    def validate(self) -> None:
+    def validate(self, require_evidence_for_disjoint: bool = True) -> None:
         if self.exposure_label not in VALID_EXPOSURE_LABELS:
             raise ValueError(f"Invalid exposure_label '{self.exposure_label}'; allowed={VALID_EXPOSURE_LABELS}")
-        if self.exposure_label == "documented_disjoint" and not self.citation.strip():
+        if require_evidence_for_disjoint and self.exposure_label == "documented_disjoint" and not self.citation.strip():
             raise ValueError("documented_disjoint requires an explicit evidence citation.")
 
 
@@ -94,11 +94,27 @@ DEFAULT_MODEL_EXPOSURE_MATRIX: list[ExposureEntry] = [
 ]
 
 
-def exposure_matrix_as_records(entries: list[ExposureEntry] | None = None) -> list[dict[str, Any]]:
+def exposure_matrix_as_records(
+    entries: list[ExposureEntry] | None = None,
+    required_cohorts: tuple[str, ...] | list[str] | None = None,
+    allowed_exposure_labels: tuple[str, ...] | list[str] | None = None,
+    require_evidence_for_disjoint: bool = True,
+) -> list[dict[str, Any]]:
     mats = entries if entries is not None else DEFAULT_MODEL_EXPOSURE_MATRIX
     out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
     for e in mats:
-        e.validate()
+        e.validate(require_evidence_for_disjoint=require_evidence_for_disjoint)
+        key = (e.model_name, e.cohort)
+        if key in seen:
+            raise ValueError(f"Duplicate model/cohort exposure entry: {key!r}")
+        seen.add(key)
+        if allowed_exposure_labels is not None and e.exposure_label not in allowed_exposure_labels:
+            raise ValueError(
+                f"Exposure label {e.exposure_label!r} for {e.model_name}/{e.cohort} is not allowed by policy."
+            )
+        if required_cohorts is not None and e.cohort not in required_cohorts:
+            continue
         out.append(
             {
                 "model_name": e.model_name,
@@ -108,6 +124,12 @@ def exposure_matrix_as_records(entries: list[ExposureEntry] | None = None) -> li
                 "rationale": e.rationale,
             }
         )
+    if required_cohorts is not None:
+        models = {e.model_name for e in mats}
+        required_pairs = {(model, cohort) for model in models for cohort in required_cohorts}
+        missing = sorted(required_pairs - seen)
+        if missing:
+            raise ValueError(f"Exposure matrix is missing required model/cohort entries: {missing[:10]}")
     return out
 
 

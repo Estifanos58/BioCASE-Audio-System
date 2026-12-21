@@ -155,7 +155,8 @@ def test_exact_joins_reconciliation_and_union_negative_hours(tmp_path: Path) -> 
     rel = _make_synthetic_release(tmp_path / "rel")
     reader = DatasetV1Reader(rel)
     mf = build_recording_target_manifest(reader)
-    assert len(mf) == 18
+    assert len(mf) == 15
+    assert "locked_test" not in set(mf["split_role"].astype(str))
     assert "instance_id" in mf.columns
 
     # target_summed = (1.0h + 0.5h) * 3 targets = 4.5h; physical union = 1.0h + 0.5h = 1.5h!
@@ -165,7 +166,7 @@ def test_exact_joins_reconciliation_and_union_negative_hours(tmp_path: Path) -> 
     assert budget.union_unique_hard_groups_formal == 2
 
     rec = reconcile_manifest_counts(mf)
-    assert rec["unique_instances"] == 6
+    assert rec["unique_instances"] == 5
     assert rec["cross_target_clean_negative_rows"] == 0
 
     ct = summarize_cross_target_candidates(mf)

@@ -18,6 +18,14 @@ ALLOWED_UNKNOWN_PROVENANCE_POLICIES = frozenset({"exclude", "retain_disclose"})
 ALLOWED_BALANCING_STRATEGIES = frozenset({"none", "inverse_frequency"})
 ALLOWED_THRESHOLD_METHODS = frozenset({"max_f1", "youden_j"})
 ALLOWED_CALIBRATION_METHODS = frozenset({"none"})
+ALLOWED_TIE_BREAKING_RULES = frozenset({"smaller_model", "lexicographic_experiment_id"})
+ALLOWED_DISQUALIFYING_OUTCOMES = frozenset(
+    {
+        "shortcut_gate_failed",
+        "within_cohort_shortcut_failed",
+        "insufficient_cohort_support",
+    }
+)
 
 
 class PolicyBlockedError(RuntimeError):
@@ -25,7 +33,7 @@ class PolicyBlockedError(RuntimeError):
 
 
 class PolicyMetadata(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     version: str | None = None
     owner_approved: bool = False
@@ -53,7 +61,7 @@ class PolicyMetadata(BaseModel):
 
 
 class PositiveLabelRule(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     source_table: str = "policy/target_labels.parquet"
     primary_key: str = "target_label_id"
@@ -70,7 +78,7 @@ class PositiveLabelRule(BaseModel):
 
 
 class NegativeLabelRule(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     source_table: str = "policy/negative_strata.parquet"
     primary_key: str = "negative_record_id"
@@ -85,7 +93,7 @@ class NegativeLabelRule(BaseModel):
 
 
 class TrainingLabelPolicy(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     metadata: PolicyMetadata = Field(default_factory=PolicyMetadata)
     target_ids: list[str] = Field(default_factory=lambda: list(DEFAULT_TARGETS))
@@ -113,8 +121,36 @@ class TrainingLabelPolicy(BaseModel):
             )
         if not self.allowed_development_roles:
             issues.append("allowed_development_roles is empty")
+        elif not set(self.allowed_development_roles).issubset({"train", "validation"}):
+            issues.append("allowed_development_roles may contain only 'train' and 'validation'")
         if "locked_test" in self.allowed_development_roles or "excluded" in self.allowed_development_roles:
             issues.append("locked_test/excluded MUST NOT appear in allowed_development_roles")
+        if not {"locked_test", "excluded"}.issubset(self.forbidden_roles):
+            issues.append("forbidden_roles must include 'locked_test' and 'excluded'")
+        if len(set(self.target_ids)) != len(self.target_ids) or set(self.target_ids) != set(DEFAULT_TARGETS):
+            issues.append(f"target_ids must contain exactly the three supported targets: {list(DEFAULT_TARGETS)!r}")
+        if set(self.per_target_loss_weights) != set(DEFAULT_TARGETS):
+            issues.append("per_target_loss_weights must contain exactly the three supported targets")
+        if (
+            self.positives.source_table != "policy/target_labels.parquet"
+            or self.positives.primary_key != "target_label_id"
+            or self.positives.logical_key != ["entity_id", "target_id", "label_scope"]
+            or self.positives.split_join_column != "instance_id"
+            or self.positives.required_label_scope != "recording"
+            or self.positives.required_state != "1"
+            or self.positives.required_release_loss_mask != 1
+        ):
+            issues.append("positives schema/join/state fields must match the Dataset v1 recording-label contract")
+        if not self.positives.exclude_label_conflicts:
+            issues.append("positives.exclude_label_conflicts must be true")
+        if (
+            self.negatives.source_table != "policy/negative_strata.parquet"
+            or self.negatives.primary_key != "negative_record_id"
+            or self.negatives.logical_key != ["instance_id", "target_id"]
+            or self.negatives.join_column != "instance_id"
+            or self.negatives.required_bag_state != "0"
+        ):
+            issues.append("negatives schema/join/state fields must match the Dataset v1 clean-negative contract")
         if self.positives.join_column != "entity_id":
             issues.append("positives.join_column must be 'entity_id' per Dataset v1 Stage 5a schema")
         if not self.positives.allowed_label_origins:
@@ -125,6 +161,8 @@ class TrainingLabelPolicy(BaseModel):
             issues.append("negatives.allowed_negative_strata is empty")
         if not self.negatives.require_clean_negative_eligible:
             issues.append("negatives.require_clean_negative_eligible must be true for the primary clean-negative arm")
+        if not self.negatives.require_contamination_screen_complete:
+            issues.append("negatives.require_contamination_screen_complete must be true")
         if not self.negatives.authorize_downstream_training_mask_override:
             issues.append("negatives.authorize_downstream_training_mask_override is false (Stage 5a sets loss_mask=0)")
         if not self.incomplete_screen_policy:
@@ -178,7 +216,7 @@ class TrainingLabelPolicy(BaseModel):
 
 
 class CrossTargetExperimentPolicy(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     metadata: PolicyMetadata = Field(default_factory=PolicyMetadata)
     enabled: bool = False
@@ -196,6 +234,9 @@ class CrossTargetExperimentPolicy(BaseModel):
         if not self.enabled:
             return []
         issues: list[str] = self.metadata.unresolved_metadata("cross_target_experiment_policy.metadata")
+        issues.append(
+            "cross_target_experiment_policy.enabled=true is unsupported; no isolated cross-target training path is implemented"
+        )
         if not self.separate_from_primary_arm:
             issues.append("cross_target_experiment_policy.separate_from_primary_arm must be true")
         if not self.never_modify_locked_test_labels:
@@ -206,7 +247,7 @@ class CrossTargetExperimentPolicy(BaseModel):
 
 
 class DevelopmentCVPolicy(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     metadata: PolicyMetadata = Field(default_factory=PolicyMetadata)
     protocol: str | None = None  # "option_a_five_fold_combined_train_validation" | "option_b_train_only_fixed_val"
@@ -229,6 +270,10 @@ class DevelopmentCVPolicy(BaseModel):
             issues.append("protocol must be set to Option A or Option B")
         if not self.use_frozen_stage6_folds:
             issues.append("use_frozen_stage6_folds must be true (do not reshuffle Dataset v1)")
+        if self.group_key != "split_group_id":
+            issues.append("group_key must be 'split_group_id' for the frozen Stage 6 grouping")
+        if self.allow_validation_role_in_augmentation_pool:
+            issues.append("allow_validation_role_in_augmentation_pool=true is unsupported due to validation leakage")
         if not self.fold_specific_augmentation_required:
             issues.append("fold_specific_augmentation_required must be true (prevent augmentation leakage)")
         if self.protocol == "option_a_five_fold_combined_train_validation" and self.validation_role_is_untouched_holdout is not False:
@@ -247,7 +292,7 @@ class DevelopmentCVPolicy(BaseModel):
 
 
 class BootstrapConfig(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     cluster_key: str = "split_group_id"
     confidence_level: float = 0.95
@@ -256,7 +301,7 @@ class BootstrapConfig(BaseModel):
 
 
 class ShortcutGateConfig(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     baseline: str = "metadata_plus_duration"
     practical_delta_macro_ap: float | None = None
@@ -264,7 +309,7 @@ class ShortcutGateConfig(BaseModel):
 
 
 class MinimumSupportConfig(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     per_target_per_fold_positive_groups: int | None = None
     per_target_per_fold_negative_groups: int | None = None
@@ -272,7 +317,7 @@ class MinimumSupportConfig(BaseModel):
 
 
 class SelectionPolicy(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     metadata: PolicyMetadata = Field(default_factory=PolicyMetadata)
     development_protocol: str | None = None
@@ -291,6 +336,27 @@ class SelectionPolicy(BaseModel):
 
     def unresolved_decisions(self) -> list[str]:
         issues: list[str] = self.metadata.unresolved_metadata("metadata")
+        if self.primary_metric != "macro_average_precision":
+            issues.append("primary_metric must be 'macro_average_precision' for the implemented teacher selector")
+        allowed_secondary = {
+            "per_target_average_precision",
+            "per_target_roc_auc",
+            "brier_score",
+            "ece_binned_with_caveat",
+        }
+        if (
+            len(set(self.secondary_metrics)) != len(self.secondary_metrics)
+            or not set(self.secondary_metrics).issubset(allowed_secondary)
+        ):
+            issues.append(f"secondary_metrics contains duplicates or unsupported values; allowed={sorted(allowed_secondary)}")
+        if self.bootstrap.cluster_key != "split_group_id":
+            issues.append("bootstrap.cluster_key must be 'split_group_id'")
+        if not 0.0 < float(self.bootstrap.confidence_level) < 1.0:
+            issues.append("bootstrap.confidence_level must be strictly between 0 and 1")
+        if int(self.bootstrap.seed) < 0:
+            issues.append("bootstrap.seed must be non-negative")
+        if self.shortcut_gate.baseline != "metadata_plus_duration":
+            issues.append("shortcut_gate.baseline must be 'metadata_plus_duration'")
         if not self.development_protocol:
             issues.append("development_protocol is unset")
         if self.shortcut_gate.practical_delta_macro_ap is None or float(self.shortcut_gate.practical_delta_macro_ap) < 0.0:
@@ -321,13 +387,23 @@ class SelectionPolicy(BaseModel):
             )
         if not self.tie_breaking_rules:
             issues.append("tie_breaking_rules is empty")
+        elif len(set(self.tie_breaking_rules)) != len(self.tie_breaking_rules) or not set(
+            self.tie_breaking_rules
+        ).issubset(ALLOWED_TIE_BREAKING_RULES):
+            issues.append(
+                f"tie_breaking_rules contains duplicates or unsupported values; allowed={sorted(ALLOWED_TIE_BREAKING_RULES)}"
+            )
+        if not self.shortcut_gate.require_paired_ci_lower_bound_above_margin:
+            issues.append("shortcut_gate.require_paired_ci_lower_bound_above_margin=false is unsupported")
+        if float(self.bootstrap.confidence_level) != 0.95:
+            issues.append("bootstrap.confidence_level must be 0.95 for the implemented paired-CI gate")
         if not self.locked_test_one_final_report_only_event:
             issues.append("locked_test_one_final_report_only_event must be true")
         return issues
 
 
 class ShortcutPolicy(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     metadata: PolicyMetadata = Field(default_factory=PolicyMetadata)
     metadata_duration_categorical_cols: list[str] = Field(
@@ -356,15 +432,44 @@ class ShortcutPolicy(BaseModel):
 
     def unresolved_decisions(self) -> list[str]:
         issues: list[str] = self.metadata.unresolved_metadata("metadata")
+        expected_cat_cols = ["source_site", "source_dataset", "container_format", "codec_name"]
+        expected_num_cols = [
+            "native_sample_rate_hz",
+            "channels",
+            "decoded_duration_s",
+            "rms_dbfs",
+            "noise_floor_dbfs",
+            "dynamic_range_db",
+            "effective_bandwidth_hz",
+            "clipping_fraction",
+            "dc_offset",
+            "near_silence_fraction",
+        ]
+        expected_ltas_cols = [f"low_act_ltas_b{i}" for i in range(8)] + [
+            "low_act_centroid_hz",
+            "low_act_flatness",
+        ]
+        if self.metadata_duration_categorical_cols != expected_cat_cols:
+            issues.append("metadata_duration_categorical_cols must match the implemented shortcut feature allowlist")
+        if self.metadata_duration_numeric_cols != expected_num_cols:
+            issues.append("metadata_duration_numeric_cols must match the implemented shortcut feature allowlist")
+        if self.inactive_audio_ltas_cols != expected_ltas_cols:
+            issues.append("inactive_audio_ltas_cols must match the implemented shortcut feature allowlist")
         if self.practical_delta_macro_ap is None or float(self.practical_delta_macro_ap) < 0.0:
             issues.append("practical_delta_macro_ap must be a non-negative float")
         if not self.disqualifying_outcomes:
             issues.append("disqualifying_outcomes is empty")
+        elif not set(self.disqualifying_outcomes).issubset(ALLOWED_DISQUALIFYING_OUTCOMES):
+            issues.append(
+                f"disqualifying_outcomes contains unsupported values; allowed={sorted(ALLOWED_DISQUALIFYING_OUTCOMES)}"
+            )
+        if not self.require_within_cohort_check:
+            issues.append("require_within_cohort_check=false is unsupported; within-cohort checks are mandatory")
         return issues
 
 
 class ExposurePolicy(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
     metadata: PolicyMetadata = Field(default_factory=PolicyMetadata)
     required_cohorts: list[str] = Field(
@@ -381,6 +486,31 @@ class ExposurePolicy(BaseModel):
         issues: list[str] = self.metadata.unresolved_metadata("metadata")
         if self.allow_kaggle_private_audio_upload is None:
             issues.append("allow_kaggle_private_audio_upload is unset (verify license/terms before cloud upload)")
+        elif self.allow_kaggle_private_audio_upload:
+            issues.append("allow_kaggle_private_audio_upload=true is unsupported; private-audio upload is not implemented")
+        if not self.required_cohorts or len(set(self.required_cohorts)) != len(self.required_cohorts):
+            issues.append("required_cohorts must be a non-empty unique list")
+        elif not set(self.required_cohorts).issubset(
+            {"esc50", "xeno-canto", "rwtrain", "rwtest", "other_untagged"}
+        ):
+            issues.append("required_cohorts contains unsupported cohort names")
+        if not self.allowed_exposure_labels or not set(self.allowed_exposure_labels).issubset(
+            {"documented_overlap", "possible_overlap", "unknown", "documented_disjoint"}
+        ):
+            issues.append("allowed_exposure_labels is empty or contains unsupported values")
+        if len(set(self.allowed_exposure_labels)) != len(self.allowed_exposure_labels):
+            issues.append("allowed_exposure_labels contains duplicates")
+        if not self.approved_pretrained_checkpoints:
+            issues.append("approved_pretrained_checkpoints must pin at least one approved checkpoint SHA-256")
+        elif any(
+            len(str(value)) != 64 or any(ch not in "0123456789abcdefABCDEF" for ch in str(value))
+            for value in self.approved_pretrained_checkpoints
+        ):
+            issues.append("approved_pretrained_checkpoints must contain valid SHA-256 hex digests")
+        if len(set(value.lower() for value in self.approved_pretrained_checkpoints)) != len(
+            self.approved_pretrained_checkpoints
+        ):
+            issues.append("approved_pretrained_checkpoints contains duplicate SHA-256 values")
         return issues
 
 

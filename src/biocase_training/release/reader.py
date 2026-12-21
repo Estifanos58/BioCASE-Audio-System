@@ -401,7 +401,12 @@ class DatasetV1Reader:
             return self.preflight(verify_all_audio_checksums=False)
         return self._info
 
-    def read_table(self, rel_path: str, columns: list[str] | None = None) -> pd.DataFrame:
+    def read_table(
+        self,
+        rel_path: str,
+        columns: list[str] | None = None,
+        filters: list[tuple[str, str, Any]] | None = None,
+    ) -> pd.DataFrame:
         """Read a Parquet table strictly read-only after verifying required columns exist."""
         full_p = (self.release_root / rel_path).resolve()
         try:
@@ -416,7 +421,7 @@ class DatasetV1Reader:
             missing = [c for c in required if c not in present]
             if missing:
                 raise AssertionError(f"Table '{rel_path}' missing required columns: {missing}")
-        return pd.read_parquet(full_p, columns=columns)
+        return pd.read_parquet(full_p, columns=columns, filters=filters)
 
     def read_text(self, rel_path: str) -> str:
         full_p = (self.release_root / rel_path).resolve()

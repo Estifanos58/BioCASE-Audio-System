@@ -37,7 +37,10 @@ def _assert_unique(df: pd.DataFrame, cols: list[str], table_name: str) -> None:
         raise AssertionError(f"Duplicate logical/primary key {cols} in {table_name}: {dups} duplicate row(s).")
 
 
-def build_recording_target_manifest(reader: DatasetV1Reader) -> pd.DataFrame:
+def build_recording_target_manifest(
+    reader: DatasetV1Reader,
+    allowed_roles: set[str] | None = None,
+) -> pd.DataFrame:
     """Build deterministic per-(instance_id, target_id) manifest obeying exact Dataset v1 joins.
 
     Exact join contract (Master Plan Section 4.3):
@@ -46,10 +49,23 @@ def build_recording_target_manifest(reader: DatasetV1Reader) -> pd.DataFrame:
     - source_metadata.instance_id, audio_measurements.instance_id, decode_results.instance_id,
       signal_health.instance_id, model_concordance.(instance_id, target_id), model_screen_summary (BirdNET)
     """
-    tl = reader.read_table("policy/target_labels.parquet")
+    roles = set(allowed_roles) if allowed_roles is not None else {"train", "validation"}
+    if "excluded" in roles:
+        raise ValueError("Manifest construction must not include excluded rows.")
     sa = reader.read_table("policy/split_assignments.parquet")
+    sa = sa[sa["split_role"].astype(str).isin(roles)].copy()
+    instance_ids = sorted(sa["instance_id"].astype(str).unique().tolist())
+    if not instance_ids:
+        raise ValueError(f"No split assignments found for allowed roles {sorted(roles)}.")
+    tl = reader.read_table(
+        "policy/target_labels.parquet",
+        filters=[("entity_id", "in", instance_ids)],
+    )
     sg = reader.read_table("policy/split_groups.parquet")
-    ns = reader.read_table("policy/negative_strata.parquet")
+    ns = reader.read_table(
+        "policy/negative_strata.parquet",
+        filters=[("instance_id", "in", instance_ids)],
+    )
     sm = reader.read_table(
         "facts/source_metadata.parquet",
         columns=[
@@ -87,6 +103,7 @@ def build_recording_target_manifest(reader: DatasetV1Reader) -> pd.DataFrame:
             "concordance_state",
             "contamination_candidate",
         ],
+        filters=[("instance_id", "in", instance_ids)],
     )
     can = reader.read_table(
         "facts/canonical_audio_manifest.parquet",
@@ -172,6 +189,16 @@ def build_recording_target_manifest(reader: DatasetV1Reader) -> pd.DataFrame:
 
     # Join provenance, measurements, decode, signal health, concordance
     sm_join = sm.drop(columns=["formal_use_status"])
+    before_model_concordance = len(df)
+    expected_mc_keys = set(zip(df["instance_id"].astype(str), df["target_id"].astype(str)))
+    actual_mc_keys = set(zip(mc["instance_id"].astype(str), mc["target_id"].astype(str)))
+    if expected_mc_keys != actual_mc_keys:
+        missing_mc = expected_mc_keys - actual_mc_keys
+        extra_mc = actual_mc_keys - expected_mc_keys
+        raise AssertionError(
+            "model_concordance key coverage mismatch: "
+            f"missing={len(missing_mc)}, extra={len(extra_mc)}."
+        )
     df = (
         df.merge(sm_join, on="instance_id", how="left", validate="many_to_one")
         .merge(am, on="instance_id", how="left", validate="many_to_one")
@@ -179,6 +206,10 @@ def build_recording_target_manifest(reader: DatasetV1Reader) -> pd.DataFrame:
         .merge(sh, on="instance_id", how="left", validate="many_to_one")
         .merge(mc, on=["instance_id", "target_id"], how="left", validate="one_to_one")
     )
+    if len(df) != before_model_concordance:
+        raise AssertionError(
+            f"Required feature joins changed manifest cardinality: expected={before_model_concordance}, actual={len(df)}."
+        )
 
     # Attach canonical 32k and 16k status/paths/checksums
     can32 = (

@@ -60,6 +60,14 @@ def compute_binary_target_metrics(
     """Compute AP, ROC-AUC, Brier, ECE, P/R/F1/specificity, prevalence, and confusion counts."""
     y = np.asarray(y_true, dtype=np.int64)
     p = np.asarray(y_prob, dtype=np.float64)
+    if y.ndim != 1 or p.ndim != 1 or y.shape != p.shape:
+        raise ValueError(f"y_true and y_prob must be same-length 1D arrays; got {y.shape} and {p.shape}.")
+    if not np.isin(y, (0, 1)).all():
+        raise ValueError("y_true must contain only binary 0/1 labels.")
+    if not np.isfinite(p).all() or bool(((p < 0.0) | (p > 1.0)).any()):
+        raise ValueError("y_prob must contain finite probabilities in [0.0, 1.0].")
+    if not np.isfinite(float(threshold)) or not 0.0 <= float(threshold) <= 1.0:
+        raise ValueError(f"threshold must be finite and in [0.0, 1.0]; got {threshold!r}.")
     n = int(y.size)
     pos = int((y == 1).sum())
     neg = int((y == 0).sum())
@@ -185,9 +193,22 @@ def compute_nested_oof_threshold_metrics(
     )
     folds = sorted(int(f) for f in target_df[fold_col].unique()) if fold_col in target_df.columns else []
     if len(folds) < 2 or base["status"] != "ok":
+        if base["status"] == "ok":
+            base.update(
+                {
+                    "precision": None,
+                    "recall": None,
+                    "f1": None,
+                    "specificity": None,
+                    "tp": None,
+                    "fp": None,
+                    "tn": None,
+                    "fn": None,
+                }
+            )
         return {
             **base,
-            "threshold_eval_mode": "fallback_insufficient_folds",
+            "threshold_eval_mode": "unavailable_insufficient_folds",
             "threshold_method": method,
             "deployment_threshold": deploy_th,
             "nested_oof_thresholds_by_fold": {},
@@ -478,6 +499,9 @@ class FinalLockedTestPermit:
     owner_confirmed_one_shot: bool = False
     dataset_release_id: str | None = None
     dataset_manifest_sha256: str | None = None
+    dataset_schema_version: str | None = None
+    model_architecture: str | None = None
+    model_config_sha256: str | None = None
 
     def validate(self) -> None:
         if not self.owner_confirmed_one_shot:
@@ -491,4 +515,13 @@ class FinalLockedTestPermit:
             ("preregistered_at_utc", self.preregistered_at_utc),
         ):
             if not str(val).strip():
+                raise LockedTestGuardError(f"Locked-test evaluation blocked: missing pre-registered '{name}'.")
+        for name, val in (
+            ("dataset_release_id", self.dataset_release_id),
+            ("dataset_manifest_sha256", self.dataset_manifest_sha256),
+            ("dataset_schema_version", self.dataset_schema_version),
+            ("model_architecture", self.model_architecture),
+            ("model_config_sha256", self.model_config_sha256),
+        ):
+            if not str(val or "").strip():
                 raise LockedTestGuardError(f"Locked-test evaluation blocked: missing pre-registered '{name}'.")

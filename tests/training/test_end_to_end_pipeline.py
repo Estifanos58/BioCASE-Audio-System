@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
+import yaml
 
 import biocase_training.evaluation.locked_test as locked_test_mod
 from biocase_training.audio.features import FingerprintedFeatureCache, compute_window_signature
@@ -43,7 +45,7 @@ from biocase_training.models.optional_transformer.adapter import OptionalTransfo
 from biocase_training.models.perch.adapter import _compute_savedmodel_digest, load_local_perch_v2_adapter
 from biocase_training.models.student.models import build_dscnn_student
 from biocase_training.models.task_trained.models import build_task_trained_crnn_mil
-from biocase_training.registry.run_registry import get_training_code_fingerprint, sha256_file
+from biocase_training.registry.run_registry import get_training_code_fingerprint, sha256_file, sha256_json
 from biocase_training.release.reader import DatasetV1Reader
 from biocase_training.shortcuts.baselines import build_phase_1_5_data_adequacy_report
 from biocase_training.training.encoder_benchmark import run_frozen_encoder_benchmark
@@ -62,6 +64,44 @@ from biocase_training.training.trainer import (
     verify_phase_1_5_readiness,
 )
 from tests.training.test_release_and_manifests import _make_synthetic_release
+
+
+def _write_locked_policy_set(policy_dir: Path, info: object, label_policy_path: Path, selection_policy_path: Path) -> None:
+    policy_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(label_policy_path, policy_dir / "training_label_policy.yaml")
+    shutil.copyfile(selection_policy_path, policy_dir / "selection_policy.yaml")
+    selection = yaml.safe_load(selection_policy_path.read_text(encoding="utf-8"))
+    meta = dict(selection["metadata"])
+    meta["dataset_schema_version"] = str(getattr(info, "schema_version"))
+    cv = {
+        "metadata": meta,
+        "protocol": selection["development_protocol"],
+        "validation_role_is_untouched_holdout": False,
+        "minimum_positive_groups_per_target_fold": 1,
+        "minimum_negative_groups_per_target_fold": 1,
+        "minimum_positive_hours_per_target_fold": 0.01,
+        "minimum_negative_hours_per_target_fold": 0.01,
+    }
+    shortcut = {
+        "metadata": meta,
+        "practical_delta_macro_ap": selection["shortcut_gate"]["practical_delta_macro_ap"],
+        "disqualifying_outcomes": [
+            "shortcut_gate_failed",
+            "within_cohort_shortcut_failed",
+            "insufficient_cohort_support",
+        ],
+    }
+    exposure = {
+        "metadata": meta,
+        "allow_kaggle_private_audio_upload": False,
+        "approved_pretrained_checkpoints": ["f" * 64],
+    }
+    for name, value in (
+        ("development_cv_policy.yaml", cv),
+        ("shortcut_policy.yaml", shortcut),
+        ("exposure_policy.yaml", exposure),
+    ):
+        (policy_dir / name).write_text(yaml.safe_dump(value), encoding="utf-8")
 
 
 def _make_approved_label_policy(**overrides: object) -> TrainingLabelPolicy:
@@ -202,14 +242,6 @@ def test_policy_gates_validate_all_decisions_and_cross_target(tmp_path: Path) ->
 def test_e2e_mil_cv_resume_teacher_oof_distill_export_and_locked_test(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     torch = pytest.importorskip("torch")
     samples = _make_synthetic_bags(n_per_fold=8, feat_shape=(2, 16, 16))
-    base_oof = pd.DataFrame(
-        [
-            (s.instance_id, t, 0.5)
-            for s in samples
-            for t in DEFAULT_TARGETS
-        ],
-        columns=["instance_id", "target_id", "prob"],
-    )
     cfg = MILTrainConfig(
         experiment_id="e2e_crnn",
         pooling_mode="attention",
@@ -225,8 +257,6 @@ def test_e2e_mil_cv_resume_teacher_oof_distill_export_and_locked_test(tmp_path: 
         cfg,
         mil_dir,
         resume=False,
-        baseline_oof_df=base_oof,
-        practical_delta_macro_ap=0.05,
     )
     assert res["macro_average_precision"] is not None
     assert "overlap_sensitivity" in res and "cohort_metrics" in res
@@ -262,10 +292,30 @@ def test_e2e_mil_cv_resume_teacher_oof_distill_export_and_locked_test(tmp_path: 
     )
     assert sel_res["status"] == "no_qualified_teacher"
 
+    checkpoint_paths = {
+        str(fold): mil_dir / f"fold_{fold}" / "checkpoints" / "best_model.pt"
+        for fold in res["folds"]
+    }
+    checkpoint_hashes = {key: sha256_file(path) for key, path in checkpoint_paths.items()}
+    qualified_candidate = {
+        "experiment_id": "good",
+        "macro_average_precision": 0.9,
+        "n_seeds": 1,
+        "model_family": "task_trained_mil",
+        "architecture": "crnn_mil",
+        "model_config": {"architecture": "crnn_mil", "pooling_mode": "attention"},
+        "checkpoint_hashes": checkpoint_hashes,
+        "checkpoint_artifacts": {
+            key: {"path": str(checkpoint_paths[key]), "sha256": digest}
+            for key, digest in checkpoint_hashes.items()
+        },
+        "folds": list(res["folds"]),
+        "support_summary": res["support_summary"],
+        "within_cohort_shortcut_comparison": {"status": "ok", "passed": True},
+        "shortcut_comparison": {"status": "ok", "delta_ci_low": 0.12, "delta_macro_ap_mean": 0.20},
+    }
     sel_ok = select_research_teacher(
-        [
-            {"experiment_id": "good", "macro_average_precision": 0.9, "n_seeds": 1, "shortcut_comparison": {"status": "ok", "delta_ci_low": 0.12, "delta_macro_ap_mean": 0.20}},
-        ],
+        [qualified_candidate],
         sel_pol,
         tmp_path / "teacher_ok",
     )
@@ -325,11 +375,28 @@ def test_e2e_mil_cv_resume_teacher_oof_distill_export_and_locked_test(tmp_path: 
     info = reader.preflight(verify_all_audio_checksums=False)
     from biocase_training.data.manifests import build_recording_target_manifest
 
-    mf = build_recording_target_manifest(reader)
+    locked_mf = build_recording_target_manifest(reader, allowed_roles={"locked_test"})
     cs_df = reader.read_table("facts/cross_split_candidates.parquet")
-    preds_lt = pd.DataFrame([("inst_lt", "red_billed_quelea", 0.9)], columns=["instance_id", "target_id", "prob"])
+    preds_lt = pd.DataFrame(
+        [("inst_lt", target, 0.9) for target in DEFAULT_TARGETS],
+        columns=["instance_id", "target_id", "prob"],
+    )
     ck_p = tmp_path / "final_model.pt"
-    ck_p.write_bytes(b"final-weights")
+    model_config = {"architecture": "test_locked_model", "width": 4}
+    preprocessing_config = {"feature_type": "ei_mfe", "sample_rate_hz": 16000, "n_mels": 40}
+    torch.save(
+        {
+            "metadata": {
+                "dataset_release_id": info.run_id,
+                "dataset_manifest_sha256": info.manifest_sha256,
+                "dataset_schema_version": info.schema_version,
+                "model_architecture": "test_locked_model",
+                "model_config": model_config,
+                "preprocessing_config": preprocessing_config,
+            }
+        },
+        ck_p,
+    )
     import yaml as _yaml
 
     lp_p = tmp_path / "label_policy.yaml"
@@ -368,6 +435,8 @@ def test_e2e_mil_cv_resume_teacher_oof_distill_export_and_locked_test(tmp_path: 
     )
     pp_cfg = tmp_path / "preprocess.yaml"
     pp_cfg.write_text("feature_type: ei_mfe\nsample_rate_hz: 16000\nn_mels: 40\n", encoding="utf-8")
+    policy_dir = tmp_path / "locked_policies"
+    _write_locked_policy_set(policy_dir, info, lp_p, sp_p)
     pp_fp = compute_preprocessing_fingerprint_from_config(pp_cfg)
     permit = FinalLockedTestPermit(
         code_fingerprint=get_training_code_fingerprint(),
@@ -380,6 +449,9 @@ def test_e2e_mil_cv_resume_teacher_oof_distill_export_and_locked_test(tmp_path: 
         owner_confirmed_one_shot=True,
         dataset_release_id=info.run_id,
         dataset_manifest_sha256=info.manifest_sha256,
+        dataset_schema_version=info.schema_version,
+        model_architecture="test_locked_model",
+        model_config_sha256=sha256_json(model_config),
     )
     pred_prov_p = tmp_path / "preds_lt.provenance.json"
     pred_prov_p.write_text(
@@ -389,6 +461,9 @@ def test_e2e_mil_cv_resume_teacher_oof_distill_export_and_locked_test(tmp_path: 
                 "preprocessing_fingerprint": pp_fp,
                 "code_fingerprint": permit.code_fingerprint,
                 "dataset_manifest_sha256": info.manifest_sha256,
+                "dataset_release_id": info.run_id,
+                "dataset_schema_version": info.schema_version,
+                "model_architecture": "test_locked_model",
             }
         ),
         encoding="utf-8",
@@ -402,8 +477,8 @@ def test_e2e_mil_cv_resume_teacher_oof_distill_export_and_locked_test(tmp_path: 
     lt_res = run_one_shot_locked_test_evaluation(
         permit=permit,
         predictions_df=preds_lt,
-        manifest_df=mf,
-        cross_split_candidates_df=cs_df,
+        manifest_df=None,
+        cross_split_candidates_df=None,
         output_dir=tmp_path / "lt_out",
         dataset_manifest_sha256=info.manifest_sha256,
         checkpoint_path=ck_p,
@@ -414,6 +489,9 @@ def test_e2e_mil_cv_resume_teacher_oof_distill_export_and_locked_test(tmp_path: 
         dataset_release_id=info.run_id,
         dataset_schema_version=info.schema_version,
         predictions_provenance_path=pred_prov_p,
+        manifest_loader=lambda: locked_mf,
+        cross_split_candidates_loader=lambda: cs_df,
+        policy_dir=policy_dir,
     )
     assert "full_and_candidate_overlap_sensitivity" in lt_res
     assert lt_res["eligibility_contract"] == "approved_training_label_policy_derive_training_masks"
@@ -421,8 +499,8 @@ def test_e2e_mil_cv_resume_teacher_oof_distill_export_and_locked_test(tmp_path: 
         run_one_shot_locked_test_evaluation(
             permit=permit,
             predictions_df=preds_lt,
-            manifest_df=mf,
-            cross_split_candidates_df=cs_df,
+            manifest_df=None,
+            cross_split_candidates_df=None,
             output_dir=tmp_path / "lt_out_other",  # Changing output_dir MUST NOT bypass release-level lock!
             dataset_manifest_sha256=info.manifest_sha256,
             checkpoint_path=ck_p,
@@ -433,6 +511,9 @@ def test_e2e_mil_cv_resume_teacher_oof_distill_export_and_locked_test(tmp_path: 
             dataset_release_id=info.run_id,
             dataset_schema_version=info.schema_version,
             predictions_provenance_path=pred_prov_p,
+            manifest_loader=lambda: locked_mf,
+            cross_split_candidates_loader=lambda: cs_df,
+            policy_dir=policy_dir,
         )
 
 
@@ -504,7 +585,7 @@ def test_encoder_benchmark_and_track_d_gate_with_pinned_mock(tmp_path: Path) -> 
 
     # Track D gate MUST block optional transformer (both omitted and incomplete gate)
     with pytest.raises(ModelContractError, match="requires OptionalTransformerGate"):
-        run_frozen_encoder_benchmark(_MockAdapter("optional_transformer"), wins, shas, mf, tmp_path / "cache", tmp_path / "opt", label_policy=lp, epochs=1, bootstrap_replicates=20, window_meta_by_instance=win_meta)
+        run_frozen_encoder_benchmark(_MockAdapter("optional_transformer"), wins, shas, mf, tmp_path / "cache", tmp_path / "opt", label_policy=lp, epochs=1, bootstrap_replicates=20, window_meta_by_instance=win_meta, approved_checkpoint_sha256s=[sha], required_exposure_cohorts=["xeno-canto"], allowed_exposure_labels=["possible_overlap"])
     with pytest.raises(ModelContractError, match="Track D optional transformer gate blocked"):
         run_frozen_encoder_benchmark(
             _MockAdapter("optional_transformer"),
@@ -518,9 +599,12 @@ def test_encoder_benchmark_and_track_d_gate_with_pinned_mock(tmp_path: Path) -> 
             bootstrap_replicates=20,
             optional_transformer_gate=OptionalTransformerGate(),
             window_meta_by_instance=win_meta,
+            approved_checkpoint_sha256s=[sha],
+            required_exposure_cohorts=["xeno-canto"],
+            allowed_exposure_labels=["possible_overlap"],
         )
 
-    res = run_frozen_encoder_benchmark(_MockAdapter("pretrained_reference"), wins, shas, mf, tmp_path / "cache", tmp_path / "enc", label_policy=lp, epochs=1, bootstrap_replicates=20, pooling_mode="linear_mean_pool", window_meta_by_instance=win_meta)
+    res = run_frozen_encoder_benchmark(_MockAdapter("pretrained_reference"), wins, shas, mf, tmp_path / "cache", tmp_path / "enc", label_policy=lp, epochs=1, bootstrap_replicates=20, pooling_mode="linear_mean_pool", window_meta_by_instance=win_meta, approved_checkpoint_sha256s=[sha], required_exposure_cohorts=["xeno-canto"], allowed_exposure_labels=["possible_overlap"])
     assert res["zero_shot_native_summary"]["is_zero_shot_native"] is True
     assert res["zero_shot_native_summary"]["macro_average_precision"] == 1.0
     assert res["fitted_head_cv_summary"]["macro_average_precision"] is not None
@@ -862,10 +946,29 @@ def test_locked_test_verifies_all_hashes_exact_targets_and_release_level_lock(tm
     from biocase_training.data.manifests import build_recording_target_manifest
 
     mf = build_recording_target_manifest(reader)
+    locked_mf = build_recording_target_manifest(reader, allowed_roles={"locked_test"})
     cs_df = reader.read_table("facts/cross_split_candidates.parquet")
-    preds_lt = pd.DataFrame([("inst_lt", "red_billed_quelea", 0.9)], columns=["instance_id", "target_id", "prob"])
+    preds_lt = pd.DataFrame(
+        [("inst_lt", target, 0.9) for target in DEFAULT_TARGETS],
+        columns=["instance_id", "target_id", "prob"],
+    )
     ck_p = tmp_path / "m.pt"
-    ck_p.write_bytes(b"weights")
+    model_config = {"architecture": "test_locked_model", "width": 4}
+    preprocessing_config = {"feature_type": "ei_mfe", "sample_rate_hz": 16000}
+    torch = pytest.importorskip("torch")
+    torch.save(
+        {
+            "metadata": {
+                "dataset_release_id": info.run_id,
+                "dataset_manifest_sha256": info.manifest_sha256,
+                "dataset_schema_version": info.schema_version,
+                "model_architecture": "test_locked_model",
+                "model_config": model_config,
+                "preprocessing_config": preprocessing_config,
+            }
+        },
+        ck_p,
+    )
     import yaml as _yaml
 
     lp_p = tmp_path / "lp.yaml"
@@ -904,6 +1007,8 @@ def test_locked_test_verifies_all_hashes_exact_targets_and_release_level_lock(tm
     )
     pp_cfg = tmp_path / "pp.yaml"
     pp_cfg.write_text("feature_type: ei_mfe\nsample_rate_hz: 16000\n", encoding="utf-8")
+    policy_dir = tmp_path / "locked_policies"
+    _write_locked_policy_set(policy_dir, info, lp_p, sp_p)
     pp_fp = compute_preprocessing_fingerprint_from_config(pp_cfg)
     live_fp = get_training_code_fingerprint()
     pred_prov_p = tmp_path / "preds.provenance.json"
@@ -914,6 +1019,9 @@ def test_locked_test_verifies_all_hashes_exact_targets_and_release_level_lock(tm
                 "preprocessing_fingerprint": pp_fp,
                 "code_fingerprint": live_fp,
                 "dataset_manifest_sha256": info.manifest_sha256,
+                "dataset_release_id": info.run_id,
+                "dataset_schema_version": info.schema_version,
+                "model_architecture": "test_locked_model",
             }
         ),
         encoding="utf-8",
@@ -938,9 +1046,26 @@ def test_locked_test_verifies_all_hashes_exact_targets_and_release_level_lock(tm
             owner_confirmed_one_shot=True,
             dataset_release_id=info.run_id,
             dataset_manifest_sha256=info.manifest_sha256,
+            dataset_schema_version=info.schema_version,
+            model_architecture="test_locked_model",
+            model_config_sha256=sha256_json(model_config),
         )
         kw.update(overrides)
         return FinalLockedTestPermit(**kw)
+
+    _run_one_shot = locked_test_mod.run_one_shot_locked_test_evaluation
+
+    def run_one_shot_locked_test_evaluation(*args: object, **kwargs: object) -> dict:
+        normalized_args = list(args)
+        if len(normalized_args) > 2:
+            normalized_args[2] = None
+        if len(normalized_args) > 3:
+            normalized_args[3] = None
+        kwargs.setdefault("policy_dir", policy_dir)
+        kwargs.setdefault("manifest_loader", lambda: locked_mf)
+        kwargs.setdefault("cross_split_candidates_loader", lambda: cs_df)
+        kwargs.setdefault("dataset_schema_version", info.schema_version)
+        return _run_one_shot(*normalized_args, **kwargs)  # type: ignore[arg-type]
 
     # Wrong code fingerprint
     with pytest.raises(LockedTestGuardError, match="code_fingerprint mismatch"):
@@ -976,10 +1101,32 @@ def test_locked_test_verifies_all_hashes_exact_targets_and_release_level_lock(tm
 
     def _spy_manifest_loader() -> pd.DataFrame:
         loader_calls["n"] += 1
-        return mf
+        return locked_mf
 
     def _spy_cs_loader() -> pd.DataFrame:
         return cs_df
+
+    with pytest.raises(PolicyBlockedError, match="complete approved policy directory is mandatory"):
+        _run_one_shot(
+            _base_permit(),
+            preds_lt,
+            None,
+            None,
+            tmp_path / "policy_gate_missing",
+            info.manifest_sha256,
+            ck_p,
+            lp_p,
+            sp_p,
+            pp_cfg,
+            bootstrap_replicates=10,
+            manifest_loader=_spy_manifest_loader,
+            cross_split_candidates_loader=_spy_cs_loader,
+            dataset_release_id=info.run_id,
+            dataset_schema_version=info.schema_version,
+            predictions_provenance_path=pred_prov_p,
+            policy_dir=None,
+        )
+    assert loader_calls["n"] == 0
 
     with pytest.raises(ValueError, match="missing required columns"):
         run_one_shot_locked_test_evaluation(_base_permit(), preds_lt[["instance_id", "target_id"]].copy(), None, None, tmp_path / "cov_col", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10, manifest_loader=_spy_manifest_loader, cross_split_candidates_loader=_spy_cs_loader, dataset_release_id=info.run_id, predictions_provenance_path=pred_prov_p)
@@ -1002,7 +1149,7 @@ def test_locked_test_verifies_all_hashes_exact_targets_and_release_level_lock(tm
         "_default_release_lock_path",
         lambda sha: lock_dir_miss / f"locked_test_executed_{sha[:24]}.json",
     )
-    with pytest.raises(ValueError, match="missing .* eligible"):
+    with pytest.raises(ValueError, match="exactly one row for every locked-test instance/target pair"):
         run_one_shot_locked_test_evaluation(_base_permit(), preds_lt.iloc[0:0].copy(), None, None, tmp_path / "cov_miss", info.manifest_sha256, ck_p, lp_p, sp_p, pp_cfg, bootstrap_replicates=10, manifest_loader=_spy_manifest_loader, cross_split_candidates_loader=_spy_cs_loader, dataset_release_id=info.run_id, predictions_provenance_path=pred_prov_p)
     assert loader_calls["n"] == 1
     miss_lock = lock_dir_miss / f"locked_test_executed_{info.manifest_sha256[:24]}.json"
@@ -1134,7 +1281,7 @@ def test_encoder_benchmark_applies_label_policy_and_window_cache_keys(tmp_path: 
     with pytest.raises(PolicyBlockedError, match="unapproved / incomplete"):
         run_frozen_encoder_benchmark(_CountingAdapter(), wins, shas, mf, cache_dir, tmp_path / "unapp", label_policy=TrainingLabelPolicy(), epochs=1, bootstrap_replicates=10, window_meta_by_instance=win_meta)
 
-    run_frozen_encoder_benchmark(_CountingAdapter(), wins, shas, mf, cache_dir, tmp_path / "e1", label_policy=lp, epochs=1, bootstrap_replicates=10, window_meta_by_instance=win_meta)
+    run_frozen_encoder_benchmark(_CountingAdapter(), wins, shas, mf, cache_dir, tmp_path / "e1", label_policy=lp, epochs=1, bootstrap_replicates=10, window_meta_by_instance=win_meta, approved_checkpoint_sha256s=["a" * 64], required_exposure_cohorts=["xeno-canto"], allowed_exposure_labels=["possible_overlap"])
     zs = pd.read_parquet(tmp_path / "e1" / "zero_shot_native_predictions.parquet")
     assert set(zs["instance_id"]).isdisjoint({"bad_conflict", "bad_origin", "bad_stratum"})
     oof = pd.read_parquet(tmp_path / "e1" / "fitted_head_cv" / "oof_predictions.parquet")
@@ -1142,13 +1289,13 @@ def test_encoder_benchmark_applies_label_policy_and_window_cache_keys(tmp_path: 
 
     # Re-run with identical window IDs/timestamps -> 100% cache hit (0 new adapter calls)
     before_calls = dict(calls)
-    run_frozen_encoder_benchmark(_CountingAdapter(), wins, shas, mf, cache_dir, tmp_path / "e2", label_policy=lp, epochs=1, bootstrap_replicates=10, window_meta_by_instance=win_meta)
+    run_frozen_encoder_benchmark(_CountingAdapter(), wins, shas, mf, cache_dir, tmp_path / "e2", label_policy=lp, epochs=1, bootstrap_replicates=10, window_meta_by_instance=win_meta, approved_checkpoint_sha256s=["a" * 64], required_exposure_cohorts=["xeno-canto"], allowed_exposure_labels=["possible_overlap"])
     assert calls == before_calls
 
     # Shift ONE timestamp by 1 ms -> MUST miss cache and recompute for that instance!
     win_meta_shifted = dict(win_meta)
     win_meta_shifted["p0_0"] = (("p0_0_w0", "p0_0_w1"), (0.001, 1.0), (1.001, 2.0))
-    run_frozen_encoder_benchmark(_CountingAdapter(), wins, shas, mf, cache_dir, tmp_path / "e3", label_policy=lp, epochs=1, bootstrap_replicates=10, window_meta_by_instance=win_meta_shifted)
+    run_frozen_encoder_benchmark(_CountingAdapter(), wins, shas, mf, cache_dir, tmp_path / "e3", label_policy=lp, epochs=1, bootstrap_replicates=10, window_meta_by_instance=win_meta_shifted, approved_checkpoint_sha256s=["a" * 64], required_exposure_cohorts=["xeno-canto"], allowed_exposure_labels=["possible_overlap"])
     assert calls["emb"] == before_calls["emb"] + 1
     assert calls["nat"] == before_calls["nat"] + 1
 
@@ -1812,11 +1959,11 @@ def test_phase_6_requires_release_provenance_and_phase_9_rejects_unprovenanced_c
         encoding="utf-8",
     )
     (pdir / "shortcut_policy.yaml").write_text(
-        yaml.safe_dump({"metadata": meta, "practical_delta_macro_ap": 0.05, "disqualifying_outcomes": ["fails_shortcut_gate"]}),
+        yaml.safe_dump({"metadata": meta, "practical_delta_macro_ap": 0.05, "disqualifying_outcomes": ["shortcut_gate_failed"]}),
         encoding="utf-8",
     )
     (pdir / "exposure_policy.yaml").write_text(
-        yaml.safe_dump({"metadata": meta, "allow_kaggle_private_audio_upload": False}),
+        yaml.safe_dump({"metadata": meta, "allow_kaggle_private_audio_upload": False, "approved_pretrained_checkpoints": ["f" * 64]}),
         encoding="utf-8",
     )
 
@@ -1927,30 +2074,15 @@ def test_phase_6_requires_release_provenance_and_phase_9_rejects_unprovenanced_c
             dataset_schema_version=info.schema_version,
         )
 
-    # Phase 6 with real release root & duplicate basenames succeeds with complete provenance
+    # Phase 6 rejects summaries that do not bind exact targets, OOF predictions, and checkpoints
     t_out = tmp_path / "t_ok"
     r_ok = runner.invoke(
         main,
         ["select-teacher", "--release-root", str(rel), "--policy-dir", str(pdir), "--candidate-summary", str(sa), "--candidate-summary", str(sb), "--output-dir", str(t_out)],
     )
-    assert r_ok.exit_code == 0, r_ok.output
-    freeze = json.loads((t_out / "teacher_freeze.json").read_text(encoding="utf-8"))
-    assert freeze["dataset_release_id"] == info.run_id
-    assert freeze["dataset_manifest_sha256"] == info.manifest_sha256
-    assert freeze["dataset_schema_version"] == info.schema_version
-    assert len(freeze["candidate_sources"]) == 2
-    for cs in freeze["candidate_sources"]:
-        assert cs["dataset_release_id"] == info.run_id
-        assert cs["dataset_manifest_sha256"] == info.manifest_sha256
-        assert cs["dataset_schema_version"] == info.schema_version
-    idx_entry = json.loads((t_out / "registry" / "registry_index.jsonl").read_text(encoding="utf-8").splitlines()[-1])
-    man = json.loads((t_out / "registry" / idx_entry["manifest_path"]).read_text(encoding="utf-8"))
-    assert man["dataset_release_id"] == info.run_id
-    assert man["dataset_manifest_sha256"] == info.manifest_sha256
-    assert man["dataset_schema_version"] == info.schema_version
-    assert "candidate_summary/cand_a/benchmark_summary.json" in man["input_manifest_hashes"]
-    assert "candidate_summary/cand_b/benchmark_summary.json" in man["input_manifest_hashes"]
-    assert set(man["output_artifact_hashes"].keys()) == {"teacher_freeze.json", "teacher_selection_report.md"}
+    assert r_ok.exit_code != 0
+    assert "exact three-target coverage" in r_ok.output
+    assert not (t_out / "teacher_freeze.json").exists()
 
     # Phase 9 requires --release-root and rejects missing, placeholder, and mismatched checkpoint provenance
     cfg_p = tmp_path / "student.yaml"
@@ -2137,7 +2269,12 @@ def test_hintons_kd_temperature_and_student_target_mask(tmp_path: Path) -> None:
 
 def test_policy_fields_enforced_and_release_mismatch_rejected(tmp_path: Path) -> None:
     import yaml
-    from biocase_training.labels.policy import derive_training_masks, build_policy_decision_report
+    from pydantic import ValidationError
+    from biocase_training.labels.policy import (
+        ShortcutPolicy,
+        derive_training_masks,
+        build_policy_decision_report,
+    )
 
     rows = [
         # Eligible pos
@@ -2177,6 +2314,29 @@ def test_policy_fields_enforced_and_release_mismatch_rejected(tmp_path: Path) ->
     # Unsupported policy enum values fail validation
     assert lp_excl.model_copy(update={"balancing_strategy": "bogus"}).unresolved_decisions()
     assert lp_excl.model_copy(update={"possible_overlap_exposure_policy": "ignore"}).unresolved_decisions()
+    assert any("target_ids must contain exactly" in issue for issue in lp_excl.model_copy(update={"target_ids": ["other"]}).unresolved_decisions())
+    assert any("positives.join_column must" in issue for issue in lp_excl.model_copy(update={"positives": PositiveLabelRule(join_column="wrong")}).unresolved_decisions())
+    with pytest.raises(ValidationError):
+        TrainingLabelPolicy.model_validate({"unknown_policy_key": True})
+
+    # Selection and CV settings that are not implemented must fail closed instead of being silently ignored.
+    assert any(
+        "primary_metric must be" in issue
+        for issue in SelectionPolicy().model_copy(update={"primary_metric": "roc_auc"}).unresolved_decisions()
+    )
+    from biocase_training.labels.policy import DevelopmentCVPolicy
+    assert any(
+        "group_key must be" in issue
+        for issue in DevelopmentCVPolicy().model_copy(update={"group_key": "instance_id"}).unresolved_decisions()
+    )
+    assert any(
+        "augmentation_pool=true" in issue
+        for issue in DevelopmentCVPolicy().model_copy(update={"allow_validation_role_in_augmentation_pool": True}).unresolved_decisions()
+    )
+    assert any(
+        "feature allowlist" in issue
+        for issue in ShortcutPolicy().model_copy(update={"metadata_duration_numeric_cols": ["decoded_duration_s"]}).unresolved_decisions()
+    )
 
     # Cross-policy release/schema/protocol mismatches caught by verify_all_training_gates
     pdir = tmp_path / "pols"
@@ -2185,8 +2345,8 @@ def test_policy_fields_enforced_and_release_mismatch_rejected(tmp_path: Path) ->
     (pdir / "training_label_policy.yaml").write_text(yaml.safe_dump({"metadata": meta, "allowed_formal_use_statuses": ["permitted"], "allowed_development_roles": ["train", "validation"], "positives": {"allowed_label_origins": ["folder_and_source_metadata"], "allowed_label_strengths": ["weak"]}, "negatives": {"allowed_negative_strata": ["environment_clean"], "authorize_downstream_training_mask_override": True}, "per_target_loss_weights": {t: 1.0 for t in DEFAULT_TARGETS}, "balancing_strategy": "inverse_frequency", "incomplete_screen_policy": "exclude", "possible_overlap_exposure_policy": "exclude", "unknown_provenance_policy": "exclude"}), encoding="utf-8")
     (pdir / "development_cv_policy.yaml").write_text(yaml.safe_dump({"metadata": meta, "protocol": "option_a_five_fold_combined_train_validation", "validation_role_is_untouched_holdout": False, "minimum_positive_groups_per_target_fold": 1, "minimum_negative_groups_per_target_fold": 1, "minimum_positive_hours_per_target_fold": 0.01, "minimum_negative_hours_per_target_fold": 0.01}), encoding="utf-8")
     (pdir / "selection_policy.yaml").write_text(yaml.safe_dump({"metadata": meta, "development_protocol": "option_a_five_fold_combined_train_validation", "shortcut_gate": {"practical_delta_macro_ap": 0.05}, "minimum_support": {"per_target_per_fold_positive_groups": 1, "per_target_per_fold_negative_groups": 1, "per_target_per_cohort_both_classes": 1}, "finalist_seeds": 1, "threshold_method": "max_f1", "calibration_method": "none", "tie_breaking_rules": ["smaller_model"]}), encoding="utf-8")
-    (pdir / "shortcut_policy.yaml").write_text(yaml.safe_dump({"metadata": meta, "practical_delta_macro_ap": 0.05, "disqualifying_outcomes": ["fails"]}), encoding="utf-8")
-    (pdir / "exposure_policy.yaml").write_text(yaml.safe_dump({"metadata": meta, "allow_kaggle_private_audio_upload": False}), encoding="utf-8")
+    (pdir / "shortcut_policy.yaml").write_text(yaml.safe_dump({"metadata": meta, "practical_delta_macro_ap": 0.05, "disqualifying_outcomes": ["shortcut_gate_failed"]}), encoding="utf-8")
+    (pdir / "exposure_policy.yaml").write_text(yaml.safe_dump({"metadata": meta, "allow_kaggle_private_audio_upload": False, "approved_pretrained_checkpoints": ["f" * 64]}), encoding="utf-8")
 
     assert verify_all_training_gates(pdir, expected_release_id="rel_A", expected_schema_version="1.4")
     with pytest.raises(PolicyBlockedError, match="does not match current Dataset v1 release"):
@@ -2245,12 +2405,66 @@ def test_nested_teacher_oof_distillation_freeze_gate_and_min_coverage(tmp_path: 
         dataset_manifest_sha256="e" * 64,
         dataset_schema_version="1.4",
         split_fold_protocol="option_a_five_fold_combined_train_validation",
+        policy_versions_and_hashes={"selection_policy": "a" * 64},
+        preprocessing_config={"feature_type": "synthetic"},
+        model_config={"architecture": "task_trained_mil", "pooling_mode": "mean"},
+    )
+    ckpt_path = tmp_path / "phase6_teacher.pt"
+    torch = pytest.importorskip("torch")
+    torch.save(
+        {
+            "metadata": {
+                "dataset_release_id": t_cfg.dataset_release_id,
+                "dataset_manifest_sha256": t_cfg.dataset_manifest_sha256,
+                "dataset_schema_version": t_cfg.dataset_schema_version,
+                "model_architecture": "task_trained_mil",
+                "model_config": t_cfg.model_config,
+                "preprocessing_config": t_cfg.preprocessing_config,
+            }
+        },
+        ckpt_path,
+    )
+    checkpoint_hashes = {"fold_0": sha256_file(ckpt_path)}
+    teacher_freeze = tmp_path / "teacher_freeze.json"
+    teacher_freeze.write_text(
+        json.dumps(
+            {
+                "status": "teacher_selected",
+                "dataset_release_id": t_cfg.dataset_release_id,
+                "dataset_manifest_sha256": t_cfg.dataset_manifest_sha256,
+                "dataset_schema_version": t_cfg.dataset_schema_version,
+                "selection_policy_sha256": "a" * 64,
+                "selected_teacher": {
+                    "experiment_id": "phase6_teacher",
+                    "model_family": t_cfg.model_family,
+                    "architecture": "task_trained_mil",
+                    "model_config": t_cfg.model_config,
+                    "model_config_sha256": sha256_json(t_cfg.model_config),
+                    "checkpoint_hashes": checkpoint_hashes,
+                    "checkpoint_identity_sha256": sha256_json(checkpoint_hashes),
+                    "checkpoint_artifacts": {
+                        "fold_0": {"path": str(ckpt_path), "sha256": checkpoint_hashes["fold_0"]}
+                    },
+                    "preprocessing_config": t_cfg.preprocessing_config,
+                    "policy_versions_and_hashes": t_cfg.policy_versions_and_hashes,
+                    "split_fold_protocol": t_cfg.split_fold_protocol,
+                    "training_hyperparameters": {
+                        "epochs": t_cfg.epochs,
+                        "batch_size_bags": t_cfg.batch_size_bags,
+                        "learning_rate": t_cfg.learning_rate,
+                        "weight_decay": t_cfg.weight_decay,
+                        "seed": t_cfg.seed,
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
     )
     n_res = generate_nested_teacher_oof_for_distillation(
         samples,
         lambda: build_task_trained_crnn_mil(n_mels=16, base_channels=4, rnn_hidden=8, pooling_mode="mean"),
         t_cfg,
-        teacher_checkpoint_sha256="tck_nested",
+        teacher_freeze_path=teacher_freeze,
         split_assignments_df=sa_df,
         output_dir=tmp_path / "nested_oof",
     )
@@ -2262,7 +2476,89 @@ def test_nested_teacher_oof_distillation_freeze_gate_and_min_coverage(tmp_path: 
         expected_dataset_manifest_sha256="e" * 64,
         expected_dataset_release_id="rel_n",
         expected_dataset_schema_version="1.4",
+        expected_window_df=pd.DataFrame(
+            [
+                {
+                    "window_id": wid,
+                    "instance_id": sample.instance_id,
+                    "development_fold": sample.development_fold,
+                    "start_s": start,
+                    "end_s": end,
+                }
+                for sample in samples
+                for wid, start, end in zip(
+                    sample.window_ids,
+                    sample.window_starts_s,
+                    sample.window_ends_s,
+                )
+            ]
+        ),
+        expected_policy_hashes=t_cfg.policy_versions_and_hashes,
+        expected_teacher_freeze_sha256=sha256_file(teacher_freeze),
     )
+    audit_path = tmp_path / "nested_oof" / "nested_oof_teacher_audit.json"
+    audit_data = json.loads(audit_path.read_text(encoding="utf-8"))
+    tampered_head_audit = dict(audit_data)
+    tampered_head_audit["fitted_head_sha256_by_outer_inner"] = {
+        outer: dict(inner_map) for outer, inner_map in audit_data["fitted_head_sha256_by_outer_inner"].items()
+    }
+    tampered_head_audit["fitted_head_sha256_by_outer_inner"]["0"]["1"] = "0" * 64
+    tampered_head_audit_path = tmp_path / "tampered_head_audit.json"
+    tampered_head_audit_path.write_text(json.dumps(tampered_head_audit), encoding="utf-8")
+    with pytest.raises(OOFLeakageError, match="checkpoint hash mismatch"):
+        verify_nested_teacher_oof_artifact(
+            Path(n_res["nested_oof_teacher_path"]),
+            tampered_head_audit_path,
+            sa_df,
+            expected_dataset_manifest_sha256="e" * 64,
+            expected_dataset_release_id="rel_n",
+            expected_dataset_schema_version="1.4",
+            expected_window_df=pd.DataFrame(
+                [
+                    {
+                        "window_id": wid,
+                        "instance_id": sample.instance_id,
+                        "development_fold": sample.development_fold,
+                        "start_s": start,
+                        "end_s": end,
+                    }
+                    for sample in samples
+                    for wid, start, end in zip(sample.window_ids, sample.window_starts_s, sample.window_ends_s)
+                ]
+            ),
+        )
+    nested_path = Path(n_res["nested_oof_teacher_path"])
+    incomplete_df = pd.read_parquet(nested_path).iloc[1:].copy()
+    incomplete_path = tmp_path / "nested_missing_window.parquet"
+    incomplete_df.to_parquet(incomplete_path, index=False)
+    incomplete_audit = dict(audit_data)
+    incomplete_audit["nested_oof_teacher_sha256"] = sha256_file(incomplete_path)
+    incomplete_audit["rows_audited"] = len(incomplete_df)
+    incomplete_audit["unique_instances"] = int(incomplete_df["instance_id"].nunique())
+    incomplete_audit_path = tmp_path / "nested_missing_window_audit.json"
+    incomplete_audit_path.write_text(json.dumps(incomplete_audit), encoding="utf-8")
+    with pytest.raises(OOFLeakageError, match="exact window coverage mismatch"):
+        verify_nested_teacher_oof_artifact(
+            incomplete_path,
+            incomplete_audit_path,
+            sa_df,
+            expected_dataset_manifest_sha256="e" * 64,
+            expected_dataset_release_id="rel_n",
+            expected_dataset_schema_version="1.4",
+            expected_window_df=pd.DataFrame(
+                [
+                    {
+                        "window_id": wid,
+                        "instance_id": sample.instance_id,
+                        "development_fold": sample.development_fold,
+                        "start_s": start,
+                        "end_s": end,
+                    }
+                    for sample in samples
+                    for wid, start, end in zip(sample.window_ids, sample.window_starts_s, sample.window_ends_s)
+                ]
+            ),
+        )
 
     # Inject an outer_fold group into inner teacher fit set -> MUST raise OOFLeakageError!
     leaked_outer_sg = samples[0].split_group_id  # fold 0 group
@@ -2308,13 +2604,14 @@ def test_nested_teacher_oof_distillation_freeze_gate_and_min_coverage(tmp_path: 
     assert (tmp_path / "nested_cmp" / "direct" / "multi_seed_summary.json").exists()
 
     # Teacher freeze gate verifies status, release, and selection_policy_sha256
-    frz_p = tmp_path / "teacher_freeze.json"
+    frz_p = tmp_path / "incomplete_teacher_freeze.json"
     with pytest.raises(OOFLeakageError, match="missing"):
         verify_teacher_freeze_artifact(frz_p, "rel_n", "e" * 64, "1.4", "sel_sha")
     frz_p.write_text(json.dumps({"status": "teacher_selected", "selected_teacher": {"experiment_id": "nt"}, "dataset_release_id": "rel_n", "dataset_manifest_sha256": "e" * 64, "dataset_schema_version": "1.4", "selection_policy_sha256": "sel_sha"}), encoding="utf-8")
-    assert verify_teacher_freeze_artifact(frz_p, "rel_n", "e" * 64, "1.4", "sel_sha")["status"] == "teacher_selected"
+    with pytest.raises(OOFLeakageError, match="missing or inconsistent architecture/config provenance"):
+        verify_teacher_freeze_artifact(frz_p, "rel_n", "e" * 64, "1.4", "sel_sha")
     with pytest.raises(OOFLeakageError, match="selection_policy_sha256 mismatch"):
-        verify_teacher_freeze_artifact(frz_p, "rel_n", "e" * 64, "1.4", "other_sha")
+        verify_teacher_freeze_artifact(teacher_freeze, "rel_n", "e" * 64, "1.4", "other_sha")
 
     # Inflated n_seeds without seed_summaries rejected by select_research_teacher
     sel_pol = SelectionPolicy(
@@ -2338,25 +2635,86 @@ def test_baseline_oof_validation_resume_hash_nested_thresholds_and_wave_aug(tmp_
     from biocase_training.evaluation.metrics import compute_nested_oof_threshold_metrics
     from biocase_training.training.mil_runner import (
         AugmentationConfig,
+        build_baseline_oof_audit,
         _collate_bags,
         train_single_fold_mil,
         validate_baseline_oof_against_eval,
     )
 
     # 1. Baseline OOF strict validation (coverage, duplicates, range, locked_test, audit hash)
-    eval_df = pd.DataFrame([("i1", "red_billed_quelea", 1, 0.8), ("i2", "red_billed_quelea", 0, 0.2)], columns=["instance_id", "target_id", "y", "prob"])
-    base_ok = pd.DataFrame([("i1", "red_billed_quelea", 0.6), ("i2", "red_billed_quelea", 0.4)], columns=["instance_id", "target_id", "prob"])
-    assert len(validate_baseline_oof_against_eval(eval_df, base_ok, {"dataset_manifest_sha256": "abc"}, "abc")) == 2
-    with pytest.raises(ValueError, match="missing 1 required"):
-        validate_baseline_oof_against_eval(eval_df, base_ok.iloc[:1])
+    records = []
+    baseline_records = []
+    for iid, group, fold, label, probability in (
+        ("i1", "sg1", 0, 1, 0.8),
+        ("i2", "sg2", 1, 0, 0.2),
+    ):
+        for target in DEFAULT_TARGETS:
+            records.append((iid, target, group, fold, "train", label, probability))
+            baseline_records.append((iid, target, group, fold, "train", label, 0.6 if label else 0.4))
+    columns = ["instance_id", "target_id", "split_group_id", "development_fold", "split_role", "y", "prob"]
+    eval_df = pd.DataFrame(records, columns=columns)
+    base_ok = pd.DataFrame(baseline_records, columns=columns)
+    audit = build_baseline_oof_audit(
+        base_ok,
+        baseline_id="synthetic_baseline",
+        baseline_config={"features": ["synthetic"]},
+        dataset_release_id="rel_test",
+        dataset_manifest_sha256="b" * 64,
+        dataset_schema_version="1.4",
+        policy_versions_and_hashes={"selection_policy": "a" * 64},
+    )
+    baseline_expectations = {
+        "expected_dataset_release_id": "rel_test",
+        "expected_dataset_schema_version": "1.4",
+        "expected_policy_hashes": {"selection_policy": "a" * 64},
+    }
+    assert len(
+        validate_baseline_oof_against_eval(
+            eval_df,
+            base_ok,
+            audit,
+            "b" * 64,
+            **baseline_expectations,
+        )
+    ) == len(records)
+    base_missing = base_ok.iloc[1:].copy()
+    audit_missing = build_baseline_oof_audit(
+        base_missing,
+        baseline_id="synthetic_baseline",
+        baseline_config={"features": ["synthetic"]},
+        dataset_release_id="rel_test",
+        dataset_manifest_sha256="b" * 64,
+        dataset_schema_version="1.4",
+        policy_versions_and_hashes={"selection_policy": "a" * 64},
+    )
+    with pytest.raises(ValueError, match="exact instance/target coverage mismatch"):
+        validate_baseline_oof_against_eval(eval_df, base_missing, audit_missing, "b" * 64, **baseline_expectations)
     with pytest.raises(ValueError, match="duplicate"):
-        validate_baseline_oof_against_eval(eval_df, pd.concat([base_ok, base_ok.iloc[:1]], ignore_index=True))
+        validate_baseline_oof_against_eval(
+            eval_df,
+            pd.concat([base_ok, base_ok.iloc[:1]], ignore_index=True),
+            audit,
+            "b" * 64,
+            **baseline_expectations,
+        )
     with pytest.raises(ValueError, match="outside"):
-        validate_baseline_oof_against_eval(eval_df, base_ok.assign(prob=[1.5, 0.2]))
+        validate_baseline_oof_against_eval(
+            eval_df,
+            base_ok.assign(prob=[1.5] + base_ok["prob"].tolist()[1:]),
+            audit,
+            "b" * 64,
+            **baseline_expectations,
+        )
     with pytest.raises(LockedTestGuardError):
-        validate_baseline_oof_against_eval(eval_df, base_ok.assign(split_role=["train", "locked_test"]))
+        validate_baseline_oof_against_eval(
+            eval_df,
+            base_ok.assign(split_role=["locked_test"] + ["train"] * (len(base_ok) - 1)),
+            audit,
+            "b" * 64,
+            **baseline_expectations,
+        )
     with pytest.raises(ValueError, match="dataset_manifest_sha256 mismatch"):
-        validate_baseline_oof_against_eval(eval_df, base_ok, {"dataset_manifest_sha256": "old"}, "new")
+        validate_baseline_oof_against_eval(eval_df, base_ok, audit, "old", **baseline_expectations)
 
     # 2. Resume refuses changed preprocessing/policy/hyperparams (resume_config_hash)
     samples = _make_synthetic_bags(n_per_fold=6, feat_shape=(2, 16, 16), seed=5)
@@ -2377,6 +2735,10 @@ def test_baseline_oof_validation_resume_hash_nested_thresholds_and_wave_aug(tmp_
     nm = compute_nested_oof_threshold_metrics(tdf, method="youden_j")
     assert nm["threshold_eval_mode"] == "nested_out_of_fold"
     assert set(nm["nested_oof_thresholds_by_fold"].keys()) == {"0", "1", "2"}
+    altered_fold_zero = tdf.copy()
+    altered_fold_zero.loc[altered_fold_zero["development_fold"] == 0, "prob"] = 0.99
+    nm_altered = compute_nested_oof_threshold_metrics(altered_fold_zero, method="youden_j")
+    assert nm_altered["nested_oof_thresholds_by_fold"]["0"] == nm["nested_oof_thresholds_by_fold"]["0"]
 
     # 4. Waveform augmentation wired in _collate_bags (gain + time shift + SpecAugment)
     fcfg = FeatureConfig(feature_type="log_mel", sample_rate_hz=16000, n_fft=512, win_length=512, hop_length=160, n_mels=16, f_max_hz=7500.0)
@@ -2394,3 +2756,30 @@ def test_baseline_oof_validation_resume_hash_nested_thresholds_and_wave_aug(tmp_
     # synthetic_mixing_enabled=True fails closed
     with pytest.raises(PolicyBlockedError, match="synthetic_mixing_enabled"):
         train_single_fold_mil(tr, va, lambda: build_task_trained_crnn_mil(n_mels=16, base_channels=4, rnn_hidden=8), MILTrainConfig(epochs=1, augmentation_config=AugmentationConfig(synthetic_mixing_enabled=True)), tmp_path / "synmix_block", held_out_fold=0)
+
+
+def test_distillation_config_disabled_and_invalid_settings_fail_closed() -> None:
+    import click
+
+    from biocase_training.cli import _validate_distillation_config
+
+    default_config = yaml.safe_load(
+        Path("configs/training/distillation.yaml").read_text(encoding="utf-8")
+    )
+    with pytest.raises(click.ClickException, match="Knowledge distillation is disabled"):
+        _validate_distillation_config(default_config)
+    enabled = {
+        "enabled": True,
+        "alignment_method": "overlap_weighted_mean",
+        "min_overlap_fraction": 0.5,
+        "min_coverage_fraction": 0.5,
+        "temperature": 2.0,
+        "kd_weight": 0.5,
+        "require_oof_audit_pass": True,
+        "exclude_locked_test_from_targets": True,
+    }
+    assert _validate_distillation_config(enabled)["enabled"] is True
+    with pytest.raises(click.ClickException, match="Unsupported distillation config key"):
+        _validate_distillation_config({**enabled, "ignored_setting": True})
+    with pytest.raises(click.ClickException, match="min_coverage_fraction"):
+        _validate_distillation_config({**enabled, "min_coverage_fraction": 0.0})

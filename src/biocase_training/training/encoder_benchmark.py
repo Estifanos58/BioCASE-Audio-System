@@ -46,6 +46,8 @@ def run_frozen_encoder_benchmark(
     split_fold_protocol: str | None = None,
     policy_versions_and_hashes: dict[str, Any] | None = None,
     approved_checkpoint_sha256s: list[str] | None = None,
+    required_exposure_cohorts: list[str] | None = None,
+    allowed_exposure_labels: list[str] | None = None,
     threshold_method: str = "max_f1",
 ) -> dict[str, Any]:
     """Run zero-shot native reference + frozen-embedding linear/MIL CV benchmark.
@@ -64,12 +66,25 @@ def run_frozen_encoder_benchmark(
         )
     entry = adapter.entry
     entry.validate_pinned(require_checkpoint_sha256=True)
-    if approved_checkpoint_sha256s:
-        allowed_shas = {str(s).strip().lower() for s in approved_checkpoint_sha256s if str(s).strip()}
-        if str(entry.checkpoint_sha256).strip().lower() not in allowed_shas:
-            raise PolicyBlockedError(
-                f"Pretrained checkpoint SHA-256 {entry.checkpoint_sha256!r} is not in exposure_policy.approved_pretrained_checkpoints."
-            )
+    allowed_shas = {str(s).strip().lower() for s in (approved_checkpoint_sha256s or []) if str(s).strip()}
+    if not allowed_shas or str(entry.checkpoint_sha256).strip().lower() not in allowed_shas:
+        raise PolicyBlockedError(
+            f"Pretrained checkpoint SHA-256 {entry.checkpoint_sha256!r} is not in the non-empty "
+            "exposure_policy.approved_pretrained_checkpoints allowlist."
+        )
+    exposures = entry.cohort_exposure
+    if not required_exposure_cohorts or not allowed_exposure_labels or not isinstance(exposures, dict):
+        raise PolicyBlockedError("Encoder benchmark requires the approved exposure matrix policy and model cohort exposures.")
+    missing_cohorts = sorted(set(required_exposure_cohorts) - set(map(str, exposures)))
+    if missing_cohorts:
+        raise PolicyBlockedError(f"Model exposure declaration is missing required cohort(s): {missing_cohorts}.")
+    invalid_exposures = {
+        str(cohort): str(exposures[cohort])
+        for cohort in required_exposure_cohorts
+        if str(exposures[cohort]) not in set(allowed_exposure_labels)
+    }
+    if invalid_exposures:
+        raise PolicyBlockedError(f"Model exposure declaration contains labels not allowed by policy: {invalid_exposures}.")
     if entry.role == "optional_transformer":
         if optional_transformer_gate is None:
             raise ModelContractError("Track D optional transformer benchmark requires OptionalTransformerGate.")
