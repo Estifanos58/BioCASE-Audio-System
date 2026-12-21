@@ -56,8 +56,10 @@ from biocase_training.registry.run_registry import (
     atomic_write_json,
     atomic_write_text,
     inspect_runtime,
+    is_placeholder_provenance_value,
     register_run_manifest,
     sha256_file,
+    validate_dataset_provenance,
 )
 from biocase_training.release.reader import DatasetV1Reader, assert_output_outside_release
 from biocase_training.shortcuts.baselines import (
@@ -82,24 +84,115 @@ def _run_id(prefix: str) -> str:
 
 
 def _collect_artifact_hashes(base_dir: Path, rel_paths: list[str]) -> dict[str, str]:
+    """Compute SHA-256 digests for all required output files; fail closed if any is missing."""
     out: dict[str, str] = {}
+    missing: list[str] = []
     for rel in rel_paths:
         p = base_dir / rel
-        if p.exists() and p.is_file():
-            out[rel] = sha256_file(p)
+        if not p.exists() or not p.is_file():
+            missing.append(rel)
+            continue
+        out[rel] = sha256_file(p)
+    if missing:
+        raise FileNotFoundError(
+            f"Required output artifact(s) missing under '{base_dir}': {', '.join(missing)}"
+        )
     return out
 
 
-def _collect_fold_best_checkpoint_hashes(base_dir: Path) -> dict[str, str]:
+def _collect_fold_best_checkpoint_hashes(
+    base_dir: Path,
+    expected_folds: list[int] | None = None,
+) -> dict[str, str]:
+    """Collect and verify best_model.pt SHA-256 hashes for every completed fold checkpoint."""
     out: dict[str, str] = {}
     for latest_p in sorted(base_dir.glob("fold_*/checkpoints/latest.json")):
-        try:
-            meta = json.loads(latest_p.read_text(encoding="utf-8"))
-            if meta.get("best_model_sha256"):
-                out[latest_p.parts[-3]] = str(meta["best_model_sha256"])
-        except Exception:
-            continue
+        fold_key = latest_p.parts[-3]
+        meta = json.loads(latest_p.read_text(encoding="utf-8"))
+        best_file = meta.get("best_model_file")
+        best_sha = meta.get("best_model_sha256")
+        if not best_file or not best_sha:
+            raise ValueError(f"Checkpoint metadata '{latest_p}' missing best_model_file or best_model_sha256.")
+        best_p = latest_p.parent / str(best_file)
+        if not best_p.exists() or not best_p.is_file():
+            raise FileNotFoundError(f"Missing best-model checkpoint referenced by '{latest_p}': {best_p}")
+        actual_sha = sha256_file(best_p)
+        if actual_sha != str(best_sha):
+            raise ValueError(
+                f"Best-model checkpoint SHA-256 mismatch for '{best_p}': expected={best_sha}, actual={actual_sha}."
+            )
+        out[fold_key] = actual_sha
+    if expected_folds is not None:
+        missing_folds = [f"fold_{int(f)}" for f in expected_folds if f"fold_{int(f)}" not in out]
+        if missing_folds:
+            raise FileNotFoundError(
+                f"Missing best-model checkpoint metadata under '{base_dir}' for fold(s): {', '.join(missing_folds)}"
+            )
+    elif not out:
+        raise FileNotFoundError(f"No fold checkpoint metadata (fold_*/checkpoints/latest.json) found under '{base_dir}'.")
     return out
+
+
+def _disambiguated_input_hashes(paths: list[Path] | tuple[Path, ...]) -> dict[str, str]:
+    """Hash input files using collision-free keys even when multiple files share the same basename."""
+    out: dict[str, str] = {}
+    name_counts: dict[str, int] = {}
+    for p in paths:
+        name_counts[p.name] = name_counts.get(p.name, 0) + 1
+    for i, p in enumerate(paths):
+        if not p.exists() or not p.is_file():
+            raise FileNotFoundError(f"Required input artifact missing: {p}")
+        key = p.name if name_counts[p.name] == 1 else f"{p.parent.name}/{p.name}"
+        if key in out:
+            key = f"{i}:{p.as_posix()}"
+        out[key] = sha256_file(p)
+    return out
+
+
+def _extract_checkpoint_state_and_provenance(checkpoint_path: Path) -> tuple[dict, dict]:
+    """Load a Phase 4/8 training checkpoint and require valid non-placeholder Dataset v1 provenance."""
+    import torch
+
+    if not checkpoint_path.exists() or not checkpoint_path.is_file():
+        raise click.ClickException(f"Checkpoint file missing: {checkpoint_path}")
+    payload = torch.load(str(checkpoint_path), map_location="cpu", weights_only=False)
+    if not isinstance(payload, dict) or "model_state_dict" not in payload:
+        raise click.ClickException(
+            f"Checkpoint '{checkpoint_path}' must be a training checkpoint dict containing 'model_state_dict' and 'metadata' "
+            "with Dataset v1 provenance (raw state_dict without provenance is rejected)."
+        )
+    ck_meta = payload.get("metadata")
+    if not isinstance(ck_meta, dict):
+        raise click.ClickException(
+            f"Checkpoint '{checkpoint_path}' is missing 'metadata' dict with Dataset v1 provenance."
+        )
+    try:
+        rel_id, rel_sha, rel_schema = validate_dataset_provenance(
+            ck_meta.get("dataset_release_id"),
+            ck_meta.get("dataset_manifest_sha256"),
+            ck_meta.get("dataset_schema_version"),
+            context=f"Checkpoint '{checkpoint_path.name}'",
+        )
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from None
+    raw_proto = str(ck_meta.get("split_fold_protocol") or "").strip()
+    if is_placeholder_provenance_value(raw_proto):
+        raise click.ClickException(
+            f"Checkpoint '{checkpoint_path}' is missing valid 'split_fold_protocol' metadata (got {ck_meta.get('split_fold_protocol')!r})."
+        )
+    provenance = {
+        "dataset_release_id": rel_id,
+        "dataset_manifest_sha256": rel_sha,
+        "dataset_schema_version": rel_schema,
+        "split_fold_protocol": raw_proto,
+        "policy_versions_and_hashes": dict(ck_meta.get("policy_versions_and_hashes") or {}),
+        "preprocessing_config": dict(ck_meta.get("preprocessing_config") or {}),
+        "training_code_fingerprint": ck_meta.get("training_code_fingerprint"),
+        "data_manifest_hash": ck_meta.get("data_manifest_hash"),
+        "held_out_fold": ck_meta.get("held_out_fold"),
+        "source_teacher_oof_sha256": ck_meta.get("source_teacher_oof_sha256"),
+    }
+    return payload["model_state_dict"], provenance
 
 
 def _load_bag_samples_from_release(
@@ -278,6 +371,34 @@ def preflight_cmd(release_root: Path, output_dir: Path, verify_audio: bool) -> N
         "",
     ]
     atomic_write_text(output_dir / "preflight_report.md", "\n".join(md))
+    register_run_manifest(
+        RunManifest(
+            run_id=_run_id("phase0"),
+            experiment_id="phase_0_release_preflight",
+            phase="0",
+            status="completed" if info.overall_passed else "failed",
+            dataset_release_id=info.run_id,
+            dataset_manifest_sha256=info.manifest_sha256,
+            dataset_schema_version=info.schema_version,
+            input_manifest_hashes=info.verified_table_checksums,
+            split_fold_protocol="audit_frozen_stage6_five_fold",
+            target_order=list(DEFAULT_TARGETS),
+            runtime_environment=rt,
+            output_artifact_hashes=_collect_artifact_hashes(
+                output_dir,
+                ["preflight_summary.json", "preflight_report.md"],
+            ),
+            metrics={
+                "overall_passed": info.overall_passed,
+                "artifact_count": info.artifact_count,
+                "verified_tables": len(info.verified_table_checksums),
+                "verified_non_audio_checksums": info.verified_non_audio_checksums,
+                "verified_audio_checksums": info.verified_audio_checksums,
+                "all_checksums_verified": info.all_checksums_verified,
+            },
+        ),
+        registry_dir=output_dir / "registry",
+    )
     click.echo(
         f"Phase 0 preflight passed: {info.dataset_version} "
         f"({info.verified_non_audio_checksums} non-audio + {info.verified_audio_checksums} audio checksums verified)."
@@ -354,6 +475,7 @@ def build_manifests_cmd(release_root: Path, output_dir: Path) -> None:
             label_mask_semantics={"unknown_is_not_negative": True, "cross_target_negatives_enabled": False},
             fold_augmentation_pool_hashes={str(x["fold"]): x["fold_augmentation_pool"]["pool_manifest_sha256"] for x in fold_summaries},
             runtime_environment=inspect_runtime(output_dir),
+            output_artifact_hashes=_collect_artifact_hashes(output_dir, ["phase_1_manifest_reconciliation.json"]),
             metrics={"unique_instances": reconcile["unique_instances"], "union_formal_clean_neg_hours": neg_budget.union_unique_hours_formal},
         ),
         registry_dir=output_dir / "registry",
@@ -445,6 +567,41 @@ def phase_1_5_audit_cmd(
     )
     atomic_write_json(output_dir / "phase_1_5_data_adequacy.json", payload)
     atomic_write_text(output_dir / "phase_1_5_data_adequacy.md", md)
+    p15_out_hashes = _collect_artifact_hashes(
+        output_dir,
+        ["phase_1_5_data_adequacy.json", "phase_1_5_data_adequacy.md"],
+    )
+    if run_shortcut_baselines:
+        sc_dir = output_dir.parent / "shortcut_baselines"
+        sc_req = ["shortcut_baselines_summary.json"] + [
+            f"{name}_oof.parquet" for name, odf in oofs.items() if not odf.empty
+        ]
+        for rel, digest in _collect_artifact_hashes(sc_dir, sc_req).items():
+            p15_out_hashes[f"shortcut_baselines/{rel}"] = digest
+    register_run_manifest(
+        RunManifest(
+            run_id=_run_id("phase1_5"),
+            experiment_id="phase_1_5_data_adequacy",
+            phase="1.5",
+            status="completed",
+            dataset_release_id=info.run_id,
+            dataset_manifest_sha256=info.manifest_sha256,
+            dataset_schema_version=info.schema_version,
+            input_manifest_hashes=info.verified_table_checksums,
+            policy_versions_and_hashes=policy_hashes,
+            split_fold_protocol=str(cvp.protocol or "audit_frozen_stage6_five_fold"),
+            target_order=list(DEFAULT_TARGETS),
+            runtime_environment=inspect_runtime(output_dir),
+            output_artifact_hashes=p15_out_hashes,
+            metrics={
+                "gate_status": payload["gate_status"],
+                "policy_unresolved_count": unresolved_cnt,
+                "run_shortcut_baselines": bool(run_shortcut_baselines),
+                "bootstrap_replicates": int(bootstrap_replicates),
+            },
+        ),
+        registry_dir=output_dir / "registry",
+    )
     click.echo(f"Phase 1.5 report written: gate_status={payload['gate_status']}")
 
 
@@ -491,13 +648,29 @@ def train_mil_cmd(
     samples, _ = _load_bag_samples_from_release(
         reader, manifest_df, lp, window_length_s, sample_rate_hz, fixed_window_count, fcfg, output_dir / "feature_cache"
     )
-    base_df = pd.read_parquet(baseline_oof) if baseline_oof and baseline_oof.exists() else None
+    if baseline_oof is not None and not baseline_oof.exists():
+        raise FileNotFoundError(f"Specified --baseline-oof file does not exist: {baseline_oof}")
+    base_df = pd.read_parquet(baseline_oof) if baseline_oof is not None else None
+    pp_cfg = {
+        "feature_type": fcfg.feature_type,
+        "sample_rate_hz": fcfg.sample_rate_hz,
+        "n_mels": fcfg.n_mels,
+        "window_length_s": window_length_s,
+        "fixed_window_count": fixed_window_count,
+        "fingerprint": fcfg.fingerprint(),
+    }
     mil_cfg = MILTrainConfig(
         experiment_id=str(raw_cfg.get("experiment_id", "crnn_mil")),
         pooling_mode=pooling_mode,
         epochs=epochs,
         seed=int(raw_cfg.get("seed", 202604)),
         spec_augment_train_only=True,
+        dataset_release_id=info.run_id,
+        dataset_manifest_sha256=info.manifest_sha256,
+        dataset_schema_version=info.schema_version,
+        split_fold_protocol=str(selp.development_protocol),
+        policy_versions_and_hashes=dict(policy_hashes),
+        preprocessing_config=pp_cfg,
     )
     res = run_mil_cross_validation(
         samples,
@@ -508,6 +681,12 @@ def train_mil_cmd(
         baseline_oof_df=base_df,
         practical_delta_macro_ap=selp.shortcut_gate.practical_delta_macro_ap,
     )
+    mil_inputs = dict(info.verified_table_checksums)
+    mil_inputs["phase_1_5_report"] = sha256_file(phase_1_5_report)
+    if cfg_path.exists():
+        mil_inputs[f"config/{cfg_path.name}"] = sha256_file(cfg_path)
+    if baseline_oof is not None:
+        mil_inputs[f"baseline_oof/{baseline_oof.name}"] = sha256_file(baseline_oof)
     register_run_manifest(
         RunManifest(
             run_id=_run_id("mil"),
@@ -517,19 +696,14 @@ def train_mil_cmd(
             dataset_release_id=info.run_id,
             dataset_manifest_sha256=info.manifest_sha256,
             dataset_schema_version=info.schema_version,
+            input_manifest_hashes=mil_inputs,
             policy_versions_and_hashes=policy_hashes,
             split_fold_protocol=str(selp.development_protocol),
             target_order=list(DEFAULT_TARGETS),
+            label_mask_semantics={"unknown_is_not_negative": True, "cross_target_negatives_enabled": bool(lp.allow_cross_target_negatives)},
             model_family=mil_cfg.model_family,
             architecture="crnn_mil",
-            preprocessing_config={
-                "feature_type": fcfg.feature_type,
-                "sample_rate_hz": fcfg.sample_rate_hz,
-                "n_mels": fcfg.n_mels,
-                "window_length_s": window_length_s,
-                "fixed_window_count": fixed_window_count,
-                "fingerprint": fcfg.fingerprint(),
-            },
+            preprocessing_config=pp_cfg,
             training_hyperparameters={
                 "pooling_mode": pooling_mode,
                 "epochs": epochs,
@@ -538,7 +712,7 @@ def train_mil_cmd(
                 "spec_augment_train_only": mil_cfg.spec_augment_train_only,
             },
             runtime_environment=inspect_runtime(output_dir),
-            checkpoint_hashes=_collect_fold_best_checkpoint_hashes(output_dir),
+            checkpoint_hashes=_collect_fold_best_checkpoint_hashes(output_dir, expected_folds=res["folds"]),
             oof_prediction_hashes=_collect_artifact_hashes(output_dir, ["oof_predictions.parquet", "oof_window_predictions.parquet"]),
             output_artifact_hashes=_collect_artifact_hashes(output_dir, ["cv_summary.json", "cv_summary.md", "fit_groups_by_fold.json"]),
             metrics={"macro_average_precision": res["macro_average_precision"]},
@@ -644,6 +818,7 @@ def benchmark_encoders_cmd(
             tuple(float(e_s) for e_s in bag.end_s),
         )
 
+    enc_protocol = str(cvp.protocol or "frozen_stage6_folds")
     res = run_frozen_encoder_benchmark(
         adapter=adapter,
         windows_by_instance=windows_by_instance,
@@ -656,7 +831,21 @@ def benchmark_encoders_cmd(
         epochs=epochs,
         bootstrap_replicates=bootstrap_replicates,
         window_meta_by_instance=window_meta_by_instance,
+        dataset_release_id=info.run_id,
+        dataset_manifest_sha256=info.manifest_sha256,
+        dataset_schema_version=info.schema_version,
+        split_fold_protocol=enc_protocol,
+        policy_versions_and_hashes=policy_hashes,
     )
+    enc_inputs = dict(info.verified_table_checksums)
+    enc_inputs["phase_1_5_report"] = sha256_file(phase_1_5_report)
+    enc_inputs["model_config"] = sha256_file(model_config)
+    enc_inputs["labels_path"] = sha256_file(labels_path)
+    enc_oof_req = ["fitted_head_cv/oof_predictions.parquet"]
+    if res["zero_shot_native_summary"].get("status") == "ok":
+        enc_oof_req.append("zero_shot_native_predictions.parquet")
+    if int(res["fitted_head_cv_summary"].get("window_predictions_count", 0)) > 0:
+        enc_oof_req.append("fitted_head_cv/oof_window_predictions.parquet")
     register_run_manifest(
         RunManifest(
             run_id=_run_id(f"enc_{model_type}"),
@@ -666,9 +855,11 @@ def benchmark_encoders_cmd(
             dataset_release_id=info.run_id,
             dataset_manifest_sha256=info.manifest_sha256,
             dataset_schema_version=info.schema_version,
+            input_manifest_hashes=enc_inputs,
             policy_versions_and_hashes=policy_hashes,
-            split_fold_protocol=str(cvp.protocol or "frozen_stage6_folds"),
+            split_fold_protocol=enc_protocol,
             target_order=list(DEFAULT_TARGETS),
+            label_mask_semantics={"unknown_is_not_negative": True, "cross_target_negatives_enabled": bool(lp.allow_cross_target_negatives)},
             model_family=adapter.entry.family,
             architecture=f"{adapter.entry.model_name}+{pooling_mode}",
             pretrained_checkpoint={
@@ -687,13 +878,18 @@ def benchmark_encoders_cmd(
             runtime_environment=inspect_runtime(output_dir),
             checkpoint_hashes={
                 "encoder": str(adapter.entry.checkpoint_sha256),
-                **_collect_fold_best_checkpoint_hashes(output_dir / "fitted_head_cv"),
+                **_collect_fold_best_checkpoint_hashes(output_dir / "fitted_head_cv", expected_folds=res["fitted_head_cv_summary"]["folds"]),
             },
-            oof_prediction_hashes=_collect_artifact_hashes(
+            oof_prediction_hashes=_collect_artifact_hashes(output_dir, enc_oof_req),
+            output_artifact_hashes=_collect_artifact_hashes(
                 output_dir,
-                ["zero_shot_native_predictions.parquet", "fitted_head_cv/oof_predictions.parquet", "fitted_head_cv/oof_window_predictions.parquet"],
+                [
+                    "benchmark_summary.json",
+                    "fitted_head_cv/cv_summary.json",
+                    "fitted_head_cv/cv_summary.md",
+                    "fitted_head_cv/fit_groups_by_fold.json",
+                ],
             ),
-            output_artifact_hashes=_collect_artifact_hashes(output_dir, ["benchmark_summary.json", "fitted_head_cv/cv_summary.json"]),
             metrics={
                 "zero_shot_macro_ap": res["zero_shot_native_summary"].get("macro_average_precision"),
                 "fitted_macro_ap": res["fitted_head_cv_summary"].get("macro_average_precision"),
@@ -710,30 +906,68 @@ def benchmark_encoders_cmd(
 
 @main.command("select-teacher")
 @click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"))
-@click.option("--release-root", type=click.Path(path_type=Path), default=None, help="Optional Dataset v1 release root for manifest provenance.")
+@click.option("--release-root", type=click.Path(path_type=Path), required=True, help="Dataset v1 release root required for manifest provenance.")
 @click.option("--candidate-summary", "summaries", type=click.Path(path_type=Path), multiple=True, required=True)
 @click.option("--output-dir", type=click.Path(path_type=Path), default=Path("reports/model_training/teacher"))
-def select_teacher_cmd(policy_dir: Path, release_root: Path | None, summaries: tuple[Path, ...], output_dir: Path) -> None:
+def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Path, ...], output_dir: Path) -> None:
     """Phase 6: Pre-registered research teacher selection over completed candidate summaries."""
+    assert_output_outside_release(output_dir, release_root)
     policy_hashes = require_gate_or_raise(policy_dir, "select-teacher")
-    selp, _ = load_selection_policy(policy_dir / "selection_policy.yaml", require_approved=True)
-    candidates = [json.loads(p.read_text(encoding="utf-8")) for p in summaries]
-    res = select_research_teacher(candidates, selp, output_dir)
-    if release_root is not None:
-        info = DatasetV1Reader(release_root).preflight(verify_all_audio_checksums=False)
-        rel_id, rel_sha, rel_schema = info.run_id, info.manifest_sha256, info.schema_version
-    else:
-        rel_id, rel_sha, rel_schema = "summary_inputs_only", "summary_inputs_only", "unspecified"
+    selp, sel_sha = load_selection_policy(policy_dir / "selection_policy.yaml", require_approved=True)
+    info = DatasetV1Reader(release_root).preflight(verify_all_audio_checksums=False)
+
+    candidates: list[dict] = []
+    candidate_sources: list[dict[str, str]] = []
+    summary_hashes = _disambiguated_input_hashes(summaries)
+    for (s_key, s_sha), p in zip(summary_hashes.items(), summaries):
+        cand = json.loads(p.read_text(encoding="utf-8"))
+        c_sha = cand.get("dataset_manifest_sha256")
+        if c_sha is not None and str(c_sha) != str(info.manifest_sha256):
+            raise click.ClickException(
+                f"Candidate summary '{p}' dataset_manifest_sha256 mismatch: summary={c_sha!r}, release={info.manifest_sha256!r}."
+            )
+        c_rel = cand.get("dataset_release_id")
+        if c_rel is not None and str(c_rel) != str(info.run_id):
+            raise click.ClickException(
+                f"Candidate summary '{p}' dataset_release_id mismatch: summary={c_rel!r}, release={info.run_id!r}."
+            )
+        c_sch = cand.get("dataset_schema_version")
+        if c_sch is not None and str(c_sch) != str(info.schema_version):
+            raise click.ClickException(
+                f"Candidate summary '{p}' dataset_schema_version mismatch: summary={c_sch!r}, release={info.schema_version!r}."
+            )
+        candidates.append(cand)
+        candidate_sources.append(
+            {
+                "experiment_id": str(cand.get("experiment_id") or cand.get("model_name") or "unknown"),
+                "path": s_key,
+                "sha256": s_sha,
+            }
+        )
+
+    res = select_research_teacher(
+        candidates,
+        selp,
+        output_dir,
+        dataset_release_id=info.run_id,
+        dataset_manifest_sha256=info.manifest_sha256,
+        dataset_schema_version=info.schema_version,
+        selection_policy_sha256=sel_sha,
+        candidate_sources=candidate_sources,
+    )
+    sel_inputs = dict(info.verified_table_checksums)
+    for k, v in summary_hashes.items():
+        sel_inputs[f"candidate_summary/{k}"] = v
     register_run_manifest(
         RunManifest(
             run_id=_run_id("teacher_sel"),
             experiment_id="phase_6_teacher_selection",
             phase="6",
             status=str(res["status"]),
-            dataset_release_id=rel_id,
-            dataset_manifest_sha256=rel_sha,
-            dataset_schema_version=rel_schema,
-            input_manifest_hashes={str(p.name): sha256_file(p) for p in summaries},
+            dataset_release_id=info.run_id,
+            dataset_manifest_sha256=info.manifest_sha256,
+            dataset_schema_version=info.schema_version,
+            input_manifest_hashes=sel_inputs,
             policy_versions_and_hashes=policy_hashes,
             split_fold_protocol=str(selp.development_protocol),
             target_order=list(DEFAULT_TARGETS),
@@ -793,6 +1027,8 @@ def generate_oof_cmd(
 
     reader = DatasetV1Reader(release_root)
     info = reader.preflight(verify_all_audio_checksums=False)
+    cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=True)
+    oof_protocol = str(cvp.protocol or "frozen_stage6_folds")
     sa_df = reader.read_table("policy/split_assignments.parquet")
     manifest_df = build_recording_target_manifest(reader)
     status_lut = manifest_df[["instance_id", "formal_use_status"]].drop_duplicates(subset=["instance_id"])
@@ -801,6 +1037,10 @@ def generate_oof_cmd(
     if fit_groups is not None:
         raw_fg = json.loads(fit_groups.read_text(encoding="utf-8"))
         fg_map = {int(k): set(v) for k, v in raw_fg.items()}
+
+    oof_base_inputs = dict(info.verified_table_checksums)
+    if fit_groups is not None:
+        oof_base_inputs[f"fit_groups/{fit_groups.name}"] = sha256_file(fit_groups)
 
     if fold_checkpoints_dir is not None:
         lp, _ = load_training_label_policy(policy_dir / "training_label_policy.yaml", require_approved=True)
@@ -822,6 +1062,8 @@ def generate_oof_cmd(
             output_dir=output_dir,
             fit_groups_by_fold=fg_map,
             dataset_manifest_sha256=info.manifest_sha256,
+            dataset_release_id=info.run_id,
+            dataset_schema_version=info.schema_version,
             batch_size=batch_size,
         )
         register_run_manifest(
@@ -833,9 +1075,11 @@ def generate_oof_cmd(
                 dataset_release_id=info.run_id,
                 dataset_manifest_sha256=info.manifest_sha256,
                 dataset_schema_version=info.schema_version,
+                input_manifest_hashes=oof_base_inputs,
                 policy_versions_and_hashes=policy_hashes,
-                split_fold_protocol="frozen_stage6_folds",
+                split_fold_protocol=oof_protocol,
                 target_order=list(DEFAULT_TARGETS),
+                label_mask_semantics={"unknown_is_not_negative": True, "cross_target_negatives_enabled": bool(lp.allow_cross_target_negatives)},
                 model_family=model_family,
                 preprocessing_config={
                     "feature_type": fcfg.feature_type,
@@ -860,7 +1104,8 @@ def generate_oof_cmd(
 
     if fg_map is None:
         raise click.UsageError("`--fit-groups` is required when packaging precomputed `--oof-windows`.")
-    oof_df = pd.read_parquet(oof_windows)  # type: ignore[arg-type]
+    assert oof_windows is not None
+    oof_df = pd.read_parquet(oof_windows)
     res = package_and_audit_oof_teacher_predictions(
         oof_df,
         sa_with_status,
@@ -870,7 +1115,13 @@ def generate_oof_cmd(
         output_dir=output_dir,
         is_zero_shot_native=zero_shot_native,
         dataset_manifest_sha256=info.manifest_sha256,
+        dataset_release_id=info.run_id,
+        dataset_schema_version=info.schema_version,
     )
+    oof_pkg_inputs = {
+        **oof_base_inputs,
+        f"oof_windows/{oof_windows.name}": sha256_file(oof_windows),
+    }
     register_run_manifest(
         RunManifest(
             run_id=_run_id("oof_pkg"),
@@ -880,9 +1131,9 @@ def generate_oof_cmd(
             dataset_release_id=info.run_id,
             dataset_manifest_sha256=info.manifest_sha256,
             dataset_schema_version=info.schema_version,
-            input_manifest_hashes={str(oof_windows.name): sha256_file(oof_windows)} if oof_windows is not None else {},
+            input_manifest_hashes=oof_pkg_inputs,
             policy_versions_and_hashes=policy_hashes,
-            split_fold_protocol="frozen_stage6_folds",
+            split_fold_protocol=oof_protocol,
             target_order=list(DEFAULT_TARGETS),
             runtime_environment=inspect_runtime(output_dir),
             checkpoint_hashes={
@@ -953,7 +1204,28 @@ def train_student_cmd(
     )
     dist_samples, align_stats = attach_aligned_teacher_targets_to_student_bags(base_samples, win_df, t_oof)
     atomic_write_json(output_dir / "teacher_student_alignment.json", align_stats)
-    base_cfg = MILTrainConfig(experiment_id="dscnn_student", model_family="dscnn_student", epochs=epochs)
+    stu_protocol = str(cvp.protocol or "frozen_stage6_folds")
+    stu_pp_cfg = {
+        "feature_type": fcfg.feature_type,
+        "sample_rate_hz": sample_rate_hz,
+        "n_mels": fcfg.n_mels,
+        "window_length_s": window_length_s,
+        "fixed_window_count": fixed_window_count,
+        "fingerprint": fcfg.fingerprint(),
+    }
+    teacher_oof_sha = sha256_file(teacher_oof)
+    base_cfg = MILTrainConfig(
+        experiment_id="dscnn_student",
+        model_family="dscnn_student",
+        epochs=epochs,
+        dataset_release_id=info.run_id,
+        dataset_manifest_sha256=info.manifest_sha256,
+        dataset_schema_version=info.schema_version,
+        split_fold_protocol=stu_protocol,
+        policy_versions_and_hashes=dict(policy_hashes),
+        preprocessing_config=stu_pp_cfg,
+        source_teacher_oof_sha256=teacher_oof_sha,
+    )
     comp = compare_direct_vs_distilled_student(
         base_samples,
         dist_samples,
@@ -964,6 +1236,10 @@ def train_student_cmd(
         kd_temperature=kd_temperature,
         resume=resume,
     )
+    stu_inputs = dict(info.verified_table_checksums)
+    stu_inputs["phase_1_5_report"] = sha256_file(phase_1_5_report)
+    stu_inputs["teacher_oof"] = teacher_oof_sha
+    stu_inputs["teacher_oof_audit"] = sha256_file(audit_path)
     register_run_manifest(
         RunManifest(
             run_id=_run_id("student"),
@@ -973,23 +1249,14 @@ def train_student_cmd(
             dataset_release_id=info.run_id,
             dataset_manifest_sha256=info.manifest_sha256,
             dataset_schema_version=info.schema_version,
-            input_manifest_hashes={
-                "teacher_oof": sha256_file(teacher_oof),
-                "teacher_oof_audit": sha256_file(audit_path),
-            },
+            input_manifest_hashes=stu_inputs,
             policy_versions_and_hashes=policy_hashes,
-            split_fold_protocol=str(cvp.protocol or "frozen_stage6_folds"),
+            split_fold_protocol=stu_protocol,
             target_order=list(DEFAULT_TARGETS),
+            label_mask_semantics={"unknown_is_not_negative": True, "cross_target_negatives_enabled": bool(lp.allow_cross_target_negatives)},
             model_family="dscnn_student",
             architecture="dscnn_student",
-            preprocessing_config={
-                "feature_type": fcfg.feature_type,
-                "sample_rate_hz": sample_rate_hz,
-                "n_mels": fcfg.n_mels,
-                "window_length_s": window_length_s,
-                "fixed_window_count": fixed_window_count,
-                "fingerprint": fcfg.fingerprint(),
-            },
+            preprocessing_config=stu_pp_cfg,
             training_hyperparameters={
                 "epochs": epochs,
                 "kd_weight": kd_weight,
@@ -998,16 +1265,30 @@ def train_student_cmd(
             },
             runtime_environment=inspect_runtime(output_dir),
             checkpoint_hashes={
-                **{f"direct_{k}": v for k, v in _collect_fold_best_checkpoint_hashes(output_dir / "direct").items()},
-                **{f"distilled_{k}": v for k, v in _collect_fold_best_checkpoint_hashes(output_dir / "distilled").items()},
+                **{f"direct_{k}": v for k, v in _collect_fold_best_checkpoint_hashes(output_dir / "direct", expected_folds=comp["folds"]).items()},
+                **{f"distilled_{k}": v for k, v in _collect_fold_best_checkpoint_hashes(output_dir / "distilled", expected_folds=comp["folds"]).items()},
             },
             oof_prediction_hashes=_collect_artifact_hashes(
                 output_dir,
-                ["direct/oof_predictions.parquet", "distilled/oof_predictions.parquet"],
+                [
+                    "direct/oof_predictions.parquet",
+                    "direct/oof_window_predictions.parquet",
+                    "distilled/oof_predictions.parquet",
+                    "distilled/oof_window_predictions.parquet",
+                ],
             ),
             output_artifact_hashes=_collect_artifact_hashes(
                 output_dir,
-                ["direct_vs_distilled_comparison.json", "teacher_student_alignment.json"],
+                [
+                    "direct_vs_distilled_comparison.json",
+                    "teacher_student_alignment.json",
+                    "direct/cv_summary.json",
+                    "direct/cv_summary.md",
+                    "direct/fit_groups_by_fold.json",
+                    "distilled/cv_summary.json",
+                    "distilled/cv_summary.md",
+                    "distilled/fit_groups_by_fold.json",
+                ],
             ),
             metrics={
                 "direct_macro_ap": comp["direct_macro_ap"],
@@ -1023,41 +1304,80 @@ def train_student_cmd(
 @main.command("export-student")
 @click.option("--student-config", type=click.Path(path_type=Path), default=Path("configs/training/student.yaml"))
 @click.option("--checkpoint", type=click.Path(path_type=Path), required=True)
+@click.option("--release-root", type=click.Path(path_type=Path), default=None, help="Optional Dataset v1 release root to verify checkpoint provenance against.")
 @click.option("--mode", type=click.Choice(["esp32", "host-proxy"]), default="esp32", help="'esp32' gates real TFLite Micro INT8 export; 'host-proxy' runs non-ESP32 PyTorch dynamic INT8 Linear check.")
 @click.option("--output-dir", type=click.Path(path_type=Path), default=Path("reports/model_training/deployment"))
-def export_student_cmd(student_config: Path, checkpoint: Path, mode: str, output_dir: Path) -> None:
+def export_student_cmd(student_config: Path, checkpoint: Path, release_root: Path | None, mode: str, output_dir: Path) -> None:
     """Phase 9: Hardware-gated ESP32 TFLite INT8 export or clearly labeled host-only dynamic INT8 proxy."""
     import torch
 
+    if release_root is not None:
+        assert_output_outside_release(output_dir, release_root)
     raw = yaml.safe_load(student_config.read_text(encoding="utf-8"))
     spec = HardwareDecisionSpec(**raw.get("hardware_decision", {}))
     spec.validate()
+    state_dict, ck_prov = _extract_checkpoint_state_and_provenance(checkpoint)
+    export_inputs = {
+        "student_config": sha256_file(student_config),
+        "source_checkpoint": sha256_file(checkpoint),
+    }
+    if release_root is not None:
+        info = DatasetV1Reader(release_root).preflight(verify_all_audio_checksums=False)
+        if (
+            ck_prov["dataset_release_id"] != info.run_id
+            or ck_prov["dataset_manifest_sha256"] != info.manifest_sha256
+            or ck_prov["dataset_schema_version"] != info.schema_version
+        ):
+            raise click.ClickException(
+                "Checkpoint Dataset v1 provenance disagrees with --release-root: "
+                f"checkpoint=({ck_prov['dataset_release_id']}, {ck_prov['dataset_manifest_sha256']}, {ck_prov['dataset_schema_version']}) "
+                f"vs release=({info.run_id}, {info.manifest_sha256}, {info.schema_version})."
+            )
+        export_inputs.update(info.verified_table_checksums)
+
     model = build_dscnn_student(n_mels=int(raw.get("n_mels", 40)), width=int(raw.get("width", 48)), num_blocks=int(raw.get("num_blocks", 3)))
-    model.load_state_dict(torch.load(str(checkpoint), map_location="cpu", weights_only=True))
+    model.load_state_dict(state_dict)
     sample_x = torch.randn(1, 1, int(raw.get("n_mels", 40)), 64)
     if mode == "esp32":
         rep = export_esp32_tflite_int8(model, sample_x, spec, output_dir)
         click.echo(f"Phase 9 ESP32 export complete: {rep}")
         return
-    rep = export_host_dynamic_int8_proxy(model, sample_x, spec, output_dir)
+    src_ckpt_sha = sha256_file(checkpoint)
+    rep = export_host_dynamic_int8_proxy(
+        model,
+        sample_x,
+        spec,
+        output_dir,
+        source_checkpoint_sha256=src_ckpt_sha,
+        dataset_provenance=ck_prov,
+    )
     register_run_manifest(
         RunManifest(
             run_id=_run_id("export_proxy"),
             experiment_id="phase_9_host_dynamic_int8_proxy",
             phase="9",
             status="completed_host_proxy_only",
-            dataset_release_id="not_applicable_checkpoint_export",
-            dataset_manifest_sha256="not_applicable_checkpoint_export",
-            dataset_schema_version="not_applicable",
-            input_manifest_hashes={"student_config": sha256_file(student_config)},
-            split_fold_protocol="not_applicable",
+            dataset_release_id=ck_prov["dataset_release_id"],
+            dataset_manifest_sha256=ck_prov["dataset_manifest_sha256"],
+            dataset_schema_version=ck_prov["dataset_schema_version"],
+            input_manifest_hashes=export_inputs,
+            policy_versions_and_hashes=ck_prov["policy_versions_and_hashes"],
+            split_fold_protocol=ck_prov["split_fold_protocol"],
             target_order=list(DEFAULT_TARGETS),
             model_family="dscnn_student",
             architecture="dscnn_student",
-            training_hyperparameters={"export_mode": mode, "board_variant": spec.board_variant},
+            preprocessing_config=ck_prov["preprocessing_config"],
+            training_hyperparameters={
+                "export_mode": mode,
+                "board_variant": spec.board_variant,
+                "source_held_out_fold": ck_prov["held_out_fold"],
+                "source_training_code_fingerprint": ck_prov["training_code_fingerprint"],
+                "source_data_manifest_hash": ck_prov["data_manifest_hash"],
+                "source_teacher_oof_sha256": ck_prov["source_teacher_oof_sha256"],
+            },
             runtime_environment=inspect_runtime(output_dir),
             checkpoint_hashes={
-                "source_fp32": sha256_file(checkpoint),
+                "source_fp32": src_ckpt_sha,
                 "exported_fp32_proxy": str(rep["fp32_sha256"]),
                 "exported_dynamic_int8_proxy": str(rep["host_dynamic_int8_sha256"]),
             },
@@ -1120,6 +1440,12 @@ def eval_locked_test_cmd(
         manifest_loader=lambda: build_recording_target_manifest(reader),
         cross_split_candidates_loader=lambda: reader.read_table("facts/cross_split_candidates.parquet"),
     )
+    lt_inputs = dict(info.verified_table_checksums)
+    lt_inputs["permit_file"] = sha256_file(permit_file)
+    lt_inputs["predictions"] = sha256_file(predictions)
+    lt_inputs["label_policy"] = sha256_file(label_policy)
+    lt_inputs["selection_policy"] = sha256_file(selection_policy)
+    lt_inputs["preprocessing_config"] = sha256_file(preprocessing_config)
     register_run_manifest(
         RunManifest(
             run_id=_run_id("locked_test"),
@@ -1129,6 +1455,7 @@ def eval_locked_test_cmd(
             dataset_release_id=info.run_id,
             dataset_manifest_sha256=info.manifest_sha256,
             dataset_schema_version=info.schema_version,
+            input_manifest_hashes=lt_inputs,
             policy_versions_and_hashes={
                 "label_policy_sha256": permit.label_policy_sha256,
                 "selection_policy_sha256": permit.selection_policy_sha256,

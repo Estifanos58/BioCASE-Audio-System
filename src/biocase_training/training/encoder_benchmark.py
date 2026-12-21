@@ -40,6 +40,11 @@ def run_frozen_encoder_benchmark(
     common_eligible_ids: set[str] | None = None,
     optional_transformer_gate: OptionalTransformerGate | None = None,
     window_meta_by_instance: dict[str, tuple[tuple[str, ...], tuple[float, ...], tuple[float, ...]]] | None = None,
+    dataset_release_id: str | None = None,
+    dataset_manifest_sha256: str | None = None,
+    dataset_schema_version: str | None = None,
+    split_fold_protocol: str | None = None,
+    policy_versions_and_hashes: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run zero-shot native reference + frozen-embedding linear/MIL CV benchmark.
 
@@ -237,12 +242,26 @@ def run_frozen_encoder_benchmark(
         epochs=epochs,
         seed=seed,
         bootstrap_replicates=bootstrap_replicates,
+        dataset_release_id=dataset_release_id,
+        dataset_manifest_sha256=dataset_manifest_sha256,
+        dataset_schema_version=dataset_schema_version,
+        split_fold_protocol=split_fold_protocol,
+        policy_versions_and_hashes=dict(policy_versions_and_hashes or {}),
+        preprocessing_config={
+            "preprocess_fp": preprocess_fp,
+            "sample_rate_hz": entry.sample_rate_hz,
+            "segment_length_s": entry.segment_length_s,
+            "checkpoint_sha256": entry.checkpoint_sha256,
+        },
     )
     fitted_summary = run_mil_cross_validation(samples, _factory, mil_cfg, output_dir / "fitted_head_cv")
 
     result = {
         "model_name": entry.model_name,
         "version": entry.version,
+        "dataset_release_id": dataset_release_id,
+        "dataset_manifest_sha256": dataset_manifest_sha256,
+        "dataset_schema_version": dataset_schema_version,
         "checkpoint_sha256": entry.checkpoint_sha256,
         "license_name": entry.license_name,
         "cohort_exposure": entry.cohort_exposure,

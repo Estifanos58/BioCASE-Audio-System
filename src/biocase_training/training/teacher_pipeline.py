@@ -27,6 +27,11 @@ def select_research_teacher(
     candidates: list[dict[str, Any]],
     selection_policy: SelectionPolicy,
     output_dir: Path,
+    dataset_release_id: str | None = None,
+    dataset_manifest_sha256: str | None = None,
+    dataset_schema_version: str | None = None,
+    selection_policy_sha256: str | None = None,
+    candidate_sources: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Select the research teacher using strictly pre-registered development-only rules (Phase 6).
 
@@ -83,6 +88,11 @@ def select_research_teacher(
     result = {
         "status": "teacher_selected" if selected else "no_qualified_teacher",
         "selected_teacher": selected,
+        "dataset_release_id": dataset_release_id,
+        "dataset_manifest_sha256": dataset_manifest_sha256,
+        "dataset_schema_version": dataset_schema_version,
+        "selection_policy_sha256": selection_policy_sha256,
+        "candidate_sources": list(candidate_sources) if candidate_sources else [],
         "selection_criteria": {
             "primary_metric": selection_policy.primary_metric,
             "practical_delta_macro_ap": margin,
@@ -99,6 +109,7 @@ def select_research_teacher(
         "",
         f"- **Status:** `{result['status']}`",
         f"- **Selected Teacher:** `{selected['experiment_id'] if selected else 'NONE'}`",
+        f"- **Dataset Release:** `{dataset_release_id or 'unspecified'}` (`schema={dataset_schema_version or 'unspecified'}`, `manifest_sha256={dataset_manifest_sha256 or 'unspecified'}`)",
         f"- **Shortcut Margin Required:** `{margin}` (`require_ci_lower_above_margin={req_ci}`)",
         f"- **Finalist Seeds Required:** `{min_seeds}`",
         f"- **Locked Test Accessed:** `False`",
@@ -124,6 +135,8 @@ def package_and_audit_oof_teacher_predictions(
     output_dir: Path,
     is_zero_shot_native: bool = False,
     dataset_manifest_sha256: str | None = None,
+    dataset_release_id: str | None = None,
+    dataset_schema_version: str | None = None,
 ) -> dict[str, Any]:
     """Attach provenance hashes, audit OOF teacher separation, and persist checksummed targets (Phase 7)."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -145,7 +158,9 @@ def package_and_audit_oof_teacher_predictions(
         **audit,
         "oof_teacher_path": str(out_p),
         "oof_teacher_sha256": sha256_file(out_p),
+        "dataset_release_id": str(dataset_release_id) if dataset_release_id else None,
         "dataset_manifest_sha256": str(dataset_manifest_sha256) if dataset_manifest_sha256 else None,
+        "dataset_schema_version": str(dataset_schema_version) if dataset_schema_version else None,
         "teacher_checkpoint_sha256": str(teacher_checkpoint_sha256),
         "fitted_head_sha256": str(fitted_head_sha256) if not is_zero_shot_native else None,
         "fit_groups_source": "external_supplied_verified_against_split_assignments",
@@ -163,6 +178,8 @@ def generate_fitted_teacher_oof_from_folds(
     output_dir: Path,
     fit_groups_by_fold: dict[int, set[str]] | None = None,
     dataset_manifest_sha256: str | None = None,
+    dataset_release_id: str | None = None,
+    dataset_schema_version: str | None = None,
     target_ids: tuple[str, ...] = DEFAULT_TARGETS,
     batch_size: int = 8,
 ) -> dict[str, Any]:
@@ -341,7 +358,9 @@ def generate_fitted_teacher_oof_from_folds(
         **audit,
         "oof_teacher_path": str(out_p),
         "oof_teacher_sha256": sha256_file(out_p),
+        "dataset_release_id": str(dataset_release_id) if dataset_release_id else None,
         "dataset_manifest_sha256": str(dataset_manifest_sha256) if dataset_manifest_sha256 else None,
+        "dataset_schema_version": str(dataset_schema_version) if dataset_schema_version else None,
         "teacher_checkpoint_sha256": str(teacher_checkpoint_sha256),
         "fitted_head_sha256_by_fold": head_shas_by_fold,
         "fit_groups_source": "frozen_split_assignments_verified_against_checkpoint_metadata",
@@ -541,6 +560,15 @@ def compare_direct_vs_distilled_student(
         kd_temperature=kd_temperature,
         bootstrap_replicates=base_cfg.bootstrap_replicates,
         target_ids=base_cfg.target_ids,
+        checkpoint_selection_mode=base_cfg.checkpoint_selection_mode,
+        inner_val_fraction=base_cfg.inner_val_fraction,
+        dataset_release_id=base_cfg.dataset_release_id,
+        dataset_manifest_sha256=base_cfg.dataset_manifest_sha256,
+        dataset_schema_version=base_cfg.dataset_schema_version,
+        split_fold_protocol=base_cfg.split_fold_protocol,
+        policy_versions_and_hashes=dict(base_cfg.policy_versions_and_hashes),
+        preprocessing_config=dict(base_cfg.preprocessing_config),
+        source_teacher_oof_sha256=None,
     )
     kd_cfg = MILTrainConfig(
         experiment_id=f"{base_cfg.experiment_id}_distilled",
@@ -556,6 +584,15 @@ def compare_direct_vs_distilled_student(
         kd_temperature=float(kd_temperature),
         bootstrap_replicates=base_cfg.bootstrap_replicates,
         target_ids=base_cfg.target_ids,
+        checkpoint_selection_mode=base_cfg.checkpoint_selection_mode,
+        inner_val_fraction=base_cfg.inner_val_fraction,
+        dataset_release_id=base_cfg.dataset_release_id,
+        dataset_manifest_sha256=base_cfg.dataset_manifest_sha256,
+        dataset_schema_version=base_cfg.dataset_schema_version,
+        split_fold_protocol=base_cfg.split_fold_protocol,
+        policy_versions_and_hashes=dict(base_cfg.policy_versions_and_hashes),
+        preprocessing_config=dict(base_cfg.preprocessing_config),
+        source_teacher_oof_sha256=base_cfg.source_teacher_oof_sha256,
     )
 
     direct_res = run_mil_cross_validation(base_samples, student_factory, direct_cfg, output_dir / "direct", resume=resume)
@@ -579,6 +616,11 @@ def compare_direct_vs_distilled_student(
     comp = {
         "direct_macro_ap": direct_res["macro_average_precision"],
         "distilled_macro_ap": kd_res["macro_average_precision"],
+        "folds": direct_res["folds"],
+        "dataset_release_id": base_cfg.dataset_release_id,
+        "dataset_manifest_sha256": base_cfg.dataset_manifest_sha256,
+        "dataset_schema_version": base_cfg.dataset_schema_version,
+        "source_teacher_oof_sha256": base_cfg.source_teacher_oof_sha256,
         "paired_delta_distilled_minus_direct": paired,
         "distillation_statistically_supported": distill_supported,
         "kd_weight": float(kd_weight),

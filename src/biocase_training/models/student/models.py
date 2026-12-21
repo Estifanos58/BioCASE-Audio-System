@@ -54,6 +54,7 @@ def build_dscnn_student(
                 ch = out_ch
             self.backbone = nn.Sequential(*layers)
             self.pool_hw = nn.AdaptiveAvgPool2d((1, 1))
+            self.emb_dim = ch
             self.mil_head = build_torch_mil_head(
                 input_dim=ch,
                 num_targets=num_targets,
@@ -62,22 +63,53 @@ def build_dscnn_student(
                 dropout=dropout,
             )
 
-        def forward_windows(self, specs: torch.Tensor) -> torch.Tensor:
+        def forward_windows(
+            self,
+            specs: torch.Tensor,
+            valid_mask: torch.Tensor | None = None,
+        ) -> torch.Tensor:
             # specs: [B, N, n_mels, n_frames] -> embeddings [B, N, C]
             b, n, f, t = specs.shape
-            h = self.pool_hw(self.backbone(specs.reshape(b * n, 1, f, t))).flatten(1)
-            return h.reshape(b, n, -1)
+            if valid_mask is None:
+                h = self.pool_hw(self.backbone(specs.reshape(b * n, 1, f, t))).flatten(1)
+                return h.reshape(b, n, self.emb_dim)
 
-        def forward_window_logits(self, specs: torch.Tensor) -> torch.Tensor:
+            mask = valid_mask.to(device=specs.device, dtype=torch.bool)
+            if mask.shape != (b, n):
+                raise ValueError(f"Expected valid_mask shape {(b, n)}, got {tuple(mask.shape)}.")
+            flat_mask = mask.reshape(b * n)
+            if bool(flat_mask.all()):
+                h = self.pool_hw(self.backbone(specs.reshape(b * n, 1, f, t))).flatten(1)
+                return h.reshape(b, n, self.emb_dim)
+            if not bool(flat_mask.any()):
+                return specs.new_zeros((b, n, self.emb_dim))
+
+            valid_idx = flat_mask.nonzero(as_tuple=False).squeeze(-1)
+            valid_x = specs.reshape(b * n, 1, f, t).index_select(0, valid_idx)
+            valid_emb = self.pool_hw(self.backbone(valid_x)).flatten(1)
+            out = torch.zeros((b * n, self.emb_dim), dtype=valid_emb.dtype, device=valid_emb.device)
+            out = out.index_copy(0, valid_idx, valid_emb)
+            return out.reshape(b, n, self.emb_dim)
+
+        def forward_window_logits(
+            self,
+            specs: torch.Tensor,
+            valid_mask: torch.Tensor | None = None,
+        ) -> torch.Tensor:
             # specs: [B, N, n_mels, n_frames] -> per-window logits [B, N, num_targets]
-            return self.mil_head.classifier(self.forward_windows(specs))
+            win_emb = self.forward_windows(specs, valid_mask=valid_mask)
+            logits = self.mil_head.classifier(win_emb)
+            if valid_mask is not None:
+                mask = valid_mask.to(device=logits.device, dtype=torch.bool).unsqueeze(-1)
+                logits = torch.where(mask, logits, logits.new_zeros(()))
+            return logits
 
         def forward(
             self,
             specs: torch.Tensor,
             valid_mask: torch.Tensor | None = None,
         ) -> tuple[torch.Tensor, torch.Tensor]:
-            emb = self.forward_windows(specs)
+            emb = self.forward_windows(specs, valid_mask=valid_mask)
             return self.mil_head(emb, valid_mask=valid_mask)
 
     return _DSCNNStudent()

@@ -89,6 +89,8 @@ def export_host_dynamic_int8_proxy(
     target_names: list[str] | tuple[str, ...] = ("red_billed_quelea", "village_weaver", "common_bulbul"),
     warmup_runs: int = 3,
     timed_runs: int = 10,
+    source_checkpoint_sha256: str | None = None,
+    dataset_provenance: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Host-side PyTorch dynamic INT8 Linear-layer proxy benchmark (NOT ESP32-deployable!).
 
@@ -152,6 +154,8 @@ def export_host_dynamic_int8_proxy(
         "quantization_drift": drift,
         "within_flash_budget_state_dict_proxy": bool(within_flash),
         "on_device_measurement_required": True,
+        "source_checkpoint_sha256": str(source_checkpoint_sha256) if source_checkpoint_sha256 else None,
+        "dataset_provenance": dict(dataset_provenance) if dataset_provenance else {},
         "note": "Host-side PyTorch dynamic INT8 Linear quantization is NOT an ESP32 artifact. Use export_esp32_tflite_int8 once target toolchain & hardware are ready.",
     }
     atomic_write_json(output_dir / "host_proxy_measurement_report.json", report)

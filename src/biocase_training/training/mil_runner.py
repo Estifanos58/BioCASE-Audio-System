@@ -76,6 +76,13 @@ class MILTrainConfig:
     target_ids: tuple[str, ...] = DEFAULT_TARGETS
     checkpoint_selection_mode: str = "fixed_epoch"  # "fixed_epoch" | "inner_group_val" (NEVER outer val!)
     inner_val_fraction: float = 0.2
+    dataset_release_id: str | None = None
+    dataset_manifest_sha256: str | None = None
+    dataset_schema_version: str | None = None
+    split_fold_protocol: str | None = None
+    policy_versions_and_hashes: dict[str, Any] = field(default_factory=dict)
+    preprocessing_config: dict[str, Any] = field(default_factory=dict)
+    source_teacher_oof_sha256: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -127,15 +134,46 @@ def _collate_bags(batch: list[BagTensorSample], apply_spec_aug: bool, rng_seed: 
     return out
 
 
-def _compute_window_logits_if_supported(model: Any, x: Any) -> Any | None:
+def _fn_accepts_valid_mask(fn: Any) -> bool:
+    import inspect
+
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    return "valid_mask" in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+
+
+def _compute_window_logits_if_supported(
+    model: Any,
+    x: Any,
+    valid_mask: Any | None = None,
+) -> Any | None:
     """Compute genuine per-window logits [B, N, C] if the model exposes them; otherwise return None."""
     if hasattr(model, "forward_window_logits"):
-        return model.forward_window_logits(x)
+        fn = model.forward_window_logits
+        if valid_mask is not None and _fn_accepts_valid_mask(fn):
+            return fn(x, valid_mask=valid_mask)
+        return fn(x)
     if hasattr(model, "forward_windows") and hasattr(model, "mil_head"):
-        emb = model.forward_windows(x)
-        return model.mil_head.classifier(emb)
+        fw = model.forward_windows
+        if valid_mask is not None and _fn_accepts_valid_mask(fw):
+            emb = fw(x, valid_mask=valid_mask)
+        else:
+            emb = fw(x)
+        logits = model.mil_head.classifier(emb)
+        if valid_mask is not None:
+            mask = valid_mask.to(device=logits.device, dtype=bool).unsqueeze(-1)
+            logits = logits.masked_fill(~mask, 0.0)
+        return logits
     if hasattr(model, "classifier") and x.ndim == 3:
-        return model.classifier(x)
+        logits = model.classifier(x)
+        if valid_mask is not None:
+            mask = valid_mask.to(device=logits.device, dtype=bool).unsqueeze(-1)
+            logits = logits.masked_fill(~mask, 0.0)
+        return logits
     return None
 
 
@@ -165,7 +203,7 @@ def _predict_bags(
             w_np = weights.cpu().numpy()
             all_probs.append(probs)
 
-            win_logits_batch = _compute_window_logits_if_supported(model, col["x"])
+            win_logits_batch = _compute_window_logits_if_supported(model, col["x"], valid_mask=col["valid_mask"])
             if win_logits_batch is None and require_window_logits:
                 raise ValueError(
                     f"Model '{type(model).__name__}' does not expose genuine per-window logits "
@@ -345,13 +383,14 @@ def train_single_fold_mil(
             loss = masked_bce_with_logits_torch(logits, col["y"], col["mask"], target_weights=col["weights"])
 
             if kd_w > 0.0 and "kd_targets" in col:
-                raw_win_logits = _compute_window_logits_if_supported(model, col["x"])
+                raw_win_logits = _compute_window_logits_if_supported(model, col["x"], valid_mask=col["valid_mask"])
                 if raw_win_logits is None:
                     raise ValueError(
                         f"Distillation (kd_weight={kd_w}) requires genuine per-window logits on '{type(model).__name__}'."
                     )
                 win_logits = raw_win_logits / kd_tau
-                kd_m = col["kd_mask"].unsqueeze(-1).expand_as(win_logits)
+                valid_kd = col["kd_mask"] * col["valid_mask"].to(col["kd_mask"].dtype)
+                kd_m = valid_kd.unsqueeze(-1).expand_as(win_logits)
                 kd_bce = F.binary_cross_entropy_with_logits(win_logits, col["kd_targets"], reduction="none")
                 denom = kd_m.sum()
                 if denom.item() > 0.0:
@@ -408,6 +447,13 @@ def train_single_fold_mil(
             metadata={
                 "training_code_fingerprint": code_fp,
                 "data_manifest_hash": data_hash,
+                "dataset_release_id": cfg.dataset_release_id,
+                "dataset_manifest_sha256": cfg.dataset_manifest_sha256,
+                "dataset_schema_version": cfg.dataset_schema_version,
+                "split_fold_protocol": cfg.split_fold_protocol,
+                "policy_versions_and_hashes": dict(cfg.policy_versions_and_hashes),
+                "preprocessing_config": dict(cfg.preprocessing_config),
+                "source_teacher_oof_sha256": cfg.source_teacher_oof_sha256,
                 "held_out_fold": int(held_out_fold),
                 "train_split_groups": sorted({str(b.split_group_id) for b in train_samples}),
                 "val_split_groups": sorted({str(b.split_group_id) for b in val_samples}),
@@ -598,6 +644,11 @@ def run_mil_cross_validation(
         "pooling_mode": cfg.pooling_mode,
         "seed": int(cfg.seed),
         "kd_weight": float(cfg.kd_weight),
+        "dataset_release_id": cfg.dataset_release_id,
+        "dataset_manifest_sha256": cfg.dataset_manifest_sha256,
+        "dataset_schema_version": cfg.dataset_schema_version,
+        "split_fold_protocol": cfg.split_fold_protocol,
+        "policy_versions_and_hashes": dict(cfg.policy_versions_and_hashes),
         "folds": folds,
         "macro_average_precision": round(float(np.mean(aps)), 5) if aps else None,
         "thresholds_oof": thresholds,

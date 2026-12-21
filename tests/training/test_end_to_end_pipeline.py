@@ -1304,7 +1304,26 @@ def test_run_manifest_completeness_on_export_and_registry(tmp_path: Path) -> Non
     )
     stu = build_dscnn_student(n_mels=16, width=8, num_blocks=1)
     ckpt_p = tmp_path / "stu.pt"
-    torch.save(stu.state_dict(), str(ckpt_p))
+    torch.save(
+        {
+            "run_id": "stu_train_run",
+            "best_epoch": 2,
+            "model_state_dict": stu.state_dict(),
+            "metadata": {
+                "dataset_release_id": "run_20261220T071549Z",
+                "dataset_manifest_sha256": "a" * 64,
+                "dataset_schema_version": "1.4",
+                "split_fold_protocol": "option_a_five_fold_combined_train_validation",
+                "policy_versions_and_hashes": {"training_label_policy": "b" * 64},
+                "preprocessing_config": {"feature_type": "ei_mfe", "sample_rate_hz": 16000, "n_mels": 16},
+                "training_code_fingerprint": "fp1234567890abcd",
+                "data_manifest_hash": "c" * 64,
+                "held_out_fold": 0,
+                "source_teacher_oof_sha256": "d" * 64,
+            },
+        },
+        str(ckpt_p),
+    )
     out_dir = tmp_path / "dep_out"
     res = CliRunner().invoke(
         main,
@@ -1319,12 +1338,534 @@ def test_run_manifest_completeness_on_export_and_registry(tmp_path: Path) -> Non
     man = json.loads(man_p.read_text(encoding="utf-8"))
     for key in (
         "training_code_fingerprint",
+        "dataset_release_id",
         "dataset_manifest_sha256",
+        "dataset_schema_version",
+        "input_manifest_hashes",
+        "policy_versions_and_hashes",
+        "split_fold_protocol",
+        "preprocessing_config",
         "runtime_environment",
         "checkpoint_hashes",
         "output_artifact_hashes",
         "metrics",
     ):
         assert man.get(key), f"Missing RunManifest field: {key}"
+    assert man["dataset_release_id"] == "run_20261220T071549Z"
+    assert man["dataset_manifest_sha256"] == "a" * 64
+    assert man["dataset_schema_version"] == "1.4"
+    assert man["split_fold_protocol"] == "option_a_five_fold_combined_train_validation"
+    assert man["policy_versions_and_hashes"] == {"training_label_policy": "b" * 64}
+    assert man["training_hyperparameters"]["source_teacher_oof_sha256"] == "d" * 64
+    assert "source_checkpoint" in man["input_manifest_hashes"]
+    assert "student_config" in man["input_manifest_hashes"]
     assert man["metrics"]["esp32_deployable"] is False
     assert "host_proxy_measurement_report.json" in man["output_artifact_hashes"]
+    rep_json = json.loads((out_dir / "host_proxy_measurement_report.json").read_text(encoding="utf-8"))
+    assert rep_json["source_checkpoint_sha256"] == sha256_file(ckpt_p)
+    assert rep_json["dataset_provenance"]["dataset_manifest_sha256"] == "a" * 64
+
+
+def test_crnn_and_dscnn_padded_windows_isolated_in_train_and_eval(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    torch = pytest.importorskip("torch")
+    import biocase_training.training.mil_runner as mil_runner_mod
+    from biocase_training.losses.masked_bce import masked_bce_with_logits_torch
+
+    def _bn_buffers(model: object) -> dict[str, tuple[object, object]]:
+        return {
+            name: (mod.running_mean.detach().clone(), mod.running_var.detach().clone())
+            for name, mod in model.named_modules()  # type: ignore[attr-defined]
+            if isinstance(mod, torch.nn.BatchNorm2d)
+        }
+
+    # 1. Training mode with dropout=0.0: unpadded [1, 2, F, T] vs extreme-padded [1, 4, F, T] must match identically
+    builders = [
+        ("crnn_mean", lambda: build_task_trained_crnn_mil(n_mels=16, base_channels=4, rnn_hidden=8, pooling_mode="mean", dropout=0.0)),
+        ("crnn_attn", lambda: build_task_trained_crnn_mil(n_mels=16, base_channels=4, rnn_hidden=8, pooling_mode="attention", dropout=0.0)),
+        ("dscnn", lambda: build_dscnn_student(n_mels=16, width=8, num_blocks=1, pooling_mode="attention", dropout=0.0)),
+    ]
+    y = torch.tensor([[1.0, 0.0, 1.0]], dtype=torch.float32)
+    m = torch.tensor([[1.0, 1.0, 1.0]], dtype=torch.float32)
+    for label, make_fn in builders:
+        torch.manual_seed(17)
+        m_clean = make_fn()
+        state0 = {k: v.detach().clone() for k, v in m_clean.state_dict().items()}
+        m_pad = make_fn()
+        m_pad.load_state_dict(state0)
+
+        w0 = torch.randn(16, 16) - 1.5
+        w1 = torch.randn(16, 16) + 1.5
+        w_ext = torch.full((16, 16), 1.0e6)
+
+        bag_c = torch.stack([w0, w1], dim=0).unsqueeze(0).requires_grad_(True)
+        mask_c = torch.tensor([[True, True]])
+        bag_p = torch.stack([w0, w1, w_ext, -w_ext], dim=0).unsqueeze(0).requires_grad_(True)
+        mask_p = torch.tensor([[True, True, False, False]])
+
+        m_clean.train()
+        m_pad.train()
+        bl_c, aw_c = m_clean(bag_c, valid_mask=mask_c)
+        bl_p, aw_p = m_pad(bag_p, valid_mask=mask_p)
+
+        assert torch.allclose(bl_c, bl_p, atol=1e-5), f"{label} bag logits drifted with extreme padding in train mode"
+        assert torch.allclose(aw_c, aw_p[:, :2], atol=1e-5), f"{label} weights drifted in train mode"
+        assert torch.allclose(aw_p[:, 2:], torch.zeros_like(aw_p[:, 2:]), atol=1e-6), f"{label} non-zero pad weight"
+
+        bn_c = _bn_buffers(m_clean)
+        bn_p = _bn_buffers(m_pad)
+        assert bn_c, f"{label} expected BatchNorm2d layers"
+        for name in bn_c:
+            assert torch.allclose(bn_c[name][0], bn_p[name][0], atol=1e-5), f"{label} BN running_mean corrupted: {name}"
+            assert torch.allclose(bn_c[name][1], bn_p[name][1], atol=1e-5), f"{label} BN running_var corrupted: {name}"
+
+        loss_c = masked_bce_with_logits_torch(bl_c, y, m)
+        loss_p = masked_bce_with_logits_torch(bl_p, y, m)
+        loss_c.backward()
+        loss_p.backward()
+        assert torch.allclose(loss_c, loss_p, atol=1e-5)
+        for (nc, pc), (np_, pp) in zip(m_clean.named_parameters(), m_pad.named_parameters()):
+            if pc.grad is None and pp.grad is None:
+                continue
+            assert pc.grad is not None and pp.grad is not None
+            assert torch.isfinite(pp.grad).all(), f"{label} non-finite grad on {np_}"
+            assert torch.allclose(pc.grad, pp.grad, atol=1e-5), f"{label} grad mismatch on {nc}"
+        assert torch.allclose(bag_c.grad, bag_p.grad[:, :2], atol=1e-5)
+        assert torch.equal(bag_p.grad[:, 2:], torch.zeros_like(bag_p.grad[:, 2:]))
+
+    # 2. Training mode with dropout > 0 + NaN/Inf/extreme padding (same shape & seed)
+    drop_builders = [
+        ("crnn_drop", lambda: build_task_trained_crnn_mil(n_mels=16, base_channels=4, rnn_hidden=8, pooling_mode="attention", dropout=0.3)),
+        ("dscnn_drop", lambda: build_dscnn_student(n_mels=16, width=8, num_blocks=1, pooling_mode="attention", dropout=0.3)),
+    ]
+    w0_d = torch.randn(16, 16) - 1.0
+    w1_d = torch.randn(16, 16) + 1.0
+    mask_d = torch.tensor([[True, True, False, False]])
+    w_nan = torch.full((16, 16), float("nan"))
+    w_inf = torch.full((16, 16), float("inf"))
+    for dlabel, dmake in drop_builders:
+        torch.manual_seed(31)
+        md_zero = dmake()
+        md_ext = dmake()
+        md_ext.load_state_dict({k: v.detach().clone() for k, v in md_zero.state_dict().items()})
+        md_zero.train()
+        md_ext.train()
+
+        bag_z = torch.stack([w0_d, w1_d, torch.zeros(16, 16), torch.zeros(16, 16)], dim=0).unsqueeze(0).requires_grad_(True)
+        bag_x = torch.stack([w0_d, w1_d, w_nan, w_inf], dim=0).unsqueeze(0).requires_grad_(True)
+
+        torch.manual_seed(999)
+        wl_z = md_zero.forward_window_logits(bag_z, valid_mask=mask_d)
+        bz, az = md_zero(bag_z, valid_mask=mask_d)
+        torch.manual_seed(999)
+        wl_x = md_ext.forward_window_logits(bag_x, valid_mask=mask_d)
+        bx, ax = md_ext(bag_x, valid_mask=mask_d)
+
+        assert torch.isfinite(wl_x).all() and torch.isfinite(bx).all(), f"{dlabel} non-finite outputs"
+        assert torch.allclose(wl_z, wl_x, atol=1e-6), f"{dlabel} window logits drifted with NaN/Inf padding"
+        assert torch.equal(wl_x[:, 2:], torch.zeros_like(wl_x[:, 2:])), f"{dlabel} non-zero pad logits"
+        assert torch.allclose(bz, bx, atol=1e-6), f"{dlabel} bag logits drifted with NaN/Inf padding"
+        assert torch.allclose(az, ax, atol=1e-6), f"{dlabel} attention weights drifted with NaN/Inf padding"
+        for name, (rm_z, rv_z) in _bn_buffers(md_zero).items():
+            rm_x, rv_x = _bn_buffers(md_ext)[name]
+            assert torch.isfinite(rm_x).all() and torch.isfinite(rv_x).all()
+            assert torch.allclose(rm_z, rm_x, atol=1e-6), f"{dlabel} BN running_mean corrupted: {name}"
+            assert torch.allclose(rv_z, rv_x, atol=1e-6), f"{dlabel} BN running_var corrupted: {name}"
+        masked_bce_with_logits_torch(bz, y, m).backward()
+        masked_bce_with_logits_torch(bx, y, m).backward()
+        assert torch.isfinite(bag_x.grad).all(), f"{dlabel} non-finite input grad"
+        assert torch.equal(bag_x.grad[:, 2:], torch.zeros_like(bag_x.grad[:, 2:])), f"{dlabel} non-zero pad grad"
+
+        # 3. Evaluation mode with NaN/Inf/extreme padding & all-False mask edge case
+        md_ext.eval()
+        bn_eval_before = _bn_buffers(md_ext)
+        bag_c_d = torch.stack([w0_d, w1_d], dim=0).unsqueeze(0)
+        mask_c_d = torch.tensor([[True, True]])
+        with torch.no_grad():
+            emb_e_clean = md_ext.forward_windows(bag_c_d, valid_mask=mask_c_d)
+            emb_e_ext = md_ext.forward_windows(bag_x.detach(), valid_mask=mask_d)
+            wl_e_clean = md_ext.forward_window_logits(bag_c_d, valid_mask=mask_c_d)
+            wl_e_ext = md_ext.forward_window_logits(bag_x.detach(), valid_mask=mask_d)
+            bl_e_clean, aw_e_clean = md_ext(bag_c_d, valid_mask=mask_c_d)
+            bl_e_ext, aw_e_ext = md_ext(bag_x.detach(), valid_mask=mask_d)
+            emb_empty = md_ext.forward_windows(bag_x.detach(), valid_mask=torch.zeros_like(mask_d))
+        assert torch.isfinite(emb_e_ext).all() and torch.isfinite(wl_e_ext).all() and torch.isfinite(bl_e_ext).all()
+        assert torch.allclose(emb_e_clean, emb_e_ext[:, :2], atol=1e-5)
+        assert torch.allclose(wl_e_clean, wl_e_ext[:, :2], atol=1e-5)
+        assert torch.equal(wl_e_ext[:, 2:], torch.zeros_like(wl_e_ext[:, 2:]))
+        assert torch.allclose(bl_e_clean, bl_e_ext, atol=1e-5)
+        assert torch.allclose(aw_e_clean, aw_e_ext[:, :2], atol=1e-5)
+        assert torch.equal(emb_empty, torch.zeros_like(emb_empty))
+        for name, (rm_b, rv_b) in bn_eval_before.items():
+            rm_a, rv_a = _bn_buffers(md_ext)[name]
+            assert torch.equal(rm_b, rm_a) and torch.equal(rv_b, rv_a)
+
+    # 4. KD training loop inside mil_runner passes valid_mask to window logits even with NaN/extreme padded windows
+    base_samples = _make_synthetic_bags(n_per_fold=4, feat_shape=(2, 16, 16), seed=55)
+    mixed: list[BagTensorSample] = []
+    for idx, s in enumerate(base_samples):
+        n_w = 3 if idx % 2 == 0 else 2
+        feats = np.random.default_rng(idx).normal(size=(n_w, 16, 16)).astype(np.float32)
+        mixed.append(
+            BagTensorSample(
+                **{
+                    **s.__dict__,
+                    "features": feats,
+                    "window_ids": tuple(f"{s.instance_id}_w{i}" for i in range(n_w)),
+                    "window_starts_s": tuple(float(i) for i in range(n_w)),
+                    "window_ends_s": tuple(float(i + 1) for i in range(n_w)),
+                    "teacher_soft_targets": np.full((n_w, 3), 0.5, dtype=np.float32),
+                    "teacher_alignment_mask": np.ones((n_w,), dtype=np.float32),
+                }
+            )
+        )
+    orig_collate = mil_runner_mod._collate_bags
+
+    def _poisoned_collate(batch: list[BagTensorSample], apply_spec_aug: bool, rng_seed: int) -> dict:
+        col = orig_collate(batch, apply_spec_aug=apply_spec_aug, rng_seed=rng_seed)
+        if not bool(col["valid_mask"].all()):
+            x = col["x"].clone()
+            x[~col["valid_mask"]] = float("nan")
+            col["x"] = x
+        return col
+
+    monkeypatch.setattr(mil_runner_mod, "_collate_bags", _poisoned_collate)
+    kd_res = run_mil_cross_validation(
+        mixed,
+        lambda: build_task_trained_crnn_mil(n_mels=16, base_channels=4, rnn_hidden=8, pooling_mode="mean", dropout=0.1),
+        MILTrainConfig(
+            experiment_id="kd_nan_pad",
+            epochs=1,
+            batch_size_bags=2,
+            kd_weight=0.5,
+            bootstrap_replicates=10,
+            dataset_release_id="rel_kd",
+            dataset_manifest_sha256="f" * 64,
+            dataset_schema_version="1.4",
+            split_fold_protocol="option_a_five_fold_combined_train_validation",
+        ),
+        tmp_path / "kd_nan_pad",
+    )
+    assert kd_res["macro_average_precision"] is not None
+    assert kd_res["dataset_release_id"] == "rel_kd"
+    assert kd_res["dataset_manifest_sha256"] == "f" * 64
+
+
+def test_run_manifest_artifact_hashing_and_placeholder_rejection(tmp_path: Path) -> None:
+    from pydantic import ValidationError
+
+    from biocase_training.cli import (
+        _collect_artifact_hashes,
+        _collect_fold_best_checkpoint_hashes,
+        _disambiguated_input_hashes,
+    )
+    from biocase_training.registry.run_registry import RunManifest
+
+    (tmp_path / "exists.json").write_text("{}\n", encoding="utf-8")
+    with pytest.raises(FileNotFoundError, match="missing.json"):
+        _collect_artifact_hashes(tmp_path, ["exists.json", "missing.json"])
+
+    # Corrupt / missing fold checkpoints must fail closed
+    empty_dir = tmp_path / "empty_ckpts"
+    empty_dir.mkdir()
+    with pytest.raises(FileNotFoundError, match="No fold checkpoint metadata"):
+        _collect_fold_best_checkpoint_hashes(empty_dir)
+
+    f0_dir = tmp_path / "fold_0" / "checkpoints"
+    f0_dir.mkdir(parents=True)
+    (f0_dir / "latest.json").write_text(
+        json.dumps({"best_model_file": "best_model.pt", "best_model_sha256": "0" * 64}),
+        encoding="utf-8",
+    )
+    with pytest.raises(FileNotFoundError, match="best_model.pt"):
+        _collect_fold_best_checkpoint_hashes(tmp_path, expected_folds=[0])
+
+    (f0_dir / "best_model.pt").write_bytes(b"weights")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        _collect_fold_best_checkpoint_hashes(tmp_path, expected_folds=[0])
+
+    good_sha = sha256_file(f0_dir / "best_model.pt")
+    (f0_dir / "latest.json").write_text(
+        json.dumps({"best_model_file": "best_model.pt", "best_model_sha256": good_sha}),
+        encoding="utf-8",
+    )
+    with pytest.raises(FileNotFoundError, match="fold_1"):
+        _collect_fold_best_checkpoint_hashes(tmp_path, expected_folds=[0, 1])
+    assert _collect_fold_best_checkpoint_hashes(tmp_path, expected_folds=[0]) == {"fold_0": good_sha}
+
+    # Same-basename candidate summaries must never collide
+    pa = tmp_path / "dir_a" / "benchmark_summary.json"
+    pb = tmp_path / "dir_b" / "benchmark_summary.json"
+    pa.parent.mkdir()
+    pb.parent.mkdir()
+    pa.write_text('{"a": 1}\n', encoding="utf-8")
+    pb.write_text('{"b": 2}\n', encoding="utf-8")
+    dh = _disambiguated_input_hashes([pa, pb])
+    assert len(dh) == 2 and set(dh.values()) == {sha256_file(pa), sha256_file(pb)}
+
+    # Placeholder provenance values must be rejected by RunManifest
+    for bad in ("not_applicable", "not_applicable_checkpoint_export", "summary_inputs_only", "unspecified", "none", "unknown", ""):
+        with pytest.raises(ValidationError):
+            RunManifest(
+                run_id="r1",
+                experiment_id="e1",
+                phase="6",
+                dataset_release_id=bad,
+                dataset_manifest_sha256="a" * 64,
+                dataset_schema_version="1.4",
+                split_fold_protocol="option_a",
+                target_order=list(DEFAULT_TARGETS),
+            )
+
+
+def test_phase_6_requires_release_provenance_and_phase_9_rejects_unprovenanced_checkpoint(tmp_path: Path) -> None:
+    torch = pytest.importorskip("torch")
+    import yaml
+    from click.testing import CliRunner
+
+    from biocase_training.cli import main
+
+    runner = CliRunner()
+    rel = _make_synthetic_release(tmp_path / "rel")
+    info = DatasetV1Reader(rel).preflight(verify_all_audio_checksums=False)
+
+    # Create minimal approved policy dir strictly inside tmp_path (NEVER touches configs/training!)
+    pdir = tmp_path / "approved_policies"
+    pdir.mkdir()
+    meta = {
+        "version": "1.0",
+        "owner_approved": True,
+        "approved_by": "test_owner",
+        "approval_date": "2026-12-21",
+        "source_release_id": info.run_id,
+        "rationale": "isolated unit test",
+    }
+    (pdir / "training_label_policy.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "metadata": meta,
+                "allowed_formal_use_statuses": ["permitted"],
+                "allowed_development_roles": ["train", "validation"],
+                "positives": {"allowed_label_origins": ["dataset_metadata"], "allowed_label_strengths": ["weak_recording"], "required_release_loss_mask": 1},
+                "negatives": {"allowed_negative_strata": ["environment_clean"], "require_clean_negative_eligible": True, "require_contamination_screen_complete": True, "authorize_downstream_training_mask_override": True},
+                "per_target_loss_weights": {t: 1.0 for t in DEFAULT_TARGETS},
+                "balancing_strategy": "none",
+                "incomplete_screen_policy": "exclude",
+                "possible_overlap_exposure_policy": "flag_and_sensitivity",
+                "unknown_provenance_policy": "exclude",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (pdir / "development_cv_policy.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "metadata": meta,
+                "protocol": "option_a_five_fold_combined_train_validation",
+                "validation_role_is_untouched_holdout": False,
+                "minimum_positive_groups_per_target_fold": 1,
+                "minimum_negative_groups_per_target_fold": 1,
+                "minimum_positive_hours_per_target_fold": 0.01,
+                "minimum_negative_hours_per_target_fold": 0.01,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (pdir / "selection_policy.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "metadata": meta,
+                "development_protocol": "option_a_five_fold_combined_train_validation",
+                "shortcut_gate": {"practical_delta_macro_ap": 0.05, "require_paired_ci_lower_bound_above_margin": True},
+                "minimum_support": {"per_target_per_fold_positive_groups": 1, "per_target_per_fold_negative_groups": 1, "per_target_per_cohort_both_classes": 1},
+                "finalist_seeds": 1,
+                "threshold_method": "max_f1",
+                "calibration_method": "none",
+                "tie_breaking_rules": ["smaller_model"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (pdir / "shortcut_policy.yaml").write_text(
+        yaml.safe_dump({"metadata": meta, "practical_delta_macro_ap": 0.05, "disqualifying_outcomes": ["fails_shortcut_gate"]}),
+        encoding="utf-8",
+    )
+    (pdir / "exposure_policy.yaml").write_text(
+        yaml.safe_dump({"metadata": meta, "allow_kaggle_private_audio_upload": False}),
+        encoding="utf-8",
+    )
+
+    # Two candidates sharing the same basename `benchmark_summary.json`
+    sa = tmp_path / "cand_a" / "benchmark_summary.json"
+    sb = tmp_path / "cand_b" / "benchmark_summary.json"
+    sa.parent.mkdir()
+    sb.parent.mkdir()
+    sa.write_text(
+        json.dumps(
+            {
+                "experiment_id": "cand_a",
+                "macro_average_precision": 0.88,
+                "n_seeds": 1,
+                "dataset_release_id": info.run_id,
+                "dataset_manifest_sha256": info.manifest_sha256,
+                "dataset_schema_version": info.schema_version,
+                "shortcut_comparison": {"status": "ok", "delta_ci_low": 0.10, "delta_macro_ap_mean": 0.15},
+            }
+        ),
+        encoding="utf-8",
+    )
+    sb.write_text(
+        json.dumps(
+            {
+                "experiment_id": "cand_b",
+                "macro_average_precision": 0.92,
+                "n_seeds": 1,
+                "dataset_release_id": info.run_id,
+                "dataset_manifest_sha256": info.manifest_sha256,
+                "dataset_schema_version": info.schema_version,
+                "shortcut_comparison": {"status": "ok", "delta_ci_low": 0.12, "delta_macro_ap_mean": 0.18},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Phase 6 without --release-root MUST fail
+    r_miss = runner.invoke(main, ["select-teacher", "--policy-dir", str(pdir), "--candidate-summary", str(sa), "--output-dir", str(tmp_path / "t_miss")])
+    assert r_miss.exit_code != 0
+
+    # Phase 6 with mismatched candidate manifest hash MUST fail
+    sbad = tmp_path / "cand_bad" / "benchmark_summary.json"
+    sbad.parent.mkdir()
+    sbad.write_text(json.dumps({"experiment_id": "bad", "dataset_manifest_sha256": "0" * 64}), encoding="utf-8")
+    r_bad = runner.invoke(main, ["select-teacher", "--release-root", str(rel), "--policy-dir", str(pdir), "--candidate-summary", str(sbad), "--output-dir", str(tmp_path / "t_bad")])
+    assert r_bad.exit_code != 0
+
+    # Phase 6 with real release root & duplicate basenames succeeds with complete provenance
+    t_out = tmp_path / "t_ok"
+    r_ok = runner.invoke(
+        main,
+        ["select-teacher", "--release-root", str(rel), "--policy-dir", str(pdir), "--candidate-summary", str(sa), "--candidate-summary", str(sb), "--output-dir", str(t_out)],
+    )
+    assert r_ok.exit_code == 0, r_ok.output
+    freeze = json.loads((t_out / "teacher_freeze.json").read_text(encoding="utf-8"))
+    assert freeze["dataset_release_id"] == info.run_id
+    assert freeze["dataset_manifest_sha256"] == info.manifest_sha256
+    assert freeze["dataset_schema_version"] == info.schema_version
+    assert len(freeze["candidate_sources"]) == 2
+    idx_entry = json.loads((t_out / "registry" / "registry_index.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    man = json.loads((t_out / "registry" / idx_entry["manifest_path"]).read_text(encoding="utf-8"))
+    assert man["dataset_release_id"] == info.run_id
+    assert man["dataset_manifest_sha256"] == info.manifest_sha256
+    assert man["dataset_schema_version"] == info.schema_version
+    assert "candidate_summary/cand_a/benchmark_summary.json" in man["input_manifest_hashes"]
+    assert "candidate_summary/cand_b/benchmark_summary.json" in man["input_manifest_hashes"]
+    assert set(man["output_artifact_hashes"].keys()) == {"teacher_freeze.json", "teacher_selection_report.md"}
+
+    # Phase 9 rejects raw state_dict, placeholder provenance, and mismatched --release-root
+    cfg_p = tmp_path / "student.yaml"
+    cfg_p.write_text(
+        yaml.safe_dump(
+            {
+                "n_mels": 16,
+                "width": 8,
+                "num_blocks": 1,
+                "hardware_decision": {
+                    "owner_approved": True,
+                    "board_variant": "ESP32-S3",
+                    "flash_budget_kb": 4096,
+                    "tensor_arena_ram_kb": 512,
+                    "psram_available_kb": 8192,
+                    "microphone_model": "INMP441",
+                    "inference_runtime": "tflite_micro",
+                    "max_window_latency_ms": 500.0,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    stu = build_dscnn_student(n_mels=16, width=8, num_blocks=1)
+    raw_ck = tmp_path / "raw.pt"
+    torch.save(stu.state_dict(), str(raw_ck))
+    assert runner.invoke(main, ["export-student", "--student-config", str(cfg_p), "--checkpoint", str(raw_ck), "--mode", "host-proxy", "--output-dir", str(tmp_path / "e_raw")]).exit_code != 0
+
+    ph_ck = tmp_path / "ph.pt"
+    torch.save(
+        {
+            "model_state_dict": stu.state_dict(),
+            "metadata": {
+                "dataset_release_id": "not_applicable",
+                "dataset_manifest_sha256": info.manifest_sha256,
+                "dataset_schema_version": info.schema_version,
+                "split_fold_protocol": "option_a",
+            },
+        },
+        str(ph_ck),
+    )
+    assert runner.invoke(main, ["export-student", "--student-config", str(cfg_p), "--checkpoint", str(ph_ck), "--mode", "host-proxy", "--output-dir", str(tmp_path / "e_ph")]).exit_code != 0
+
+    bad_rel_ck = tmp_path / "bad_rel.pt"
+    torch.save(
+        {
+            "model_state_dict": stu.state_dict(),
+            "metadata": {
+                "dataset_release_id": "other_run",
+                "dataset_manifest_sha256": info.manifest_sha256,
+                "dataset_schema_version": info.schema_version,
+                "split_fold_protocol": "option_a",
+            },
+        },
+        str(bad_rel_ck),
+    )
+    assert runner.invoke(main, ["export-student", "--student-config", str(cfg_p), "--checkpoint", str(bad_rel_ck), "--release-root", str(rel), "--mode", "host-proxy", "--output-dir", str(tmp_path / "e_badrel")]).exit_code != 0
+
+    good_ck = tmp_path / "good.pt"
+    torch.save(
+        {
+            "model_state_dict": stu.state_dict(),
+            "metadata": {
+                "dataset_release_id": info.run_id,
+                "dataset_manifest_sha256": info.manifest_sha256,
+                "dataset_schema_version": info.schema_version,
+                "split_fold_protocol": "option_a_five_fold_combined_train_validation",
+            },
+        },
+        str(good_ck),
+    )
+    r_exp = runner.invoke(main, ["export-student", "--student-config", str(cfg_p), "--checkpoint", str(good_ck), "--release-root", str(rel), "--mode", "host-proxy", "--output-dir", str(tmp_path / "e_good")])
+    assert r_exp.exit_code == 0, r_exp.output
+
+
+def test_phase_0_1_1_5_run_manifests_complete_and_hashed(tmp_path: Path) -> None:
+    from click.testing import CliRunner
+
+    from biocase_training.cli import main
+
+    runner = CliRunner()
+    rel = _make_synthetic_release(tmp_path / "rel")
+    info = DatasetV1Reader(rel).preflight(verify_all_audio_checksums=False)
+
+    out_p0 = tmp_path / "p0"
+    assert runner.invoke(main, ["preflight", "--release-root", str(rel), "--output-dir", str(out_p0)]).exit_code == 0
+    out_p1 = tmp_path / "p1"
+    assert runner.invoke(main, ["build-manifests", "--release-root", str(rel), "--output-dir", str(out_p1)]).exit_code == 0
+    out_p15 = tmp_path / "p15"
+    assert runner.invoke(main, ["phase-1-5-audit", "--release-root", str(rel), "--output-dir", str(out_p15)]).exit_code == 0
+
+    for out_d, expected_phase, expected_outs in (
+        (out_p0, "0", {"preflight_summary.json", "preflight_report.md"}),
+        (out_p1, "1", {"phase_1_manifest_reconciliation.json"}),
+        (out_p15, "1.5", {"phase_1_5_data_adequacy.json", "phase_1_5_data_adequacy.md"}),
+    ):
+        idx_entry = json.loads((out_d / "registry" / "registry_index.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+        man_p = out_d / "registry" / idx_entry["manifest_path"]
+        assert sha256_file(man_p) == idx_entry["manifest_sha256"]
+        man = json.loads(man_p.read_text(encoding="utf-8"))
+        assert man["phase"] == expected_phase
+        assert man["dataset_release_id"] == info.run_id
+        assert man["dataset_manifest_sha256"] == info.manifest_sha256
+        assert man["dataset_schema_version"] == info.schema_version
+        assert man["input_manifest_hashes"]
+        assert set(man["output_artifact_hashes"].keys()) == expected_outs
+        for rel_f, digest in man["output_artifact_hashes"].items():
+            assert sha256_file(out_d / rel_f) == digest
+        if expected_phase == "1.5":
+            assert man["policy_versions_and_hashes"]

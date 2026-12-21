@@ -13,7 +13,55 @@ from pathlib import Path
 from typing import Any
 
 import psutil
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+INVALID_DATASET_PLACEHOLDERS = frozenset(
+    {
+        "",
+        "none",
+        "null",
+        "unknown",
+        "unspecified",
+        "summary_inputs_only",
+        "not_applicable",
+        "not_applicable_checkpoint_export",
+    }
+)
+
+
+def is_placeholder_provenance_value(value: Any) -> bool:
+    if value is None:
+        return True
+    s = str(value).strip().lower()
+    if s in INVALID_DATASET_PLACEHOLDERS:
+        return True
+    return s.startswith("not_applicable")
+
+
+def validate_dataset_provenance(
+    dataset_release_id: Any,
+    dataset_manifest_sha256: Any,
+    dataset_schema_version: Any,
+    context: str = "RunManifest",
+) -> tuple[str, str, str]:
+    """Validate that Dataset v1 release ID, manifest hash, and schema version are real non-placeholder values."""
+    checks = (
+        ("dataset_release_id", dataset_release_id),
+        ("dataset_manifest_sha256", dataset_manifest_sha256),
+        ("dataset_schema_version", dataset_schema_version),
+    )
+    bad = [f"{name}={val!r}" for name, val in checks if is_placeholder_provenance_value(val)]
+    if bad:
+        raise ValueError(
+            f"{context} requires real Dataset v1 release provenance; invalid placeholder/missing fields: "
+            + ", ".join(bad)
+        )
+    return (
+        str(dataset_release_id).strip(),
+        str(dataset_manifest_sha256).strip(),
+        str(dataset_schema_version).strip(),
+    )
 
 
 def utc_now_iso() -> str:
@@ -184,6 +232,15 @@ class RunManifest(BaseModel):
     confidence_intervals: dict[str, Any] = Field(default_factory=dict)
     exclusions: dict[str, Any] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
+
+    @field_validator("dataset_release_id", "dataset_manifest_sha256", "dataset_schema_version")
+    @classmethod
+    def _reject_placeholder_dataset_provenance(cls, value: str, info: Any) -> str:
+        if is_placeholder_provenance_value(value):
+            raise ValueError(
+                f"RunManifest.{info.field_name} must be a real Dataset v1 provenance value, not placeholder {value!r}."
+            )
+        return str(value).strip()
 
 
 def register_run_manifest(manifest: RunManifest, registry_dir: Path) -> Path:

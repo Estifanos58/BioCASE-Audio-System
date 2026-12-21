@@ -59,24 +59,60 @@ def build_task_trained_crnn_mil(
                 dropout=dropout,
             )
 
-        def forward_windows(self, specs: torch.Tensor) -> torch.Tensor:
+        def forward_windows(
+            self,
+            specs: torch.Tensor,
+            valid_mask: torch.Tensor | None = None,
+        ) -> torch.Tensor:
             # specs: [B, N, n_mels, n_frames] -> embeddings [B, N, 2*rnn_hidden]
             b, n, f, t = specs.shape
-            x = specs.reshape(b * n, 1, f, t)
-            feat = self.cnn(x).squeeze(2).transpose(1, 2)  # [B*N, T', C]
-            seq, _ = self.rnn(feat)
-            return seq.mean(dim=1).reshape(b, n, -1)
+            emb_dim = rnn_hidden * 2
+            if valid_mask is None:
+                x = specs.reshape(b * n, 1, f, t)
+                feat = self.cnn(x).squeeze(2).transpose(1, 2)  # [B*N, T', C]
+                seq, _ = self.rnn(feat)
+                return seq.mean(dim=1).reshape(b, n, emb_dim)
 
-        def forward_window_logits(self, specs: torch.Tensor) -> torch.Tensor:
+            mask = valid_mask.to(device=specs.device, dtype=torch.bool)
+            if mask.shape != (b, n):
+                raise ValueError(f"Expected valid_mask shape {(b, n)}, got {tuple(mask.shape)}.")
+            flat_mask = mask.reshape(b * n)
+            if bool(flat_mask.all()):
+                x = specs.reshape(b * n, 1, f, t)
+                feat = self.cnn(x).squeeze(2).transpose(1, 2)
+                seq, _ = self.rnn(feat)
+                return seq.mean(dim=1).reshape(b, n, emb_dim)
+            if not bool(flat_mask.any()):
+                return specs.new_zeros((b, n, emb_dim))
+
+            valid_idx = flat_mask.nonzero(as_tuple=False).squeeze(-1)
+            valid_x = specs.reshape(b * n, 1, f, t).index_select(0, valid_idx)
+            feat = self.cnn(valid_x).squeeze(2).transpose(1, 2)  # [M_valid, T', C]
+            seq, _ = self.rnn(feat)
+            valid_emb = seq.mean(dim=1)
+            out = torch.zeros((b * n, emb_dim), dtype=valid_emb.dtype, device=valid_emb.device)
+            out = out.index_copy(0, valid_idx, valid_emb)
+            return out.reshape(b, n, emb_dim)
+
+        def forward_window_logits(
+            self,
+            specs: torch.Tensor,
+            valid_mask: torch.Tensor | None = None,
+        ) -> torch.Tensor:
             # specs: [B, N, n_mels, n_frames] -> per-window logits [B, N, num_targets]
-            return self.mil_head.classifier(self.forward_windows(specs))
+            win_emb = self.forward_windows(specs, valid_mask=valid_mask)
+            logits = self.mil_head.classifier(win_emb)
+            if valid_mask is not None:
+                mask = valid_mask.to(device=logits.device, dtype=torch.bool).unsqueeze(-1)
+                logits = torch.where(mask, logits, logits.new_zeros(()))
+            return logits
 
         def forward(
             self,
             specs: torch.Tensor,
             valid_mask: torch.Tensor | None = None,
         ) -> tuple[torch.Tensor, torch.Tensor]:
-            win_emb = self.forward_windows(specs)
+            win_emb = self.forward_windows(specs, valid_mask=valid_mask)
             return self.mil_head(win_emb, valid_mask=valid_mask)
 
     return _CRNNMIL()
