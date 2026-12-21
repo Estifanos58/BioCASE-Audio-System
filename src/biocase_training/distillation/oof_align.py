@@ -218,21 +218,139 @@ def align_teacher_to_student_windows(
     return results
 
 
+def audit_nested_oof_teacher_predictions(
+    nested_df: pd.DataFrame,
+    split_assignments_df: pd.DataFrame,
+    outer_fold: int,
+    teacher_fit_groups_by_inner_fold: dict[int, set[str]],
+) -> dict[str, Any]:
+    """Verify nested teacher OOF predictions for student outer fold `outer_fold` have zero cross-fold leakage.
+
+    Guarantees:
+    1. Zero `locked_test` rows anywhere.
+    2. Every teacher fit set used to generate soft targets for student outer fold `outer_fold`
+       excludes ALL `split_group_id`, `hard_group_id`, and `session_cluster_id` values belonging
+       to `outer_fold` (the student's held-out evaluation fold).
+    3. Every predicted row is out-of-sample with respect to the inner teacher fit set that produced it.
+    """
+    required_cols = {"instance_id", "outer_fold", "inner_fold", "start_s", "end_s", "teacher_checkpoint_sha256", "fitted_head_sha256"}
+    missing = [c for c in required_cols if c not in nested_df.columns]
+    if missing:
+        raise ValueError(f"Nested OOF teacher table missing required columns: {missing}")
+
+    sub = nested_df[nested_df["outer_fold"].astype(int) == int(outer_fold)].copy()
+    if sub.empty:
+        raise OOFLeakageError(f"No nested teacher OOF predictions found for student outer_fold={outer_fold}.")
+
+    sa_cols = ["instance_id", "split_group_id", "split_role", "development_fold"]
+    for opt in ("hard_group_id", "session_cluster_id"):
+        if opt in split_assignments_df.columns:
+            sa_cols.append(opt)
+    sa_sub = split_assignments_df[sa_cols].rename(columns={"development_fold": "_sa_development_fold"}).copy()
+    joined = sub.merge(sa_sub, on="instance_id", how="left", validate="many_to_one")
+    if joined["split_group_id"].isna().any():
+        raise OOFLeakageError("Nested OOF teacher table contains instance_id(s) absent from split_assignments.")
+    if (joined["split_role"].astype(str) == "locked_test").any():
+        raise OOFLeakageError("locked_test rows detected in nested OOF teacher distillation targets!")
+    if (joined["_sa_development_fold"].astype(int) == int(outer_fold)).any():
+        raise OOFLeakageError(
+            f"Nested OOF teacher table for outer_fold={outer_fold} contains held-out outer_fold instances as targets."
+        )
+    if (joined["inner_fold"].astype(int) != joined["_sa_development_fold"].astype(int)).any():
+        raise OOFLeakageError(
+            f"Nested OOF teacher table for outer_fold={outer_fold} has inner_fold disagreeing with frozen split_assignments."
+        )
+
+    outer_rows = sa_sub[sa_sub["_sa_development_fold"].astype(int) == int(outer_fold)]
+    outer_split_groups = set(outer_rows["split_group_id"].astype(str))
+    sa_by_sg = sa_sub.groupby("split_group_id", sort=False)
+    outer_hard_groups = set(outer_rows["hard_group_id"].astype(str)) if "hard_group_id" in outer_rows.columns else set()
+    outer_session_groups = set(outer_rows["session_cluster_id"].astype(str)) if "session_cluster_id" in outer_rows.columns else set()
+
+    for inner_f, fit_groups in teacher_fit_groups_by_inner_fold.items():
+        fg = {str(g) for g in fit_groups}
+        ov_sg = fg & outer_split_groups
+        if ov_sg:
+            raise OOFLeakageError(
+                f"Cross-fold teacher leakage! outer_fold={outer_fold}, inner_fold={inner_f} fit set contains "
+                f"{len(ov_sg)} held-out outer split_group_id(s): {sorted(ov_sg)[:5]}"
+            )
+        if outer_hard_groups:
+            fit_hg = {str(h) for g in fg if g in sa_by_sg.groups for h in sa_by_sg.get_group(g)["hard_group_id"].astype(str)}
+            ov_hg = fit_hg & outer_hard_groups
+            if ov_hg:
+                raise OOFLeakageError(
+                    f"Cross-fold teacher leakage on hard_group_id for outer_fold={outer_fold}, inner_fold={inner_f}: "
+                    f"{len(ov_hg)} shared group(s)."
+                )
+        if outer_session_groups:
+            fit_sc = {str(s) for g in fg if g in sa_by_sg.groups for s in sa_by_sg.get_group(g)["session_cluster_id"].astype(str)}
+            ov_sc = fit_sc & outer_session_groups
+            if ov_sc:
+                raise OOFLeakageError(
+                    f"Cross-fold teacher leakage on session_cluster_id for outer_fold={outer_fold}, inner_fold={inner_f}: "
+                    f"{len(ov_sc)} shared cluster(s)."
+                )
+
+    for r in joined.itertuples(index=False):
+        inf_f = int(r.inner_fold)
+        sg = str(r.split_group_id)
+        fg = teacher_fit_groups_by_inner_fold.get(inf_f)
+        if fg is None:
+            raise OOFLeakageError(f"Missing nested teacher fit group record for (outer_fold={outer_fold}, inner_fold={inf_f}).")
+        if sg in fg:
+            raise OOFLeakageError(
+                f"In-sample nested teacher leakage! instance_id={r.instance_id} (split_group_id={sg}) "
+                f"was inside fit set for (outer_fold={outer_fold}, inner_fold={inf_f})."
+            )
+
+    return {
+        "status": "passed",
+        "outer_fold": int(outer_fold),
+        "rows_audited": int(len(joined)),
+        "unique_instances": int(joined["instance_id"].nunique()),
+        "inner_folds_present": sorted(int(f) for f in joined["inner_fold"].unique()),
+    }
+
+
 def masked_distillation_bce_numpy(
     student_logits: np.ndarray,
     teacher_probs: np.ndarray,
     alignment_mask: np.ndarray,
     temperature: float = 1.0,
+    target_mask: np.ndarray | None = None,
+    eps: float = 1e-6,
 ) -> float:
-    """Masked soft-target distillation BCE (zero loss on uncovered/unapproved windows)."""
-    tau = max(1e-3, float(temperature))
-    z = np.asarray(student_logits, dtype=np.float64) / tau
-    q = np.clip(np.asarray(teacher_probs, dtype=np.float64), 0.0, 1.0)
+    """Hinton-style temperature-softened masked binary distillation BCE.
+
+    Softens BOTH student logits and teacher probabilities (converted from T=1 probs via logit)
+    by the same temperature `tau`, scales by `tau**2`, and applies both window alignment mask
+    and optional per-target student label mask so unknown targets are never supervised.
+    """
+    tau = float(temperature)
+    if not np.isfinite(tau) or tau <= 0.0:
+        raise ValueError(f"Distillation temperature must be positive and finite; got {temperature!r}.")
+    z_s = np.asarray(student_logits, dtype=np.float64)
+    p_t = np.asarray(teacher_probs, dtype=np.float64)
+    if not np.all(np.isfinite(p_t)):
+        raise ValueError("Distillation teacher_probs contains non-finite values.")
+    if float(p_t.min()) < 0.0 or float(p_t.max()) > 1.0:
+        raise ValueError("Distillation teacher_probs must lie in [0.0, 1.0].")
+    p_clamped = np.clip(p_t, float(eps), 1.0 - float(eps))
+    z_t = np.log(p_clamped / (1.0 - p_clamped))
+    q_soft = 1.0 / (1.0 + np.exp(-z_t / tau))
+
+    z = z_s / tau
     m = np.asarray(alignment_mask, dtype=np.float64)
     if m.ndim == 1:
         m = m[:, None]
-    eff_m = np.broadcast_to(m, z.shape)
-    bce = np.maximum(z, 0.0) - z * q + np.log1p(np.exp(-np.abs(z)))
+    eff_m = np.broadcast_to(m, z.shape).astype(np.float64, copy=True)
+    if target_mask is not None:
+        tm = np.asarray(target_mask, dtype=np.float64)
+        if tm.ndim == 1:
+            tm = tm[None, :]
+        eff_m = eff_m * np.broadcast_to(tm, z.shape)
+    bce = np.maximum(z, 0.0) - z * q_soft + np.log1p(np.exp(-np.abs(z)))
     denom = float(eff_m.sum())
     if denom <= 0.0:
         return 0.0

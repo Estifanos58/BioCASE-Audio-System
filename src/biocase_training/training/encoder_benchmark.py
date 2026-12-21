@@ -45,6 +45,8 @@ def run_frozen_encoder_benchmark(
     dataset_schema_version: str | None = None,
     split_fold_protocol: str | None = None,
     policy_versions_and_hashes: dict[str, Any] | None = None,
+    approved_checkpoint_sha256s: list[str] | None = None,
+    threshold_method: str = "max_f1",
 ) -> dict[str, Any]:
     """Run zero-shot native reference + frozen-embedding linear/MIL CV benchmark.
 
@@ -62,6 +64,12 @@ def run_frozen_encoder_benchmark(
         )
     entry = adapter.entry
     entry.validate_pinned(require_checkpoint_sha256=True)
+    if approved_checkpoint_sha256s:
+        allowed_shas = {str(s).strip().lower() for s in approved_checkpoint_sha256s if str(s).strip()}
+        if str(entry.checkpoint_sha256).strip().lower() not in allowed_shas:
+            raise PolicyBlockedError(
+                f"Pretrained checkpoint SHA-256 {entry.checkpoint_sha256!r} is not in exposure_policy.approved_pretrained_checkpoints."
+            )
     if entry.role == "optional_transformer":
         if optional_transformer_gate is None:
             raise ModelContractError("Track D optional transformer benchmark requires OptionalTransformerGate.")
@@ -241,6 +249,7 @@ def run_frozen_encoder_benchmark(
         pooling_mode="mean" if pooling_mode == "linear_mean_pool" else pooling_mode,
         epochs=epochs,
         seed=seed,
+        threshold_method=threshold_method,
         bootstrap_replicates=bootstrap_replicates,
         dataset_release_id=dataset_release_id,
         dataset_manifest_sha256=dataset_manifest_sha256,

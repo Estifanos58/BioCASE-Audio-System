@@ -20,7 +20,13 @@ from biocase_training.evaluation.metrics import (
     compute_cohort_metrics,
     evaluate_full_and_candidate_clean,
 )
-from biocase_training.labels.policy import DEFAULT_TARGETS
+from biocase_training.labels.policy import (
+    DEFAULT_TARGETS,
+    PolicyBlockedError,
+    derive_training_masks,
+    load_selection_policy,
+    load_training_label_policy,
+)
 from biocase_training.registry.run_registry import (
     atomic_write_json,
     atomic_write_text,
@@ -241,9 +247,63 @@ def verify_permit_against_artifacts(
     return computed_pp_fp
 
 
+def _verify_predictions_binding_sidecar(
+    predictions_df: pd.DataFrame,
+    provenance_path: Path,
+    permit: FinalLockedTestPermit,
+    computed_pp_fp: str,
+    dataset_manifest_sha256: str,
+    predictions_file_path: Path | None = None,
+) -> dict[str, Any]:
+    """Verify precomputed locked-test predictions are bound to the checkpoint, preprocessing, code, and release."""
+    p = Path(provenance_path)
+    if not p.exists() or not p.is_file():
+        raise LockedTestGuardError(
+            f"Precomputed locked-test predictions require a binding provenance sidecar at '{p}' "
+            "(or use checkpoint_inference_fn / --infer-from-checkpoint)."
+        )
+    prov = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(prov, dict):
+        raise LockedTestGuardError(f"Predictions provenance sidecar '{p}' must be a JSON object.")
+    checks = (
+        ("model_checkpoint_sha256", permit.model_checkpoint_sha256),
+        ("preprocessing_fingerprint", computed_pp_fp),
+        ("code_fingerprint", permit.code_fingerprint),
+        ("dataset_manifest_sha256", dataset_manifest_sha256),
+    )
+    for key, expected in checks:
+        actual = str(prov.get(key) or "")
+        if actual != str(expected):
+            raise LockedTestGuardError(
+                f"Predictions provenance mismatch for '{key}': sidecar={actual!r}, expected={expected!r}."
+            )
+    if predictions_file_path is not None:
+        exp_sha = str(prov.get("predictions_sha256") or "")
+        act_sha = sha256_file(predictions_file_path)
+        if not exp_sha or act_sha != exp_sha:
+            raise LockedTestGuardError(
+                f"Predictions file SHA-256 mismatch vs provenance sidecar: sidecar={exp_sha!r}, actual={act_sha!r}."
+            )
+    else:
+        exp_rows_sha = str(prov.get("predictions_rows_sha256") or "")
+        if exp_rows_sha:
+            norm = predictions_df[["instance_id", "target_id", "prob"]].copy()
+            norm["instance_id"] = norm["instance_id"].astype(str)
+            norm["target_id"] = norm["target_id"].astype(str)
+            norm["prob"] = pd.to_numeric(norm["prob"], errors="coerce").astype(float)
+            act_rows_sha = sha256_json(
+                norm.sort_values(["instance_id", "target_id"]).to_dict(orient="records")
+            )
+            if act_rows_sha != exp_rows_sha:
+                raise LockedTestGuardError(
+                    f"Predictions content hash mismatch vs provenance sidecar: sidecar={exp_rows_sha!r}, actual={act_rows_sha!r}."
+                )
+    return prov
+
+
 def run_one_shot_locked_test_evaluation(
     permit: FinalLockedTestPermit,
-    predictions_df: pd.DataFrame,
+    predictions_df: pd.DataFrame | None,
     manifest_df: pd.DataFrame | None,
     cross_split_candidates_df: pd.DataFrame | None,
     output_dir: Path,
@@ -257,13 +317,23 @@ def run_one_shot_locked_test_evaluation(
     check_live_code_fingerprint: bool = True,
     manifest_loader: Callable[[], pd.DataFrame] | None = None,
     cross_split_candidates_loader: Callable[[], pd.DataFrame] | None = None,
+    dataset_release_id: str | None = None,
+    dataset_schema_version: str | None = None,
+    policy_dir: Path | None = None,
+    checkpoint_inference_fn: Callable[[], pd.DataFrame] | None = None,
+    predictions_file_path: Path | None = None,
+    predictions_provenance_path: Path | None = None,
+    require_approved_policies: bool = True,
 ) -> dict[str, Any]:
     """Execute the single pre-registered report-only locked-test evaluation (Master Plan Section 9.9).
 
     Strict sequencing:
-    1. Validate permit, artifacts, and prediction schema/duplicates/numeric ranges WITHOUT reading locked-test labels.
+    1. Validate permit, approved policy gates, release match, checkpoint/preprocessing/code hashes,
+       and prediction binding (or inference hook) WITHOUT reading locked-test labels.
     2. Atomically acquire the non-overridable local release-level lock (`O_CREAT | O_EXCL`).
-    3. ONLY AFTER lock acquisition, read locked-test labels/eligibility, reject foreign IDs, and enforce exact coverage.
+    3. ONLY AFTER lock acquisition, optionally run checkpoint inference, read locked-test labels
+       and apply the exact approved TrainingLabelPolicy eligibility contract via `derive_training_masks`,
+       reject foreign IDs, and enforce exact 1:1 coverage.
     4. Run evaluation and persist outputs; ANY failure after step 2 leaves the lock occupied permanently.
     """
     computed_pp_fp = verify_permit_against_artifacts(
@@ -277,27 +347,89 @@ def run_one_shot_locked_test_evaluation(
 
     if not str(dataset_manifest_sha256).strip():
         raise LockedTestGuardError("dataset_manifest_sha256 is required for release-level one-shot lock.")
+    if permit.dataset_manifest_sha256 and str(permit.dataset_manifest_sha256) != str(dataset_manifest_sha256):
+        raise LockedTestGuardError(
+            f"Permit dataset_manifest_sha256 mismatch: permit={permit.dataset_manifest_sha256!r}, release={dataset_manifest_sha256!r}."
+        )
+    if dataset_release_id and permit.dataset_release_id and str(permit.dataset_release_id) != str(dataset_release_id):
+        raise LockedTestGuardError(
+            f"Permit dataset_release_id mismatch: permit={permit.dataset_release_id!r}, release={dataset_release_id!r}."
+        )
+
+    # Validate approved policy gates BEFORE acquiring lock or reading locked-test labels!
+    if policy_dir is not None and require_approved_policies:
+        from biocase_training.training.trainer import verify_all_training_gates
+
+        verify_all_training_gates(
+            policy_dir,
+            expected_release_id=dataset_release_id,
+            expected_schema_version=dataset_schema_version,
+        )
+    lp, _ = load_training_label_policy(label_policy_path, require_approved=require_approved_policies)
+    selp, _ = load_selection_policy(selection_policy_path, require_approved=require_approved_policies)
+    if dataset_release_id is not None and require_approved_policies:
+        if str(lp.metadata.source_release_id) != str(dataset_release_id):
+            raise PolicyBlockedError(
+                f"label_policy source_release_id={lp.metadata.source_release_id!r} != release {dataset_release_id!r}."
+            )
+        if str(selp.metadata.source_release_id) != str(dataset_release_id):
+            raise PolicyBlockedError(
+                f"selection_policy source_release_id={selp.metadata.source_release_id!r} != release {dataset_release_id!r}."
+            )
+    if dataset_schema_version is not None and require_approved_policies:
+        if lp.metadata.dataset_schema_version and str(lp.metadata.dataset_schema_version) != str(dataset_schema_version):
+            raise PolicyBlockedError(
+                f"label_policy dataset_schema_version={lp.metadata.dataset_schema_version!r} != schema {dataset_schema_version!r}."
+            )
+        if selp.metadata.dataset_schema_version and str(selp.metadata.dataset_schema_version) != str(dataset_schema_version):
+            raise PolicyBlockedError(
+                f"selection_policy dataset_schema_version={selp.metadata.dataset_schema_version!r} != schema {dataset_schema_version!r}."
+            )
+
     release_lock_path = _default_release_lock_path(dataset_manifest_sha256)
     output_dir.mkdir(parents=True, exist_ok=True)
     local_lock_path = output_dir / "locked_test_executed.json"
 
-    # Step 1: Validate prediction structure & values WITHOUT touching manifest_df or locked-test labels/eligibility
+    # Step 1: Validate lock absence & prediction binding WITHOUT touching manifest_df or locked-test labels
     if local_lock_path.exists():
         raise LockedTestGuardError(
             f"One-shot locked-test local lock already exists at {local_lock_path}. Re-execution is strictly forbidden."
         )
     if manifest_df is None and manifest_loader is None:
         raise ValueError("Supply either manifest_df or manifest_loader.")
-    validated_preds = _validate_prediction_schema_and_values(predictions_df)
+    if checkpoint_inference_fn is None and predictions_df is None:
+        raise ValueError("Supply either checkpoint_inference_fn or predictions_df with binding provenance sidecar.")
+
+    prediction_source = "checkpoint_direct_inference" if checkpoint_inference_fn is not None else "precomputed_verified_sidecar"
+    pre_validated_preds: pd.DataFrame | None = None
+    verified_pred_prov: dict[str, Any] = {}
+    if checkpoint_inference_fn is None:
+        assert predictions_df is not None
+        pre_validated_preds = _validate_prediction_schema_and_values(predictions_df)
+        if predictions_provenance_path is None:
+            raise LockedTestGuardError(
+                "Precomputed locked-test predictions must be bound to the checkpoint via predictions_provenance_path "
+                "(or use checkpoint_inference_fn)."
+            )
+        verified_pred_prov = _verify_predictions_binding_sidecar(
+            pre_validated_preds,
+            predictions_provenance_path,
+            permit,
+            computed_pp_fp,
+            dataset_manifest_sha256,
+            predictions_file_path=predictions_file_path,
+        )
 
     # Step 2: Atomically acquire the canonical local release-level lock BEFORE any locked-test label access
     started_at = utc_now_iso()
     reserve_record = {
         "status": "in_progress",
         "executed_at_utc": started_at,
+        "dataset_release_id": dataset_release_id,
         "dataset_manifest_sha256": dataset_manifest_sha256,
         "model_checkpoint_sha256": permit.model_checkpoint_sha256,
         "preprocessing_fingerprint": computed_pp_fp,
+        "prediction_source": prediction_source,
         "output_dir": str(output_dir.resolve()),
         "lock_scope": LOCK_SCOPE,
         "cross_machine_guaranteed": False,
@@ -312,7 +444,13 @@ def run_one_shot_locked_test_evaluation(
         _atomic_create_lockfile(local_lock_path, reserve_record)
         local_lock_created = True
 
-        # Step 3: ONLY NOW read locked-test labels/eligibility, reject foreign IDs, and enforce exact 1:1 coverage
+        # Step 3: Run direct checkpoint inference (if supplied), then read locked-test labels/eligibility
+        if checkpoint_inference_fn is not None:
+            validated_preds = _validate_prediction_schema_and_values(checkpoint_inference_fn())
+        else:
+            assert pre_validated_preds is not None
+            validated_preds = pre_validated_preds
+
         mf = manifest_loader() if manifest_loader is not None else manifest_df
         assert mf is not None
         cs_df = (
@@ -321,13 +459,19 @@ def run_one_shot_locked_test_evaluation(
             else cross_split_candidates_df
         )
         all_lt_ids = set(mf.loc[mf["split_role"] == "locked_test", "instance_id"].astype(str))
-        lt_mf = mf[
-            (mf["split_role"] == "locked_test") & (mf["formal_use_status"] == "permitted")
-        ].copy()
-        is_pos = lt_mf["target_state"] == "1"
-        is_cneg = (lt_mf["bag_state"] == "0") & lt_mf["clean_negative_eligible"]
-        sup = lt_mf[is_pos | is_cneg].copy()
-        sup["y"] = np.where(sup["target_state"] == "1", 1, 0)
+        lt_mf = mf[mf["split_role"] == "locked_test"].copy()
+        masked_lt = derive_training_masks(
+            lt_mf,
+            lp,
+            held_out_fold=None,
+            role_filter="eval_only",
+            allow_locked_test_eval=True,
+        )
+        mask_reason_counts = {
+            str(k): int(v) for k, v in masked_lt["training_mask_reason"].value_counts().sort_index().items()
+        }
+        sup = masked_lt[masked_lt["training_loss_mask"] > 0.0].copy()
+        sup["y"] = sup["training_y"].astype(np.int64)
         joined, ignored_non_eligible_rows = _join_and_validate_locked_test_coverage(
             validated_preds, sup, all_lt_ids
         )
@@ -378,7 +522,13 @@ def run_one_shot_locked_test_evaluation(
             "coverage": {
                 "eligible_pairs_evaluated": int(len(joined)),
                 "ignored_non_eligible_locked_test_rows": int(ignored_non_eligible_rows),
+                "total_locked_test_rows_in_manifest": int(len(masked_lt)),
+                "dropped_or_masked_locked_test_rows": int(len(masked_lt) - len(sup)),
+                "mask_reason_counts": mask_reason_counts,
             },
+            "prediction_source": prediction_source,
+            "predictions_provenance_verified": verified_pred_prov,
+            "eligibility_contract": "approved_training_label_policy_derive_training_masks",
             "permit": {
                 "code_fingerprint": permit.code_fingerprint,
                 "model_checkpoint_sha256": permit.model_checkpoint_sha256,

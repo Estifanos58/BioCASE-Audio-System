@@ -10,18 +10,23 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 
-from biocase_training.augmentation.fold_pool import apply_spec_augment
+from biocase_training.audio.features import extract_features
+from biocase_training.augmentation.fold_pool import (
+    apply_conservative_gain,
+    apply_small_time_shift,
+    apply_spec_augment,
+)
 from biocase_training.evaluation.metrics import (
     assert_locked_test_excluded,
     cluster_bootstrap_macro_ap,
     compute_binary_target_metrics,
     compute_cohort_metrics,
+    compute_nested_oof_threshold_metrics,
     evaluate_full_and_candidate_clean,
     evaluate_shortcut_gate,
     paired_cluster_bootstrap_delta_ap,
-    select_oof_threshold,
 )
-from biocase_training.labels.policy import DEFAULT_TARGETS, TrainingLabelPolicy, derive_training_masks
+from biocase_training.labels.policy import DEFAULT_TARGETS, PolicyBlockedError, TrainingLabelPolicy, derive_training_masks
 from biocase_training.losses.masked_bce import masked_bce_with_logits_torch, validate_supervised_fold_support
 from biocase_training.mil.pooling import compute_pooling_diagnostics
 from biocase_training.registry.run_registry import (
@@ -31,6 +36,43 @@ from biocase_training.registry.run_registry import (
     sha256_json,
 )
 from biocase_training.training.trainer import deterministic_group_epoch_order, load_torch_checkpoint, save_torch_checkpoint
+
+
+@dataclass(frozen=True)
+class AugmentationConfig:
+    """Explicit training-only waveform + feature augmentation configuration."""
+
+    training_only: bool = True
+    fold_specific_filtering_required: bool = True
+    allow_validation_role_sources: bool = False
+    synthetic_mixing_enabled: bool = False
+    gain_db_range: tuple[float, float] = (0.0, 0.0)
+    max_time_shift_ms: float = 0.0
+    spec_augment_enabled: bool = False
+    max_freq_mask: int = 8
+    max_time_mask: int = 16
+    num_freq_masks: int = 1
+    num_time_masks: int = 1
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "training_only": bool(self.training_only),
+            "fold_specific_filtering_required": bool(self.fold_specific_filtering_required),
+            "allow_validation_role_sources": bool(self.allow_validation_role_sources),
+            "synthetic_mixing_enabled": bool(self.synthetic_mixing_enabled),
+            "gain_db_range": [float(self.gain_db_range[0]), float(self.gain_db_range[1])],
+            "max_time_shift_ms": float(self.max_time_shift_ms),
+            "spec_augment_enabled": bool(self.spec_augment_enabled),
+            "max_freq_mask": int(self.max_freq_mask),
+            "max_time_mask": int(self.max_time_mask),
+            "num_freq_masks": int(self.num_freq_masks),
+            "num_time_masks": int(self.num_time_masks),
+        }
+
+    @property
+    def has_waveform_transforms(self) -> bool:
+        lo, hi = float(self.gain_db_range[0]), float(self.gain_db_range[1])
+        return (lo != 0.0 or hi != 0.0) or float(self.max_time_shift_ms) > 0.0
 
 
 @dataclass(frozen=True)
@@ -55,6 +97,9 @@ class BagTensorSample:
     window_ids: tuple[str, ...] = ()
     window_starts_s: tuple[float, ...] = ()
     window_ends_s: tuple[float, ...] = ()
+    raw_windows: np.ndarray | None = None  # optional [N_windows, N_samples] for train-only waveform aug
+    sample_rate_hz: int | None = None
+    feature_cfg_for_aug: Any | None = None
 
 
 @dataclass(frozen=True)
@@ -70,6 +115,9 @@ class MILTrainConfig:
     weight_decay: float = 1e-4
     seed: int = 202604
     spec_augment_train_only: bool = False
+    augmentation_config: AugmentationConfig | None = None
+    balancing_strategy: str = "none"  # "none" | "inverse_frequency"
+    threshold_method: str = "max_f1"  # "max_f1" | "youden_j"
     kd_weight: float = 0.0
     kd_temperature: float = 2.0
     bootstrap_replicates: int = 200
@@ -86,7 +134,12 @@ class MILTrainConfig:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
-def _collate_bags(batch: list[BagTensorSample], apply_spec_aug: bool, rng_seed: int) -> dict[str, Any]:
+def _collate_bags(
+    batch: list[BagTensorSample],
+    apply_spec_aug: bool,
+    rng_seed: int,
+    aug_cfg: AugmentationConfig | None = None,
+) -> dict[str, Any]:
     import torch
 
     max_n = max(int(b.features.shape[0]) for b in batch)
@@ -103,13 +156,48 @@ def _collate_bags(batch: list[BagTensorSample], apply_spec_aug: bool, rng_seed: 
     kd_q = np.zeros((bs, max_n, c), dtype=np.float32) if has_kd else None
     kd_m = np.zeros((bs, max_n), dtype=np.float32) if has_kd else None
 
+    do_wave_aug = bool(
+        aug_cfg is not None and aug_cfg.training_only and aug_cfg.has_waveform_transforms
+    )
+    do_spec_aug = bool(
+        apply_spec_aug or (aug_cfg is not None and aug_cfg.training_only and aug_cfg.spec_augment_enabled)
+    )
+
     for i, b in enumerate(batch):
         n = int(b.features.shape[0])
         feats = b.features
-        if apply_spec_aug and feats.ndim == 3:
-            aug_f = []
+        if (
+            do_wave_aug
+            and aug_cfg is not None
+            and feats.ndim == 3
+            and b.raw_windows is not None
+            and b.sample_rate_hz is not None
+            and b.feature_cfg_for_aug is not None
+        ):
+            wave_specs = []
             for j in range(n):
-                sp, _ = apply_spec_augment(feats[j], seed=rng_seed + i * 31 + j)
+                wj = b.raw_windows[j]
+                if aug_cfg.gain_db_range != (0.0, 0.0):
+                    wj, _ = apply_conservative_gain(wj, seed=rng_seed + i * 53 + j * 7, gain_db_range=aug_cfg.gain_db_range)
+                if float(aug_cfg.max_time_shift_ms) > 0.0:
+                    wj, _ = apply_small_time_shift(wj, int(b.sample_rate_hz), seed=rng_seed + i * 71 + j * 11, max_shift_ms=float(aug_cfg.max_time_shift_ms))
+                wave_specs.append(extract_features(wj, b.feature_cfg_for_aug))
+            feats = np.stack(wave_specs, axis=0)
+        if do_spec_aug and feats.ndim == 3:
+            aug_f = []
+            mf = aug_cfg.max_freq_mask if aug_cfg is not None else 8
+            mt = aug_cfg.max_time_mask if aug_cfg is not None else 16
+            nf = aug_cfg.num_freq_masks if aug_cfg is not None else 1
+            nt = aug_cfg.num_time_masks if aug_cfg is not None else 1
+            for j in range(n):
+                sp, _ = apply_spec_augment(
+                    feats[j],
+                    seed=rng_seed + i * 31 + j,
+                    max_freq_mask=mf,
+                    max_time_mask=mt,
+                    num_freq_masks=nf,
+                    num_time_masks=nt,
+                )
                 aug_f.append(sp)
             feats = np.stack(aug_f, axis=0)
         x_arr[i, :n] = feats
@@ -307,10 +395,34 @@ def train_single_fold_mil(
         fit_samples = list(train_samples)
         inner_val_samples = []
 
+    # Fail closed if unapproved synthetic mixing is requested
+    if cfg.augmentation_config is not None and cfg.augmentation_config.synthetic_mixing_enabled:
+        raise PolicyBlockedError(
+            "synthetic_mixing_enabled=true requires a separately approved mixing policy and is blocked on the primary path."
+        )
+    if float(cfg.kd_weight) > 0.0:
+        if not np.isfinite(float(cfg.kd_temperature)) or float(cfg.kd_temperature) <= 0.0:
+            raise ValueError(f"kd_temperature must be positive and finite; got {cfg.kd_temperature!r}.")
+
     # Fail closed if any target lacks both classes in the fitting set
     y_tr = np.stack([b.y for b in fit_samples], axis=0)
     m_tr = np.stack([b.mask for b in fit_samples], axis=0)
     support = validate_supervised_fold_support(y_tr, m_tr, cfg.target_ids, min_pos=min_pos_per_target, min_neg=min_neg_per_target)
+
+    # Fold-train-only inverse-frequency class balancing (never uses validation labels!)
+    class_bal_pos_w = np.ones(len(cfg.target_ids), dtype=np.float32)
+    class_bal_neg_w = np.ones(len(cfg.target_ids), dtype=np.float32)
+    if str(cfg.balancing_strategy) == "inverse_frequency":
+        for c in range(len(cfg.target_ids)):
+            mc = m_tr[:, c] > 0.0
+            n_pos = float((y_tr[mc, c] == 1.0).sum())
+            n_neg = float((y_tr[mc, c] == 0.0).sum())
+            n_tot = n_pos + n_neg
+            if n_pos > 0.0 and n_neg > 0.0:
+                class_bal_pos_w[c] = float(n_tot / (2.0 * n_pos))
+                class_bal_neg_w[c] = float(n_tot / (2.0 * n_neg))
+    elif str(cfg.balancing_strategy) != "none":
+        raise PolicyBlockedError(f"Unsupported balancing_strategy={cfg.balancing_strategy!r}.")
 
     torch.manual_seed(int(cfg.seed) + int(held_out_fold))
     np.random.seed(int(cfg.seed) + int(held_out_fold))
@@ -328,6 +440,28 @@ def train_single_fold_mil(
             "val_ids": sorted(b.instance_id for b in val_samples),
         }
     )
+    resume_hash = sha256_json(
+        {
+            "training_code_fingerprint": code_fp,
+            "data_manifest_hash": data_hash,
+            "dataset_manifest_sha256": cfg.dataset_manifest_sha256,
+            "policy_versions_and_hashes": dict(cfg.policy_versions_and_hashes),
+            "preprocessing_config": dict(cfg.preprocessing_config),
+            "augmentation_config": cfg.augmentation_config.to_dict() if cfg.augmentation_config is not None else {"spec_augment_train_only": bool(cfg.spec_augment_train_only)},
+            "model_family": cfg.model_family,
+            "pooling_mode": cfg.pooling_mode,
+            "balancing_strategy": cfg.balancing_strategy,
+            "learning_rate": float(cfg.learning_rate),
+            "weight_decay": float(cfg.weight_decay),
+            "batch_size_bags": int(cfg.batch_size_bags),
+            "seed": int(cfg.seed),
+            "kd_weight": float(cfg.kd_weight),
+            "kd_temperature": float(cfg.kd_temperature),
+            "checkpoint_selection_mode": sel_mode,
+            "inner_val_fraction": float(cfg.inner_val_fraction),
+            "source_teacher_oof_sha256": cfg.source_teacher_oof_sha256,
+        }
+    )
 
     start_epoch = 0
     best_val_ap = -1.0
@@ -343,6 +477,8 @@ def train_single_fold_mil(
             optimizer,
             expected_code_fingerprint=code_fp,
             expected_data_hash=data_hash,
+            expected_resume_hash=resume_hash,
+            expected_dataset_manifest_sha256=cfg.dataset_manifest_sha256,
             scheduler=scheduler,
         )
         start_epoch = int(loaded["epoch"]) + 1
@@ -365,7 +501,9 @@ def train_single_fold_mil(
 
     bs = max(1, int(cfg.batch_size_bags))
     kd_w = float(cfg.kd_weight)
-    kd_tau = max(1e-3, float(cfg.kd_temperature))
+    kd_tau = float(cfg.kd_temperature)
+    pos_w_t = torch.tensor(class_bal_pos_w, dtype=torch.float32)
+    neg_w_t = torch.tensor(class_bal_neg_w, dtype=torch.float32)
 
     for epoch in range(start_epoch, int(cfg.epochs)):
         model.train()
@@ -377,10 +515,16 @@ def train_single_fold_mil(
         epoch_losses: list[float] = []
         for step_i, start in enumerate(range(0, len(ordered_bags), bs)):
             sub = ordered_bags[start : start + bs]
-            col = _collate_bags(sub, apply_spec_aug=cfg.spec_augment_train_only, rng_seed=cfg.seed + epoch * 997 + step_i * 13)
+            col = _collate_bags(
+                sub,
+                apply_spec_aug=cfg.spec_augment_train_only,
+                rng_seed=cfg.seed + epoch * 997 + step_i * 13,
+                aug_cfg=cfg.augmentation_config,
+            )
             optimizer.zero_grad()
             logits, _ = model(col["x"], valid_mask=col["valid_mask"])
-            loss = masked_bce_with_logits_torch(logits, col["y"], col["mask"], target_weights=col["weights"])
+            eff_w = col["weights"] * torch.where(col["y"] > 0.5, pos_w_t.unsqueeze(0), neg_w_t.unsqueeze(0))
+            loss = masked_bce_with_logits_torch(logits, col["y"], col["mask"], target_weights=eff_w)
 
             if kd_w > 0.0 and "kd_targets" in col:
                 raw_win_logits = _compute_window_logits_if_supported(model, col["x"], valid_mask=col["valid_mask"])
@@ -388,10 +532,21 @@ def train_single_fold_mil(
                     raise ValueError(
                         f"Distillation (kd_weight={kd_w}) requires genuine per-window logits on '{type(model).__name__}'."
                     )
+                t_probs = col["kd_targets"]
+                if not bool(torch.isfinite(t_probs).all()):
+                    raise ValueError("Distillation teacher soft targets contain non-finite values.")
+                if float(t_probs.min().item()) < 0.0 or float(t_probs.max().item()) > 1.0:
+                    raise ValueError("Distillation teacher soft targets must lie in [0.0, 1.0].")
+                # Hinton-style temperature softening: soften BOTH student logits and teacher probs (converted from T=1)
+                t_clamped = t_probs.clamp(min=1e-6, max=1.0 - 1e-6)
+                t_logits = torch.log(t_clamped / (1.0 - t_clamped))
+                q_soft = torch.sigmoid(t_logits / kd_tau)
                 win_logits = raw_win_logits / kd_tau
-                valid_kd = col["kd_mask"] * col["valid_mask"].to(col["kd_mask"].dtype)
-                kd_m = valid_kd.unsqueeze(-1).expand_as(win_logits)
-                kd_bce = F.binary_cross_entropy_with_logits(win_logits, col["kd_targets"], reduction="none")
+                # Apply window alignment mask, valid-window mask, AND per-target student label mask!
+                win_m = (col["kd_mask"] * col["valid_mask"].to(col["kd_mask"].dtype)).unsqueeze(-1)
+                tgt_m = col["mask"].unsqueeze(1)
+                kd_m = win_m * tgt_m
+                kd_bce = F.binary_cross_entropy_with_logits(win_logits, q_soft, reduction="none")
                 denom = kd_m.sum()
                 if denom.item() > 0.0:
                     kd_loss = ((kd_bce * kd_m).sum() / denom) * (kd_tau**2)
@@ -447,6 +602,7 @@ def train_single_fold_mil(
             metadata={
                 "training_code_fingerprint": code_fp,
                 "data_manifest_hash": data_hash,
+                "resume_config_hash": resume_hash,
                 "dataset_release_id": cfg.dataset_release_id,
                 "dataset_manifest_sha256": cfg.dataset_manifest_sha256,
                 "dataset_schema_version": cfg.dataset_schema_version,
@@ -547,6 +703,60 @@ def train_single_fold_mil(
     }
 
 
+def validate_baseline_oof_against_eval(
+    oof_df: pd.DataFrame,
+    baseline_oof_df: pd.DataFrame,
+    baseline_audit: dict[str, Any] | None = None,
+    expected_dataset_manifest_sha256: str | None = None,
+) -> pd.DataFrame:
+    """Strictly validate baseline OOF predictions and enforce exact 100% coverage against model OOF rows."""
+    required = {"instance_id", "target_id", "prob"}
+    missing = sorted(required - set(baseline_oof_df.columns))
+    if missing:
+        raise ValueError(f"Baseline OOF table missing required columns: {missing}")
+    if "split_role" in baseline_oof_df.columns:
+        assert_locked_test_excluded(baseline_oof_df["split_role"], "baseline_oof")
+
+    if baseline_audit is not None and expected_dataset_manifest_sha256:
+        rec_sha = str(baseline_audit.get("dataset_manifest_sha256") or "")
+        if rec_sha != str(expected_dataset_manifest_sha256):
+            raise ValueError(
+                f"Baseline OOF dataset_manifest_sha256 mismatch: audit={rec_sha!r}, current={expected_dataset_manifest_sha256!r}."
+            )
+
+    bdf = baseline_oof_df[["instance_id", "target_id", "prob"]].copy()
+    bdf["instance_id"] = bdf["instance_id"].astype(str)
+    bdf["target_id"] = bdf["target_id"].astype(str)
+    prob_num = pd.to_numeric(bdf["prob"], errors="coerce")
+    bad_nan_inf = prob_num.isna() | ~np.isfinite(prob_num.to_numpy(dtype=np.float64))
+    if bool(bad_nan_inf.any()):
+        raise ValueError(f"Baseline OOF contains {int(bad_nan_inf.sum())} non-numeric/NaN/infinite probability value(s).")
+    pv = prob_num.to_numpy(dtype=np.float64)
+    if bool(((pv < 0.0) | (pv > 1.0)).any()):
+        raise ValueError("Baseline OOF contains probability value(s) outside [0.0, 1.0].")
+    bdf["prob"] = pv
+
+    dup = bdf.duplicated(subset=["instance_id", "target_id"], keep=False)
+    if bool(dup.any()):
+        raise ValueError(f"Baseline OOF contains {int(dup.sum())} duplicate (instance_id, target_id) row(s).")
+
+    odf = oof_df.copy()
+    odf["instance_id"] = odf["instance_id"].astype(str)
+    odf["target_id"] = odf["target_id"].astype(str)
+    merged = odf.merge(
+        bdf.rename(columns={"prob": "base_prob"}),
+        on=["instance_id", "target_id"],
+        how="left",
+        validate="one_to_one",
+    )
+    missing_cnt = int(merged["base_prob"].isna().sum())
+    if missing_cnt > 0:
+        raise ValueError(
+            f"Baseline OOF missing {missing_cnt} required (instance_id, target_id) pair(s) needed for paired shortcut comparison."
+        )
+    return merged
+
+
 def run_mil_cross_validation(
     all_samples: list[BagTensorSample],
     model_factory: Callable[[], Any],
@@ -554,8 +764,11 @@ def run_mil_cross_validation(
     output_dir: Path,
     resume: bool = False,
     baseline_oof_df: pd.DataFrame | None = None,
+    baseline_audit: dict[str, Any] | None = None,
     practical_delta_macro_ap: float | None = None,
     candidate_excluded_ids: set[str] | None = None,
+    train_samples_override_by_fold: dict[int, list[BagTensorSample]] | None = None,
+    data_loading_report: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run complete frozen-fold MIL CV with OOF metrics, CIs, overlap sensitivity, and shortcut gate."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -571,7 +784,10 @@ def run_mil_cross_validation(
     fit_groups_by_fold: dict[str, list[str]] = {}
 
     for f in folds:
-        tr = [b for b in all_samples if int(b.development_fold) != f]
+        if train_samples_override_by_fold is not None and f in train_samples_override_by_fold:
+            tr = list(train_samples_override_by_fold[f])
+        else:
+            tr = [b for b in all_samples if int(b.development_fold) != f]
         va = [b for b in all_samples if int(b.development_fold) == f]
         res = train_single_fold_mil(tr, va, model_factory, cfg, output_dir, held_out_fold=f, resume=resume)
         oof_rows.extend(res["oof_rows"])
@@ -600,15 +816,13 @@ def run_mil_cross_validation(
     aps: list[float] = []
     for tid in sorted(oof_df["target_id"].unique().tolist()):
         tdf = oof_df[oof_df["target_id"] == tid]
-        th = select_oof_threshold(tdf["y"].to_numpy(), tdf["prob"].to_numpy(), split_roles=tdf["split_role"])
-        thresholds[tid] = th
-        m = compute_binary_target_metrics(
-            tdf["y"].to_numpy(),
-            tdf["prob"].to_numpy(),
-            threshold=th,
+        m = compute_nested_oof_threshold_metrics(
+            tdf,
+            method=str(cfg.threshold_method),
             n_groups=int(tdf["split_group_id"].nunique()),
             eligible_hours=float(tdf["decoded_duration_s"].sum() / 3600.0),
         )
+        thresholds[tid] = float(m["deployment_threshold"])
         per_target[tid] = m
         if m["average_precision"] is not None:
             aps.append(float(m["average_precision"]))
@@ -622,36 +836,44 @@ def run_mil_cross_validation(
 
     shortcut_comp: dict[str, Any] = {"status": "no_baseline_supplied"}
     shortcut_gate: dict[str, Any] = {"status": "inconclusive_no_baseline", "passed": False}
-    if baseline_oof_df is not None and not baseline_oof_df.empty:
-        merged = oof_df.merge(
-            baseline_oof_df[["instance_id", "target_id", "prob"]].rename(columns={"prob": "base_prob"}),
-            on=["instance_id", "target_id"],
-            how="inner",
+    if baseline_oof_df is not None:
+        merged = validate_baseline_oof_against_eval(
+            oof_df,
+            baseline_oof_df,
+            baseline_audit=baseline_audit,
+            expected_dataset_manifest_sha256=cfg.dataset_manifest_sha256,
         )
-        if not merged.empty:
-            shortcut_comp = paired_cluster_bootstrap_delta_ap(
-                merged,
-                model_prob_col="prob",
-                baseline_prob_col="base_prob",
-                replicates=cfg.bootstrap_replicates,
-                seed=cfg.seed,
-            )
-            shortcut_gate = evaluate_shortcut_gate(shortcut_comp, practical_delta_macro_ap=practical_delta_macro_ap)
+        shortcut_comp = paired_cluster_bootstrap_delta_ap(
+            merged,
+            model_prob_col="prob",
+            baseline_prob_col="base_prob",
+            replicates=cfg.bootstrap_replicates,
+            seed=cfg.seed,
+        )
+        shortcut_gate = evaluate_shortcut_gate(shortcut_comp, practical_delta_macro_ap=practical_delta_macro_ap)
 
     summary = {
         "experiment_id": cfg.experiment_id,
         "model_family": cfg.model_family,
         "pooling_mode": cfg.pooling_mode,
         "seed": int(cfg.seed),
+        "n_seeds": 1,
         "kd_weight": float(cfg.kd_weight),
+        "kd_temperature": float(cfg.kd_temperature),
+        "balancing_strategy": str(cfg.balancing_strategy),
+        "threshold_method": str(cfg.threshold_method),
+        "threshold_eval_mode": "nested_out_of_fold",
         "dataset_release_id": cfg.dataset_release_id,
         "dataset_manifest_sha256": cfg.dataset_manifest_sha256,
         "dataset_schema_version": cfg.dataset_schema_version,
         "split_fold_protocol": cfg.split_fold_protocol,
         "policy_versions_and_hashes": dict(cfg.policy_versions_and_hashes),
+        "augmentation_config": cfg.augmentation_config.to_dict() if cfg.augmentation_config is not None else None,
+        "data_loading_report": data_loading_report,
         "folds": folds,
         "macro_average_precision": round(float(np.mean(aps)), 5) if aps else None,
         "thresholds_oof": thresholds,
+        "deployment_thresholds_oof": thresholds,
         "per_target": per_target,
         "cluster_bootstrap": ci,
         "overlap_sensitivity": overlap_sens,
@@ -672,10 +894,152 @@ def run_mil_cross_validation(
         f"# BioCASE MIL CV Summary — `{cfg.experiment_id}`",
         "",
         f"- **Model Family:** `{cfg.model_family}` | **Pooling:** `{cfg.pooling_mode}` | **Seed:** `{cfg.seed}` | **KD Weight:** `{cfg.kd_weight}`",
+        f"- **Threshold Evaluation Mode:** `nested_out_of_fold` (`method={cfg.threshold_method}`)",
         f"- **Macro-AP:** `{summary['macro_average_precision']}` (95% cluster-bootstrap CI: `[{ci.get('macro_ap', {}).get('ci_low')}, {ci.get('macro_ap', {}).get('ci_high')}]`)",
         f"- **Shortcut Gate:** `{shortcut_gate.get('status')}` (`passed={shortcut_gate.get('passed')}`)",
         f"- **Locked Test Accessed:** `False`",
         "",
     ]
     atomic_write_text(output_dir / "cv_summary.md", "\n".join(md_lines))
+    return summary
+
+
+def run_multi_seed_mil_cv(
+    all_samples: list[BagTensorSample],
+    model_factory: Callable[[], Any],
+    base_cfg: MILTrainConfig,
+    seeds: list[int],
+    output_dir: Path,
+    resume: bool = False,
+    baseline_oof_df: pd.DataFrame | None = None,
+    baseline_audit: dict[str, Any] | None = None,
+    practical_delta_macro_ap: float | None = None,
+    candidate_excluded_ids: set[str] | None = None,
+    train_samples_override_by_fold: dict[int, list[BagTensorSample]] | None = None,
+    data_loading_report: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Execute genuine multi-seed CV runs and aggregate mean OOF predictions & across-seed statistics."""
+    clean_seeds = [int(s) for s in seeds]
+    if not clean_seeds or len(set(clean_seeds)) != len(clean_seeds):
+        raise ValueError(f"Expected non-empty unique seed list; got {seeds!r}.")
+    if len(clean_seeds) == 1:
+        single_cfg = MILTrainConfig(**{**base_cfg.__dict__, "seed": clean_seeds[0]})
+        return run_mil_cross_validation(
+            all_samples,
+            model_factory,
+            single_cfg,
+            output_dir,
+            resume=resume,
+            baseline_oof_df=baseline_oof_df,
+            baseline_audit=baseline_audit,
+            practical_delta_macro_ap=practical_delta_macro_ap,
+            candidate_excluded_ids=candidate_excluded_ids,
+            train_samples_override_by_fold=train_samples_override_by_fold,
+            data_loading_report=data_loading_report,
+        )
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    seed_results: list[dict[str, Any]] = []
+    oof_dfs: list[pd.DataFrame] = []
+    seed_aps: list[float] = []
+    for s in clean_seeds:
+        s_cfg = MILTrainConfig(**{**base_cfg.__dict__, "seed": s, "experiment_id": f"{base_cfg.experiment_id}_s{s}"})
+        s_dir = output_dir / f"seed_{s}"
+        s_res = run_mil_cross_validation(
+            all_samples,
+            model_factory,
+            s_cfg,
+            s_dir,
+            resume=resume,
+            baseline_oof_df=baseline_oof_df,
+            baseline_audit=baseline_audit,
+            practical_delta_macro_ap=practical_delta_macro_ap,
+            candidate_excluded_ids=candidate_excluded_ids,
+            train_samples_override_by_fold=train_samples_override_by_fold,
+            data_loading_report=data_loading_report,
+        )
+        seed_results.append(
+            {
+                "seed": s,
+                "macro_average_precision": s_res["macro_average_precision"],
+                "shortcut_gate": s_res["shortcut_gate"],
+                "summary_path": str(s_dir / "cv_summary.json"),
+                "oof_predictions_path": s_res["oof_predictions_path"],
+            }
+        )
+        if s_res["macro_average_precision"] is not None:
+            seed_aps.append(float(s_res["macro_average_precision"]))
+        oof_dfs.append(pd.read_parquet(s_res["oof_predictions_path"]))
+
+    # Ensemble/mean OOF probability across seeds strictly on aligned keys
+    key_cols = ["instance_id", "split_group_id", "development_fold", "split_role", "source_cohort", "target_id", "y", "decoded_duration_s", "possible_overlap_cross_split", "n_windows"]
+    cat_df = pd.concat(oof_dfs, ignore_index=True)
+    agg_oof = cat_df.groupby(key_cols, as_index=False, sort=True)["prob"].mean()
+    agg_oof_path = output_dir / "oof_predictions.parquet"
+    agg_oof.to_parquet(agg_oof_path, index=False)
+
+    per_target: dict[str, Any] = {}
+    thresholds: dict[str, float] = {}
+    aps: list[float] = []
+    for tid in sorted(agg_oof["target_id"].unique().tolist()):
+        tdf = agg_oof[agg_oof["target_id"] == tid]
+        m = compute_nested_oof_threshold_metrics(
+            tdf,
+            method=str(base_cfg.threshold_method),
+            n_groups=int(tdf["split_group_id"].nunique()),
+            eligible_hours=float(tdf["decoded_duration_s"].sum() / 3600.0),
+        )
+        per_target[tid] = m
+        thresholds[tid] = float(m["deployment_threshold"])
+        if m["average_precision"] is not None:
+            aps.append(float(m["average_precision"]))
+
+    ci = cluster_bootstrap_macro_ap(agg_oof, prob_col="prob", replicates=base_cfg.bootstrap_replicates, seed=clean_seeds[0])
+    shortcut_comp: dict[str, Any] = {"status": "no_baseline_supplied"}
+    shortcut_gate: dict[str, Any] = {"status": "inconclusive_no_baseline", "passed": False}
+    if baseline_oof_df is not None:
+        merged = validate_baseline_oof_against_eval(
+            agg_oof,
+            baseline_oof_df,
+            baseline_audit=baseline_audit,
+            expected_dataset_manifest_sha256=base_cfg.dataset_manifest_sha256,
+        )
+        shortcut_comp = paired_cluster_bootstrap_delta_ap(
+            merged,
+            model_prob_col="prob",
+            baseline_prob_col="base_prob",
+            replicates=base_cfg.bootstrap_replicates,
+            seed=clean_seeds[0],
+        )
+        shortcut_gate = evaluate_shortcut_gate(shortcut_comp, practical_delta_macro_ap=practical_delta_macro_ap)
+
+    summary = {
+        "experiment_id": base_cfg.experiment_id,
+        "model_family": base_cfg.model_family,
+        "pooling_mode": base_cfg.pooling_mode,
+        "seeds": clean_seeds,
+        "n_seeds": len(clean_seeds),
+        "seed_summaries": seed_results,
+        "mean_seed_macro_ap": round(float(np.mean(seed_aps)), 5) if seed_aps else None,
+        "std_seed_macro_ap": round(float(np.std(seed_aps)), 5) if seed_aps else None,
+        "min_seed_macro_ap": round(float(np.min(seed_aps)), 5) if seed_aps else None,
+        "max_seed_macro_ap": round(float(np.max(seed_aps)), 5) if seed_aps else None,
+        "macro_average_precision": round(float(np.mean(aps)), 5) if aps else None,
+        "threshold_eval_mode": "nested_out_of_fold",
+        "thresholds_oof": thresholds,
+        "per_target": per_target,
+        "cluster_bootstrap": ci,
+        "shortcut_comparison": shortcut_comp,
+        "shortcut_gate": shortcut_gate,
+        "dataset_release_id": base_cfg.dataset_release_id,
+        "dataset_manifest_sha256": base_cfg.dataset_manifest_sha256,
+        "dataset_schema_version": base_cfg.dataset_schema_version,
+        "split_fold_protocol": base_cfg.split_fold_protocol,
+        "policy_versions_and_hashes": dict(base_cfg.policy_versions_and_hashes),
+        "data_loading_report": data_loading_report,
+        "folds": sorted({int(b.development_fold) for b in all_samples if int(b.development_fold) >= 0}),
+        "oof_predictions_path": str(agg_oof_path),
+    }
+    atomic_write_json(output_dir / "cv_summary.json", summary)
+    atomic_write_json(output_dir / "multi_seed_summary.json", summary)
     return summary

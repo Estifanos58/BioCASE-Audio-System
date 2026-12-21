@@ -12,6 +12,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from biocase_training.registry.run_registry import sha256_file
 
 DEFAULT_TARGETS = ("red_billed_quelea", "village_weaver", "common_bulbul")
+ALLOWED_INCOMPLETE_SCREEN_POLICIES = frozenset({"exclude"})
+ALLOWED_OVERLAP_EXPOSURE_POLICIES = frozenset({"flag_and_sensitivity", "disclose", "exclude"})
+ALLOWED_UNKNOWN_PROVENANCE_POLICIES = frozenset({"exclude", "retain_disclose"})
+ALLOWED_BALANCING_STRATEGIES = frozenset({"none", "inverse_frequency"})
+ALLOWED_THRESHOLD_METHODS = frozenset({"max_f1", "youden_j"})
+ALLOWED_CALIBRATION_METHODS = frozenset({"none"})
 
 
 class PolicyBlockedError(RuntimeError):
@@ -123,12 +129,32 @@ class TrainingLabelPolicy(BaseModel):
             issues.append("negatives.authorize_downstream_training_mask_override is false (Stage 5a sets loss_mask=0)")
         if not self.incomplete_screen_policy:
             issues.append("incomplete_screen_policy is unset")
+        elif self.incomplete_screen_policy not in ALLOWED_INCOMPLETE_SCREEN_POLICIES:
+            issues.append(
+                f"incomplete_screen_policy={self.incomplete_screen_policy!r} is unsupported "
+                f"(allowed={sorted(ALLOWED_INCOMPLETE_SCREEN_POLICIES)})"
+            )
         if not self.possible_overlap_exposure_policy:
             issues.append("possible_overlap_exposure_policy is unset")
+        elif self.possible_overlap_exposure_policy not in ALLOWED_OVERLAP_EXPOSURE_POLICIES:
+            issues.append(
+                f"possible_overlap_exposure_policy={self.possible_overlap_exposure_policy!r} is unsupported "
+                f"(allowed={sorted(ALLOWED_OVERLAP_EXPOSURE_POLICIES)})"
+            )
         if not self.unknown_provenance_policy:
             issues.append("unknown_provenance_policy is unset")
+        elif self.unknown_provenance_policy not in ALLOWED_UNKNOWN_PROVENANCE_POLICIES:
+            issues.append(
+                f"unknown_provenance_policy={self.unknown_provenance_policy!r} is unsupported "
+                f"(allowed={sorted(ALLOWED_UNKNOWN_PROVENANCE_POLICIES)})"
+            )
         if self.balancing_strategy is None:
             issues.append("balancing_strategy is unset")
+        elif self.balancing_strategy not in ALLOWED_BALANCING_STRATEGIES:
+            issues.append(
+                f"balancing_strategy={self.balancing_strategy!r} is unsupported "
+                f"(allowed={sorted(ALLOWED_BALANCING_STRATEGIES)})"
+            )
         for t in self.target_ids:
             tw = self.per_target_loss_weights.get(t)
             if tw is None or float(tw) <= 0.0:
@@ -203,6 +229,8 @@ class DevelopmentCVPolicy(BaseModel):
             issues.append("protocol must be set to Option A or Option B")
         if not self.use_frozen_stage6_folds:
             issues.append("use_frozen_stage6_folds must be true (do not reshuffle Dataset v1)")
+        if not self.fold_specific_augmentation_required:
+            issues.append("fold_specific_augmentation_required must be true (prevent augmentation leakage)")
         if self.protocol == "option_a_five_fold_combined_train_validation" and self.validation_role_is_untouched_holdout is not False:
             issues.append("Option A requires explicitly acknowledging validation_role_is_untouched_holdout=false")
         if self.protocol == "option_b_train_only_fixed_val" and self.validation_role_is_untouched_holdout is None:
@@ -279,8 +307,18 @@ class SelectionPolicy(BaseModel):
             issues.append("finalist_seeds must be >= 1")
         if not self.threshold_method:
             issues.append("threshold_method is unset")
+        elif self.threshold_method not in ALLOWED_THRESHOLD_METHODS:
+            issues.append(
+                f"threshold_method={self.threshold_method!r} is unsupported "
+                f"(allowed={sorted(ALLOWED_THRESHOLD_METHODS)})"
+            )
         if not self.calibration_method:
             issues.append("calibration_method is unset")
+        elif self.calibration_method not in ALLOWED_CALIBRATION_METHODS:
+            issues.append(
+                f"calibration_method={self.calibration_method!r} is not implemented "
+                f"(allowed={sorted(ALLOWED_CALIBRATION_METHODS)})"
+            )
         if not self.tie_breaking_rules:
             issues.append("tie_breaking_rules is empty")
         if not self.locked_test_one_final_report_only_event:
@@ -438,10 +476,12 @@ def derive_training_masks(
     label_policy: TrainingLabelPolicy,
     held_out_fold: int | None = None,
     role_filter: str = "train_split",
+    allow_locked_test_eval: bool = False,
 ) -> pd.DataFrame:
     """Build training-only {y, training_loss_mask, mask_reason} WITHOUT altering any Dataset v1 release columns.
 
     Expects rows joined with target_labels + split_assignments + negative_strata (see data/manifests.py).
+    Set `allow_locked_test_eval=True` ONLY inside the one-shot locked-test evaluator AFTER lock acquisition.
     """
     # Never silently ignore policy switches for unimplemented supervised arms
     if label_policy.allow_silver_window_loss:
@@ -463,12 +503,33 @@ def derive_training_masks(
         raise PolicyBlockedError(
             f"Only formal_use_status=='permitted' may enter training; got {label_policy.allowed_formal_use_statuses!r}."
         )
+    if not label_policy.negatives.preserve_release_loss_mask:
+        raise PolicyBlockedError("negatives.preserve_release_loss_mask must remain true.")
+    if label_policy.incomplete_screen_policy not in ALLOWED_INCOMPLETE_SCREEN_POLICIES:
+        raise PolicyBlockedError(
+            f"Unsupported incomplete_screen_policy={label_policy.incomplete_screen_policy!r}."
+        )
+    if label_policy.possible_overlap_exposure_policy not in ALLOWED_OVERLAP_EXPOSURE_POLICIES:
+        raise PolicyBlockedError(
+            f"Unsupported possible_overlap_exposure_policy={label_policy.possible_overlap_exposure_policy!r}."
+        )
+    if label_policy.unknown_provenance_policy not in ALLOWED_UNKNOWN_PROVENANCE_POLICIES:
+        raise PolicyBlockedError(
+            f"Unsupported unknown_provenance_policy={label_policy.unknown_provenance_policy!r}."
+        )
+    if label_policy.balancing_strategy not in ALLOWED_BALANCING_STRATEGIES:
+        raise PolicyBlockedError(
+            f"Unsupported balancing_strategy={label_policy.balancing_strategy!r}."
+        )
 
     df = manifest_df.copy()
     allowed_roles = set(label_policy.allowed_development_roles) - set(label_policy.forbidden_roles)
     allowed_origins = set(label_policy.positives.allowed_label_origins)
     allowed_strengths = set(label_policy.positives.allowed_label_strengths)
     allowed_strata = set(label_policy.negatives.allowed_negative_strata)
+    exclude_overlap = label_policy.possible_overlap_exposure_policy == "exclude"
+    exclude_unknown_prov = label_policy.unknown_provenance_policy == "exclude"
+    exclude_incomplete_screen = label_policy.incomplete_screen_policy == "exclude"
 
     y_vals: list[float] = []
     masks: list[float] = []
@@ -492,9 +553,12 @@ def derive_training_masks(
         cneg = bool(r.clean_negative_eligible)
         stratum = str(r.negative_stratum)
         concordance = str(getattr(r, "concordance_state", ""))
+        cross_split_ov = bool(getattr(r, "possible_overlap_cross_split", False))
 
         # Hard protections: locked_test/excluded and non-permitted NEVER enter training loss
-        if role in label_policy.forbidden_roles or role == "locked_test" or role == "excluded":
+        if role == "excluded" or (role == "locked_test" and not allow_locked_test_eval) or (
+            role in label_policy.forbidden_roles and not (role == "locked_test" and allow_locked_test_eval)
+        ):
             y_vals.append(float("nan"))
             masks.append(0.0)
             weights.append(0.0)
@@ -525,6 +589,24 @@ def derive_training_masks(
                 weights.append(0.0)
                 reasons.append(f"not_held_out_fold_{held_out_fold}")
                 continue
+        if exclude_incomplete_screen and not screen_ok:
+            y_vals.append(float("nan"))
+            masks.append(0.0)
+            weights.append(0.0)
+            reasons.append("screen_incomplete")
+            continue
+        if exclude_overlap and cross_split_ov:
+            y_vals.append(float("nan"))
+            masks.append(0.0)
+            weights.append(0.0)
+            reasons.append("excluded_possible_overlap_cross_split")
+            continue
+        if exclude_unknown_prov and origin.strip().lower() in {"", "unknown", "none", "unresolved", "null", "nan"}:
+            y_vals.append(float("nan"))
+            masks.append(0.0)
+            weights.append(0.0)
+            reasons.append("excluded_unknown_provenance")
+            continue
 
         tw = label_policy.per_target_loss_weights.get(tid)
         t_weight = float(tw) if tw is not None else 1.0
@@ -610,7 +692,11 @@ def derive_training_masks(
     return df
 
 
-def build_policy_decision_report(policy_dir: Path) -> tuple[dict[str, Any], str]:
+def build_policy_decision_report(
+    policy_dir: Path,
+    expected_release_id: str | None = None,
+    expected_schema_version: str | None = None,
+) -> tuple[dict[str, Any], str]:
     """Audit all governance policies in configs/training/ and list every unset/unapproved owner decision."""
     checks: list[tuple[str, str, Any]] = [
         ("training_label_policy.yaml", "training_label_policy", lambda p: load_training_label_policy(p, False)),
@@ -670,6 +756,13 @@ def build_policy_decision_report(policy_dir: Path) -> tuple[dict[str, Any], str]
         m2 = shp.practical_delta_macro_ap
         if m1 is not None and m2 is not None and abs(float(m1) - float(m2)) > 1e-9:
             cp_issues.append(f"practical_delta_macro_ap mismatch: selection_policy={m1} vs shortcut_policy={m2}")
+    cvp = loaded_objs.get("development_cv_policy")
+    if selp is not None and cvp is not None and selp.development_protocol and cvp.protocol:
+        if selp.development_protocol != cvp.protocol:
+            cp_issues.append(
+                f"development_protocol mismatch: selection_policy={selp.development_protocol!r} "
+                f"vs development_cv_policy={cvp.protocol!r}"
+            )
     release_ids = {
         k: v.metadata.source_release_id
         for k, v in loaded_objs.items()
@@ -677,6 +770,21 @@ def build_policy_decision_report(policy_dir: Path) -> tuple[dict[str, Any], str]
     }
     if len(set(release_ids.values())) > 1:
         cp_issues.append(f"source_release_id mismatch across policies: {release_ids}")
+    if expected_release_id:
+        for k, rid in release_ids.items():
+            if str(rid) != str(expected_release_id):
+                cp_issues.append(
+                    f"policy '{k}' source_release_id={rid!r} does not match current Dataset v1 release {expected_release_id!r}"
+                )
+    if expected_schema_version:
+        for k, v in loaded_objs.items():
+            if k == "cross_target_experiment_policy" and not v.enabled:
+                continue
+            sv = v.metadata.dataset_schema_version
+            if sv and str(sv) != str(expected_schema_version):
+                cp_issues.append(
+                    f"policy '{k}' dataset_schema_version={sv!r} does not match current Dataset v1 schema {expected_schema_version!r}"
+                )
     if cp_issues:
         summary["all_required_approved"] = False
         summary["cross_policy_issues"] = cp_issues

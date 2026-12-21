@@ -154,6 +154,82 @@ def select_oof_threshold(
     return round(best_t, 4)
 
 
+def compute_nested_oof_threshold_metrics(
+    target_df: pd.DataFrame,
+    method: str = "max_f1",
+    n_groups: int | None = None,
+    eligible_hours: float | None = None,
+    fold_col: str = "development_fold",
+) -> dict[str, Any]:
+    """Compute binary target metrics with nested out-of-fold threshold selection.
+
+    Avoids evaluating precision/recall/F1/specificity at a threshold fit on the same OOF rows:
+    for each held-out fold `f`, fits threshold `th_f` strictly on `fold != f` and evaluates on `fold == f`.
+    Also returns `deployment_threshold` (fit on all dev OOF rows for permit freezing, NOT used for eval).
+    """
+    if "split_roles" in target_df.columns:
+        assert_locked_test_excluded(target_df["split_roles"], "compute_nested_oof_threshold_metrics")
+    if "split_role" in target_df.columns:
+        assert_locked_test_excluded(target_df["split_role"], "compute_nested_oof_threshold_metrics")
+
+    y_all = target_df["y"].to_numpy(dtype=np.int64)
+    p_all = target_df["prob"].to_numpy(dtype=np.float64)
+    deploy_th = select_oof_threshold(y_all, p_all, split_roles=target_df.get("split_role"), method=method)
+
+    base = compute_binary_target_metrics(
+        y_all,
+        p_all,
+        threshold=deploy_th,
+        n_groups=n_groups,
+        eligible_hours=eligible_hours,
+    )
+    folds = sorted(int(f) for f in target_df[fold_col].unique()) if fold_col in target_df.columns else []
+    if len(folds) < 2 or base["status"] != "ok":
+        return {
+            **base,
+            "threshold_eval_mode": "fallback_insufficient_folds",
+            "threshold_method": method,
+            "deployment_threshold": deploy_th,
+            "nested_oof_thresholds_by_fold": {},
+        }
+
+    nested_preds = np.zeros_like(y_all, dtype=np.int64)
+    nested_ths: dict[str, float] = {}
+    fold_vals = target_df[fold_col].to_numpy(dtype=np.int64)
+    for f in folds:
+        val_m = fold_vals == f
+        tr_m = ~val_m
+        th_f = select_oof_threshold(
+            y_all[tr_m],
+            p_all[tr_m],
+            split_roles=target_df.loc[tr_m, "split_role"] if "split_role" in target_df.columns else None,
+            method=method,
+        )
+        nested_ths[str(f)] = th_f
+        nested_preds[val_m] = (p_all[val_m] >= th_f).astype(np.int64)
+
+    tp = int(((nested_preds == 1) & (y_all == 1)).sum())
+    fp = int(((nested_preds == 1) & (y_all == 0)).sum())
+    tn = int(((nested_preds == 0) & (y_all == 0)).sum())
+    fn = int(((nested_preds == 0) & (y_all == 1)).sum())
+    spec = float(tn / (tn + fp)) if (tn + fp) > 0 else 0.0
+    return {
+        **base,
+        "threshold_eval_mode": "nested_out_of_fold",
+        "threshold_method": method,
+        "deployment_threshold": deploy_th,
+        "nested_oof_thresholds_by_fold": nested_ths,
+        "precision": round(float(precision_score(y_all, nested_preds, zero_division=0)), 5),
+        "recall": round(float(recall_score(y_all, nested_preds, zero_division=0)), 5),
+        "f1": round(float(f1_score(y_all, nested_preds, zero_division=0)), 5),
+        "specificity": round(spec, 5),
+        "tp": tp,
+        "fp": fp,
+        "tn": tn,
+        "fn": fn,
+    }
+
+
 def cluster_bootstrap_macro_ap(
     df: pd.DataFrame,
     prob_col: str,
@@ -400,6 +476,8 @@ class FinalLockedTestPermit:
     thresholds_by_target: dict[str, float]
     preregistered_at_utc: str
     owner_confirmed_one_shot: bool = False
+    dataset_release_id: str | None = None
+    dataset_manifest_sha256: str | None = None
 
     def validate(self) -> None:
         if not self.owner_confirmed_one_shot:

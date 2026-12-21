@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 from pathlib import Path
 from typing import Any
 
@@ -21,11 +22,16 @@ from biocase_training.labels.policy import (
 from biocase_training.registry.run_registry import atomic_write_json, sha256_file
 
 
-def verify_all_training_gates(policy_dir: Path) -> dict[str, str]:
+def verify_all_training_gates(
+    policy_dir: Path,
+    expected_release_id: str | None = None,
+    expected_schema_version: str | None = None,
+) -> dict[str, str]:
     """Fail-closed check before ANY real supervised training command executes.
 
-    Validates all required owner decisions, cross-target policy whenever enabled, and cross-policy
-    consistency. Returns dict of policy_name -> SHA-256 digest when approved.
+    Validates all required owner decisions, cross-target policy whenever enabled, cross-policy
+    consistency, and alignment with the active Dataset v1 release when provided.
+    Returns dict of policy_name -> SHA-256 digest when approved.
     """
     lp, lp_sha = load_training_label_policy(policy_dir / "training_label_policy.yaml", require_approved=True)
     cvp, cv_sha = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=True)
@@ -42,19 +48,20 @@ def verify_all_training_gates(policy_dir: Path) -> dict[str, str]:
     }
 
     ct_path = policy_dir / "cross_target_experiment_policy.yaml"
+    ctp_loaded = None
     if lp.allow_cross_target_negatives:
         ct_target = Path(lp.cross_target_policy_path) if lp.cross_target_policy_path else ct_path
         if not ct_target.is_absolute():
             ct_target = policy_dir / ct_target.name if (policy_dir / ct_target.name).exists() else ct_target
-        ctp, ct_sha = load_cross_target_policy(ct_target, require_approved_if_enabled=True)
-        if not ctp.enabled:
+        ctp_loaded, ct_sha = load_cross_target_policy(ct_target, require_approved_if_enabled=True)
+        if not ctp_loaded.enabled:
             raise PolicyBlockedError(
                 "training_label_policy.allow_cross_target_negatives=true requires an enabled & approved cross-target policy."
             )
         digests["cross_target_experiment_policy"] = ct_sha
     elif ct_path.exists():
-        ctp, ct_sha = load_cross_target_policy(ct_path, require_approved_if_enabled=True)
-        if ctp.enabled:
+        ctp_loaded, ct_sha = load_cross_target_policy(ct_path, require_approved_if_enabled=True)
+        if ctp_loaded.enabled:
             digests["cross_target_experiment_policy"] = ct_sha
 
     # Cross-policy consistency checks
@@ -65,8 +72,40 @@ def verify_all_training_gates(policy_dir: Path) -> dict[str, str]:
         "shortcut_policy": shp.metadata.source_release_id,
         "exposure_policy": exp.metadata.source_release_id,
     }
+    if ctp_loaded is not None and ctp_loaded.enabled:
+        rids["cross_target_experiment_policy"] = ctp_loaded.metadata.source_release_id
     if len(set(rids.values())) > 1:
         raise PolicyBlockedError(f"source_release_id mismatch across policies: {rids}")
+    if expected_release_id is not None:
+        bad_rids = {k: v for k, v in rids.items() if str(v) != str(expected_release_id)}
+        if bad_rids:
+            raise PolicyBlockedError(
+                f"Policy source_release_id does not match current Dataset v1 release '{expected_release_id}': {bad_rids}"
+            )
+    if expected_schema_version is not None:
+        pol_objs = [
+            ("training_label_policy", lp),
+            ("development_cv_policy", cvp),
+            ("selection_policy", selp),
+            ("shortcut_policy", shp),
+            ("exposure_policy", exp),
+        ]
+        if ctp_loaded is not None and ctp_loaded.enabled:
+            pol_objs.append(("cross_target_experiment_policy", ctp_loaded))
+        bad_sv = {
+            k: p.metadata.dataset_schema_version
+            for k, p in pol_objs
+            if p.metadata.dataset_schema_version and str(p.metadata.dataset_schema_version) != str(expected_schema_version)
+        }
+        if bad_sv:
+            raise PolicyBlockedError(
+                f"Policy dataset_schema_version does not match current Dataset v1 schema '{expected_schema_version}': {bad_sv}"
+            )
+    if selp.development_protocol != cvp.protocol:
+        raise PolicyBlockedError(
+            f"development_protocol mismatch: selection_policy={selp.development_protocol!r} "
+            f"vs development_cv_policy={cvp.protocol!r}"
+        )
     if (
         selp.shortcut_gate.practical_delta_macro_ap is not None
         and shp.practical_delta_macro_ap is not None
@@ -182,6 +221,8 @@ def save_torch_checkpoint(
         "scheduler_state_dict": scheduler.state_dict() if scheduler is not None else None,
         "sampler_state": sampler_state or {},
         "rng_torch": torch.get_rng_state(),
+        "rng_numpy": np.random.get_state(),
+        "rng_python": random.getstate(),
         "metadata": metadata,
     }
     torch.save(payload, str(tmp_path))
@@ -226,6 +267,8 @@ def load_torch_checkpoint(
     optimizer: Any,
     expected_code_fingerprint: str | None = None,
     expected_data_hash: str | None = None,
+    expected_resume_hash: str | None = None,
+    expected_dataset_manifest_sha256: str | None = None,
     scheduler: Any | None = None,
 ) -> dict[str, Any]:
     """Verify integrity & provenance hashes before resuming latest checkpoint and restoring best_model.pt."""
@@ -248,6 +291,10 @@ def load_torch_checkpoint(
         raise AssertionError("Checkpoint training_code_fingerprint mismatch; refusing unsafe resume.")
     if expected_data_hash and meta.get("data_manifest_hash") != expected_data_hash:
         raise AssertionError("Checkpoint data_manifest_hash mismatch; refusing unsafe resume.")
+    if expected_resume_hash and meta.get("resume_config_hash") != expected_resume_hash:
+        raise AssertionError("Checkpoint resume_config_hash mismatch (preprocessing/policy/hyperparams changed); refusing unsafe resume.")
+    if expected_dataset_manifest_sha256 and meta.get("dataset_manifest_sha256") != expected_dataset_manifest_sha256:
+        raise AssertionError("Checkpoint dataset_manifest_sha256 mismatch; refusing unsafe resume.")
 
     payload = torch.load(str(ckpt_p), map_location="cpu", weights_only=False)
     model.load_state_dict(payload["model_state_dict"])
@@ -256,6 +303,10 @@ def load_torch_checkpoint(
         scheduler.load_state_dict(payload["scheduler_state_dict"])
     if payload.get("rng_torch") is not None:
         torch.set_rng_state(payload["rng_torch"])
+    if payload.get("rng_numpy") is not None:
+        np.random.set_state(payload["rng_numpy"])
+    if payload.get("rng_python") is not None:
+        random.setstate(payload["rng_python"])
 
     best_state_dict = None
     best_epoch = latest.get("best_epoch")
@@ -283,8 +334,17 @@ def load_torch_checkpoint(
     }
 
 
-def require_gate_or_raise(policy_dir: Path, command_name: str) -> dict[str, str]:
+def require_gate_or_raise(
+    policy_dir: Path,
+    command_name: str,
+    expected_release_id: str | None = None,
+    expected_schema_version: str | None = None,
+) -> dict[str, str]:
     try:
-        return verify_all_training_gates(policy_dir)
+        return verify_all_training_gates(
+            policy_dir,
+            expected_release_id=expected_release_id,
+            expected_schema_version=expected_schema_version,
+        )
     except PolicyBlockedError as exc:
         raise PolicyBlockedError(f"Command '{command_name}' blocked by fail-closed policy gate: {exc}") from exc
