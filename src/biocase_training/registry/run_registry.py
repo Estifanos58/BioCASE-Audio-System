@@ -173,9 +173,23 @@ def inspect_runtime(output_dir: Path | None = None) -> dict[str, Any]:
         pass
 
     pkg_versions: dict[str, str | None] = {}
-    for mod_name in ("numpy", "pandas", "pyarrow", "scipy", "sklearn", "soundfile", "soxr", "torch", "tensorflow", "onnxruntime"):
+    for mod_name in (
+        "numpy",
+        "pandas",
+        "pyarrow",
+        "scipy",
+        "sklearn",
+        "soundfile",
+        "soxr",
+        "torch",
+        "librosa",
+        "tensorflow",
+        "onnxruntime",
+        "google.cloud.storage",
+        "boto3",
+    ):
         try:
-            mod = __import__(mod_name)
+            mod = __import__(mod_name, fromlist=["__version__"])
             pkg_versions[mod_name] = str(getattr(mod, "__version__", "installed"))
         except Exception:
             pkg_versions[mod_name] = None

@@ -66,20 +66,32 @@ def build_recording_target_manifest(
         "policy/negative_strata.parquet",
         filters=[("instance_id", "in", instance_ids)],
     )
-    sm = reader.read_table(
-        "facts/source_metadata.parquet",
-        columns=[
-            "instance_id",
-            "recording_id",
-            "folder_category",
-            "source_site",
-            "source_dataset",
-            "raw_source_tag",
-            "also_species",
-            "provenance_conflict_flag",
-            "formal_use_status",
-        ],
-    )
+    # Read optional extra provenance columns when present in the release (never assume synthetic fixtures have all columns).
+    import pyarrow.parquet as pq
+
+    sm_schema_names = {f.name for f in pq.read_schema(reader.release_root / "facts/source_metadata.parquet")}
+    sm_base_cols = [
+        "instance_id",
+        "recording_id",
+        "folder_category",
+        "source_site",
+        "source_dataset",
+        "raw_source_tag",
+        "also_species",
+        "provenance_conflict_flag",
+        "formal_use_status",
+    ]
+    sm_optional_cols = [
+        "source_recording_id",
+        "source_id_verification_status",
+        "provenance_method",
+        "provenance_confidence",
+        "license",
+        "compilation_license",
+        "cross_split_evidence_tier",
+    ]
+    sm_cols = sm_base_cols + [c for c in sm_optional_cols if c in sm_schema_names]
+    sm = reader.read_table("facts/source_metadata.parquet", columns=sm_cols)
     am = reader.read_table(
         "facts/audio_measurements.parquet",
         columns=["instance_id", "decoded_duration_s", "native_sample_rate_hz", "channels", "codec_name", "container_format"],
@@ -239,6 +251,20 @@ def build_recording_target_manifest(
     )
 
     df = annotate_cohorts(df)
+    # Attach explicit recording-source provenance flag (NEVER derived from label_origin!).
+    unknown_tokens = {"", "unknown", "none", "unresolved", "null", "nan"}
+    prov_unknown: list[bool] = []
+    for r in df.itertuples(index=False):
+        site_v = getattr(r, "source_site", None)
+        ds_v = getattr(r, "source_dataset", None)
+        pm_v = getattr(r, "provenance_method", None)
+        site_s = ("" if pd.isna(site_v) else str(site_v)).strip().lower()
+        ds_s = ("" if pd.isna(ds_v) else str(ds_v)).strip().lower()
+        pm_s = ("" if pm_v is None or pd.isna(pm_v) else str(pm_v)).strip().lower()
+        prov_unknown.append(
+            site_s in unknown_tokens or ds_s in unknown_tokens or pm_s in {"unresolved", "unknown"}
+        )
+    df["provenance_is_unknown"] = prov_unknown
     df = df.sort_values(["instance_id", "target_id"]).reset_index(drop=True)
     _assert_unique(df, ["instance_id", "target_id"], "recording_target_manifest")
     return df
@@ -341,6 +367,8 @@ def reconcile_manifest_counts(manifest_df: pd.DataFrame) -> dict[str, Any]:
         "birdnet_exposure_instances": rec_unique["birdnet_exposure"].value_counts().sort_index().to_dict(),
         "canonical_32k_ok_instances": int((rec_unique["canonical_32k_status"] == "ok").sum()),
         "canonical_16k_ok_instances": int((rec_unique["canonical_16k_status"] == "ok").sum()),
+        "unknown_provenance_instances": int(rec_unique["provenance_is_unknown"].sum()) if "provenance_is_unknown" in rec_unique.columns else None,
+        "known_provenance_instances": int((~rec_unique["provenance_is_unknown"]).sum()) if "provenance_is_unknown" in rec_unique.columns else None,
         "possible_overlap_cross_split_instances": int(rec_unique["possible_overlap_cross_split"].sum()),
     }
 

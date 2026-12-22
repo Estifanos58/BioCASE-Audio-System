@@ -130,7 +130,8 @@ def _make_approved_label_policy(**overrides: object) -> TrainingLabelPolicy:
         "per_target_loss_weights": {t: 1.0 for t in DEFAULT_TARGETS},
         "balancing_strategy": "none",
         "incomplete_screen_policy": "exclude",
-        "possible_overlap_exposure_policy": "flag_and_sensitivity",
+        "cross_split_overlap_policy": "flag_and_sensitivity",
+        "pretrained_exposure_policy": "disclose",
         "unknown_provenance_policy": "exclude",
     }
     kw.update(overrides)
@@ -411,7 +412,8 @@ def test_e2e_mil_cv_resume_teacher_oof_distill_export_and_locked_test(tmp_path: 
                 "per_target_loss_weights": {t: 1.0 for t in DEFAULT_TARGETS},
                 "balancing_strategy": "none",
                 "incomplete_screen_policy": "exclude",
-                "possible_overlap_exposure_policy": "flag_and_sensitivity",
+                "cross_split_overlap_policy": "flag_and_sensitivity",
+                "pretrained_exposure_policy": "disclose",
                 "unknown_provenance_policy": "exclude",
             }
         ),
@@ -570,14 +572,14 @@ def test_encoder_benchmark_and_track_d_gate_with_pinned_mock(tmp_path: Path) -> 
             win_meta[iid] = ((f"{iid}_w0", f"{iid}_w1"), (0.0, 1.0), (1.0, 2.0))
             for t in DEFAULT_TARGETS:
                 rows.append((
-                    iid, f"sg_{iid}", f"hg_{iid}", f"sc_{iid}", "train", f, "permitted", "xeno-canto", t,
+                    iid, f"sg_{iid}", f"hg_{iid}", f"sc_{iid}", "train", f, "permitted", "xeno-canto", "xeno-canto", "xeno-canto", t,
                     "1" if is_pos else "0", "1" if is_pos else "0", 1 if is_pos else 0,
                     "dataset_metadata", "weak_recording", False, True, not is_pos,
                     "not_negative" if is_pos else "environment_clean", "", 4.0, False,
                 ))
     mf = pd.DataFrame(rows, columns=[
         "instance_id", "split_group_id", "hard_group_id", "session_cluster_id", "split_role", "development_fold",
-        "formal_use_status", "source_cohort", "target_id", "target_state", "bag_state", "release_loss_mask",
+        "formal_use_status", "source_cohort", "source_site", "source_dataset", "target_id", "target_state", "bag_state", "release_loss_mask",
         "label_origin", "label_strength", "provenance_conflict_flag", "contamination_screen_complete",
         "clean_negative_eligible", "negative_stratum", "concordance_state", "decoded_duration_s", "possible_overlap_cross_split",
     ])
@@ -983,7 +985,8 @@ def test_locked_test_verifies_all_hashes_exact_targets_and_release_level_lock(tm
                 "per_target_loss_weights": {t: 1.0 for t in DEFAULT_TARGETS},
                 "balancing_strategy": "none",
                 "incomplete_screen_policy": "exclude",
-                "possible_overlap_exposure_policy": "flag_and_sensitivity",
+                "cross_split_overlap_policy": "flag_and_sensitivity",
+                "pretrained_exposure_policy": "disclose",
                 "unknown_provenance_policy": "exclude",
             }
         ),
@@ -1248,7 +1251,7 @@ def test_encoder_benchmark_applies_label_policy_and_window_cache_keys(tmp_path: 
             win_meta[iid] = ((f"{iid}_w0", f"{iid}_w1"), (0.0, 1.0), (1.0, 2.0))
             for t in DEFAULT_TARGETS:
                 rows.append((
-                    iid, f"sg_{iid}", f"hg_{iid}", f"sc_{iid}", "train", f, "permitted", "xeno-canto", t,
+                    iid, f"sg_{iid}", f"hg_{iid}", f"sc_{iid}", "train", f, "permitted", "xeno-canto", "xeno-canto", "xeno-canto", t,
                     "1" if is_pos else "0", "1" if is_pos else "0", 1 if is_pos else 0,
                     "dataset_metadata", "weak_recording", False, True, not is_pos,
                     "not_negative" if is_pos else "environment_clean", "", 4.0, False,
@@ -1265,12 +1268,12 @@ def test_encoder_benchmark_applies_label_policy_and_window_cache_keys(tmp_path: 
         win_meta[iid] = ((f"{iid}_w0", f"{iid}_w1"), (0.0, 1.0), (1.0, 2.0))
         for t in DEFAULT_TARGETS:
             rows.append((
-                iid, f"sg_{iid}", f"hg_{iid}", f"sc_{iid}", "train", 0, "permitted", "xeno-canto", t,
+                iid, f"sg_{iid}", f"hg_{iid}", f"sc_{iid}", "train", 0, "permitted", "xeno-canto", "xeno-canto", "xeno-canto", t,
                 ts, bs, rlm, orig, "weak_recording", conf, True, cneg, strat, "", 4.0, False,
             ))
     mf = pd.DataFrame(rows, columns=[
         "instance_id", "split_group_id", "hard_group_id", "session_cluster_id", "split_role", "development_fold",
-        "formal_use_status", "source_cohort", "target_id", "target_state", "bag_state", "release_loss_mask",
+        "formal_use_status", "source_cohort", "source_site", "source_dataset", "target_id", "target_state", "bag_state", "release_loss_mask",
         "label_origin", "label_strength", "provenance_conflict_flag", "contamination_screen_complete",
         "clean_negative_eligible", "negative_stratum", "concordance_state", "decoded_duration_s", "possible_overlap_cross_split",
     ])
@@ -1923,7 +1926,8 @@ def test_phase_6_requires_release_provenance_and_phase_9_rejects_unprovenanced_c
                 "per_target_loss_weights": {t: 1.0 for t in DEFAULT_TARGETS},
                 "balancing_strategy": "none",
                 "incomplete_screen_policy": "exclude",
-                "possible_overlap_exposure_policy": "flag_and_sensitivity",
+                "cross_split_overlap_policy": "flag_and_sensitivity",
+                "pretrained_exposure_policy": "disclose",
                 "unknown_provenance_policy": "exclude",
             }
         ),
@@ -2278,13 +2282,13 @@ def test_policy_fields_enforced_and_release_mismatch_rejected(tmp_path: Path) ->
 
     rows = [
         # Eligible pos
-        ("i1", "red_billed_quelea", "1", "1", 1, "folder_and_source_metadata", "weak", "train", 0, "permitted", True, False, "target_positive", False, False),
+        ("i1", "red_billed_quelea", "1", "1", 1, "folder_and_source_corroborated", "weak", "train", 0, "permitted", True, False, "target_positive", False, False, "xeno-canto", "xeno-canto"),
         # Incomplete screen POSITIVE -> must be masked when incomplete_screen_policy='exclude'
-        ("i2", "red_billed_quelea", "1", "1", 1, "folder_and_source_metadata", "weak", "train", 0, "permitted", False, False, "target_positive", False, False),
-        # Cross-split overlap -> must be masked when possible_overlap_exposure_policy='exclude'
-        ("i3", "red_billed_quelea", "1", "1", 1, "folder_and_source_metadata", "weak", "train", 0, "permitted", True, False, "target_positive", False, True),
-        # Unknown origin -> must be masked when unknown_provenance_policy='exclude'
-        ("i4", "red_billed_quelea", "0", "0", 0, "unknown", "weak", "train", 0, "permitted", True, True, "environment_clean", False, False),
+        ("i2", "red_billed_quelea", "1", "1", 1, "folder_and_source_corroborated", "weak", "train", 0, "permitted", False, False, "target_positive", False, False, "xeno-canto", "xeno-canto"),
+        # Cross-split overlap -> must be masked when cross_split_overlap_policy='exclude'
+        ("i3", "red_billed_quelea", "1", "1", 1, "folder_category", "weak", "train", 0, "permitted", True, False, "target_positive", False, True, "xeno-canto", "xeno-canto"),
+        # Unknown source_site/source_dataset (even with label_origin='source_metadata'!) -> must be masked when unknown_provenance_policy='exclude'
+        ("i4", "red_billed_quelea", "0", "0", 0, "source_metadata", "weak", "train", 0, "permitted", True, True, "environment_clean", False, False, "unknown", "unknown"),
     ]
     df = pd.DataFrame(
         rows,
@@ -2292,14 +2296,15 @@ def test_policy_fields_enforced_and_release_mismatch_rejected(tmp_path: Path) ->
             "instance_id", "target_id", "target_state", "bag_state", "release_loss_mask",
             "label_origin", "label_strength", "split_role", "development_fold", "formal_use_status",
             "contamination_screen_complete", "clean_negative_eligible", "negative_stratum",
-            "provenance_conflict_flag", "possible_overlap_cross_split",
+            "provenance_conflict_flag", "possible_overlap_cross_split", "source_site", "source_dataset",
         ],
     )
     lp_excl = _make_approved_label_policy(
-        positives=PositiveLabelRule(allowed_label_origins=["folder_and_source_metadata", "unknown"], allowed_label_strengths=["weak"], required_release_loss_mask=1),
+        positives=PositiveLabelRule(allowed_label_origins=["folder_and_source_corroborated", "folder_category", "source_metadata"], allowed_label_strengths=["weak"], required_release_loss_mask=1),
         negatives=NegativeLabelRule(allowed_negative_strata=["environment_clean"], authorize_downstream_training_mask_override=True),
         incomplete_screen_policy="exclude",
-        possible_overlap_exposure_policy="exclude",
+        cross_split_overlap_policy="exclude",
+        pretrained_exposure_policy="not_applicable_task_trained",
         unknown_provenance_policy="exclude",
     )
     masked = derive_training_masks(df, lp_excl, held_out_fold=None, role_filter="eval_only")
@@ -2313,7 +2318,10 @@ def test_policy_fields_enforced_and_release_mismatch_rejected(tmp_path: Path) ->
 
     # Unsupported policy enum values fail validation
     assert lp_excl.model_copy(update={"balancing_strategy": "bogus"}).unresolved_decisions()
-    assert lp_excl.model_copy(update={"possible_overlap_exposure_policy": "ignore"}).unresolved_decisions()
+    assert lp_excl.model_copy(update={"cross_split_overlap_policy": "ignore"}).unresolved_decisions()
+    assert lp_excl.model_copy(update={"pretrained_exposure_policy": "ignore"}).unresolved_decisions()
+    with pytest.raises(ValidationError, match="possible_overlap_exposure_policy"):
+        TrainingLabelPolicy.model_validate({"possible_overlap_exposure_policy": "flag_and_sensitivity"})
     assert any("target_ids must contain exactly" in issue for issue in lp_excl.model_copy(update={"target_ids": ["other"]}).unresolved_decisions())
     assert any("positives.join_column must" in issue for issue in lp_excl.model_copy(update={"positives": PositiveLabelRule(join_column="wrong")}).unresolved_decisions())
     with pytest.raises(ValidationError):
@@ -2342,7 +2350,7 @@ def test_policy_fields_enforced_and_release_mismatch_rejected(tmp_path: Path) ->
     pdir = tmp_path / "pols"
     pdir.mkdir()
     meta = {"version": "1.0", "owner_approved": True, "approved_by": "o", "approval_date": "2026-12-21", "source_release_id": "rel_A", "dataset_schema_version": "1.4", "rationale": "t"}
-    (pdir / "training_label_policy.yaml").write_text(yaml.safe_dump({"metadata": meta, "allowed_formal_use_statuses": ["permitted"], "allowed_development_roles": ["train", "validation"], "positives": {"allowed_label_origins": ["folder_and_source_metadata"], "allowed_label_strengths": ["weak"]}, "negatives": {"allowed_negative_strata": ["environment_clean"], "authorize_downstream_training_mask_override": True}, "per_target_loss_weights": {t: 1.0 for t in DEFAULT_TARGETS}, "balancing_strategy": "inverse_frequency", "incomplete_screen_policy": "exclude", "possible_overlap_exposure_policy": "exclude", "unknown_provenance_policy": "exclude"}), encoding="utf-8")
+    (pdir / "training_label_policy.yaml").write_text(yaml.safe_dump({"metadata": meta, "allowed_formal_use_statuses": ["permitted"], "allowed_development_roles": ["train", "validation"], "positives": {"allowed_label_origins": ["folder_and_source_corroborated"], "allowed_label_strengths": ["weak"]}, "negatives": {"allowed_negative_strata": ["environment_clean"], "authorize_downstream_training_mask_override": True}, "per_target_loss_weights": {t: 1.0 for t in DEFAULT_TARGETS}, "balancing_strategy": "inverse_frequency", "incomplete_screen_policy": "exclude", "cross_split_overlap_policy": "exclude", "pretrained_exposure_policy": "disclose", "unknown_provenance_policy": "exclude"}), encoding="utf-8")
     (pdir / "development_cv_policy.yaml").write_text(yaml.safe_dump({"metadata": meta, "protocol": "option_a_five_fold_combined_train_validation", "validation_role_is_untouched_holdout": False, "minimum_positive_groups_per_target_fold": 1, "minimum_negative_groups_per_target_fold": 1, "minimum_positive_hours_per_target_fold": 0.01, "minimum_negative_hours_per_target_fold": 0.01}), encoding="utf-8")
     (pdir / "selection_policy.yaml").write_text(yaml.safe_dump({"metadata": meta, "development_protocol": "option_a_five_fold_combined_train_validation", "shortcut_gate": {"practical_delta_macro_ap": 0.05}, "minimum_support": {"per_target_per_fold_positive_groups": 1, "per_target_per_fold_negative_groups": 1, "per_target_per_cohort_both_classes": 1}, "finalist_seeds": 1, "threshold_method": "max_f1", "calibration_method": "none", "tie_breaking_rules": ["smaller_model"]}), encoding="utf-8")
     (pdir / "shortcut_policy.yaml").write_text(yaml.safe_dump({"metadata": meta, "practical_delta_macro_ap": 0.05, "disqualifying_outcomes": ["shortcut_gate_failed"]}), encoding="utf-8")

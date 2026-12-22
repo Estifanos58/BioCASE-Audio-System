@@ -1,0 +1,102 @@
+{
+  "run_id": "phase1_20261222T114848Z",
+  "experiment_id": "phase_1_manifest_reconciliation",
+  "phase": "1",
+  "status": "completed",
+  "created_at_utc": "2026-12-22T11:54:25.869130+00:00",
+  "git_commit": "859eab62710fc897a61d14dda27d6eecd0624ce0",
+  "git_dirty": true,
+  "training_code_fingerprint": "5d248791f79e1a51",
+  "dataset_release_id": "run_20261220T071549Z",
+  "dataset_manifest_sha256": "bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f",
+  "dataset_schema_version": "1.4",
+  "input_manifest_hashes": {
+    "policy/target_labels.parquet": "545b98b82b10a64ec65cb533f38e48ad814c84bcd9c00dd09e463931758b81d3",
+    "policy/split_assignments.parquet": "19c9caaa03c1d8193b762509ebb1e74d94db05848c3626975ae89ae3d244e0d6",
+    "policy/split_groups.parquet": "6a9cfc0fafa03bdee64b62a8ca3dde6e2ea8cc91a7112e5b55c01a5edb27e4c6",
+    "policy/negative_strata.parquet": "f225d8be1081b6d3d894a32bb603b76e97fe9d46444ef8df297d214fda1d8093",
+    "policy/window_eligibility.parquet": "32d6475c6368729b3fd348e3f76413ecb4d7bf320bc7e526d4764d3bd8b148fb",
+    "policy/evaluation_window_index.parquet": "b83e0a255efdfa9de8b922eac1b9756eb52966c6dc1a39797c219993099aecd0",
+    "policy/window_target_labels.parquet": "1ee23e4098f1f97628c114a8b350d2161c98e4c23968d9c3c8b56d98741e4f10",
+    "policy/silver_window_labels.parquet": "18125e9aab9d4781f3ccbc623e16218d28b01f87924071e902dfde697b620f6c",
+    "derived/augmentation_pool_manifest.parquet": "3e8ea57ffac71bbecf1aad7498847f1f581e7583ac5dfc4a9ece8f63e01186ff",
+    "facts/canonical_audio_manifest.parquet": "c1101733d7044181a08af8a37131c7c3381a2800c2844fae6ef31b27f09c72c5",
+    "facts/group_links.parquet": "47b0efea6b8be46f4938a70c1285ff06ab5a4576028c4fa428c1a5e73634d142",
+    "facts/cross_split_candidates.parquet": "857e3f51d78e70c9cdbf8656d038a62415c1f1cfdc7cc607a9d6821fc446eed0",
+    "facts/source_metadata.parquet": "c53965e7c5cc28cef4de01b5da8f1e764cffcf27fc371a89bf3f9ab2ca362c71",
+    "facts/model_concordance.parquet": "8a0ab7da8227aefe5b45e8c27914f87a260f5261f415064ca22a27ea579889a3",
+    "facts/model_screen_summary.parquet": "321eb23753adae433e49e4491e6c6d5938d7a7ade14a78b60ed6babc59b58805",
+    "facts/shortcut_features.parquet": "f2afcafe01f3f1a925992e47bae8e6448ce2ce4600420313f69c3f36ccc53395",
+    "facts/audio_measurements.parquet": "bc6b7ee4901d937b47533ee4c701c90dc625c2a54b6cab35989f4a3935c6aad5",
+    "facts/decode_results.parquet": "f1dbc7be4382bce3f2513a6796f9d0ca516e195bd5d4293396465270912360e4",
+    "facts/signal_health.parquet": "4ef853a416b5111f044a033ce1d7d5bf8b12431149d2f853fa281097316d055d"
+  },
+  "policy_versions_and_hashes": {},
+  "split_fold_protocol": "audit_frozen_stage6_five_fold",
+  "candidate_overlap_exclusions": {},
+  "target_order": [
+    "red_billed_quelea",
+    "village_weaver",
+    "common_bulbul"
+  ],
+  "label_mask_semantics": {
+    "unknown_is_not_negative": true,
+    "cross_target_negatives_enabled": false
+  },
+  "model_family": "none",
+  "architecture": "none",
+  "pretrained_checkpoint": {},
+  "cohort_exposure_matrix": {},
+  "preprocessing_config": {},
+  "augmentation_config": {},
+  "fold_augmentation_pool_hashes": {
+    "0": "c16331d640008bea24f72cbfdb4d711cfbfcf8ef8b992d956cf21662d38738a6",
+    "1": "e9baa1fb52b0b347197c7017cd5560a7f5fb6dd8011e90eb4e4b22f1f11c6ba6",
+    "2": "23803e65e072902fa8fea464bc9d938c7587d1fd567212a9e5ef0dee0b71ed1b",
+    "3": "d1df9772ae4d13f98dd50250897ebed66fbabaafd3ed16d22e547d0a4f8334f2",
+    "4": "7446821d71cfa8803f1a709d2849463d836b6295ae0c4535c3e5bdaecb970435"
+  },
+  "training_hyperparameters": {},
+  "runtime_environment": {
+    "timestamp_utc": "2026-12-22T11:54:25.654576+00:00",
+    "is_kaggle": false,
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.14.7",
+    "cpu_count": 4,
+    "ram_total_gb": 7.88,
+    "ram_available_gb": 0.46,
+    "disk_free_gb": 54.66,
+    "gpu": {
+      "available": false,
+      "backend": null,
+      "devices": []
+    },
+    "packages": {
+      "numpy": "2.5.5",
+      "pandas": "3.1.1",
+      "pyarrow": "26.0.1",
+      "scipy": "1.18.1",
+      "sklearn": "1.9.1",
+      "soundfile": "0.14.0",
+      "soxr": "1.1.0",
+      "torch": "2.15.0+cpu",
+      "librosa": "1.0.1",
+      "tensorflow": "2.22.0-rc1",
+      "onnxruntime": null,
+      "google.cloud.storage": "3.17.1",
+      "boto3": null
+    }
+  },
+  "checkpoint_hashes": {},
+  "oof_prediction_hashes": {},
+  "output_artifact_hashes": {
+    "phase_1_manifest_reconciliation.json": "f0fc9ce482e9a5d29756fa173df95fbf00b107085cc5d5094c744bd862b0be90"
+  },
+  "metrics": {
+    "unique_instances": 4612,
+    "union_formal_clean_neg_hours": 7.6714
+  },
+  "confidence_intervals": {},
+  "exclusions": {},
+  "warnings": []
+}

@@ -1,12 +1,16 @@
-# BioCASE Shortcut Acceptance & Diagnostic Policy (Master Plan Section 9.6)
+# BioCASE Shortcut Evaluation Policy (Proposed Evidence-Backed Configuration)
+# Human approval metadata MUST remain unset/false until the project owner signs off.
 
 metadata:
-  version: null
+  version: "1.0.0-proposed"
   owner_approved: false
   approved_by: null
   approval_date: null
-  rationale: null
-  source_release_id: null
+  rationale: >-
+    Matches selection_policy.yaml practical_delta_macro_ap=0.02, enforces mandatory within-cohort
+    (xeno-canto) shortcut checks, and disqualifies pooled shortcut failures, within-cohort shortcut
+    failures, and insufficient dual-class cohort support.
+  source_release_id: "run_20261220T071549Z"
   dataset_schema_version: "1.4"
 
 metadata_duration_categorical_cols:
@@ -39,6 +43,9 @@ inactive_audio_ltas_cols:
   - low_act_centroid_hz
   - low_act_flatness
 
-practical_delta_macro_ap: null # Owner must set after Phase 1.5.
+practical_delta_macro_ap: 0.02
 require_within_cohort_check: true
-disqualifying_outcomes: []
+disqualifying_outcomes:
+  - shortcut_gate_failed
+  - within_cohort_shortcut_failed
+  - insufficient_cohort_support

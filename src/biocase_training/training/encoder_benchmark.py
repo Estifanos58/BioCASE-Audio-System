@@ -84,6 +84,11 @@ def run_frozen_encoder_benchmark(
     }
     if invalid_exposures:
         raise PolicyBlockedError(f"Model exposure declaration contains labels not allowed by policy: {invalid_exposures}.")
+    if label_policy.pretrained_exposure_policy == "not_applicable_task_trained":
+        raise PolicyBlockedError(
+            "Encoder benchmark blocked: training_label_policy.pretrained_exposure_policy cannot be "
+            "'not_applicable_task_trained' for a pretrained encoder benchmark."
+        )
     if entry.role == "optional_transformer":
         if optional_transformer_gate is None:
             raise ModelContractError("Track D optional transformer benchmark requires OptionalTransformerGate.")
@@ -93,8 +98,14 @@ def run_frozen_encoder_benchmark(
     cache = FingerprintedFeatureCache(cache_dir)
     preprocess_fp = f"{entry.model_name}_{entry.version}_{entry.sample_rate_hz}_{entry.segment_length_s}"
 
-    # Apply the EXACT approved training-label policy (no raw target_state/clean_negative_eligible shortcuts!)
-    masked = derive_training_masks(manifest_df, label_policy, held_out_fold=None, role_filter="eval_only")
+    # Apply the EXACT approved training-label policy INCLUDING the model/cohort exposure matrix!
+    masked = derive_training_masks(
+        manifest_df,
+        label_policy,
+        held_out_fold=None,
+        role_filter="eval_only",
+        model_cohort_exposure=dict(exposures),
+    )
     allowed_roles = set(label_policy.allowed_development_roles) - set(label_policy.forbidden_roles) - {"locked_test", "excluded"}
     dev = masked[masked["split_role"].isin(allowed_roles)].copy()
     assert_locked_test_excluded(dev["split_role"], f"encoder_benchmark:{entry.model_name}")
@@ -311,6 +322,12 @@ def run_frozen_encoder_benchmark(
         "checkpoint_sha256": entry.checkpoint_sha256,
         "license_name": entry.license_name,
         "cohort_exposure": entry.cohort_exposure,
+        "pretrained_exposure_policy_applied": str(label_policy.pretrained_exposure_policy),
+        "exposure_status_row_counts": {
+            str(k): int(v) for k, v in dev["pretrained_exposure_status"].value_counts().sort_index().items()
+        }
+        if "pretrained_exposure_status" in dev.columns
+        else {},
         "instances_evaluated": len(rec_ids),
         "instances_skipped": len(skipped_ids),
         "common_subset_filtered": common_eligible_ids is not None,

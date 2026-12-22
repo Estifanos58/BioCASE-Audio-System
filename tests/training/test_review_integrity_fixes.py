@@ -95,7 +95,8 @@ def _make_approved_label_policy(release_id: str = "rel_test") -> TrainingLabelPo
         per_target_loss_weights={t: 1.0 for t in DEFAULT_TARGETS},
         balancing_strategy="none",
         incomplete_screen_policy="exclude",
-        possible_overlap_exposure_policy="flag_and_sensitivity",
+        cross_split_overlap_policy="flag_and_sensitivity",
+        pretrained_exposure_policy="disclose",
         unknown_provenance_policy="exclude",
     )
 
@@ -254,7 +255,8 @@ def _write_test_policies(policy_dir: Path, release_id: str, schema_version: str 
                 "per_target_loss_weights": {t: 1.0 for t in DEFAULT_TARGETS},
                 "balancing_strategy": "none",
                 "incomplete_screen_policy": "exclude",
-                "possible_overlap_exposure_policy": "flag_and_sensitivity",
+                "cross_split_overlap_policy": "flag_and_sensitivity",
+                "pretrained_exposure_policy": "disclose",
                 "unknown_provenance_policy": "exclude",
             }
         ),
@@ -1026,13 +1028,13 @@ def test_zero_shot_encoder_benchmark_uses_independent_nested_thresholds(tmp_path
         for t in DEFAULT_TARGETS:
             rows.append((
                 iid, f"sg_{iid}", f"hg_{iid}", f"sc_{iid}", "train" if fold == 0 else "validation", fold, "permitted",
-                "xeno-canto", t, "1" if y_val else "0", "1" if y_val else "0", y_val,
+                "xeno-canto", "xeno-canto", "xeno-canto", t, "1" if y_val else "0", "1" if y_val else "0", y_val,
                 "folder_and_source_metadata", "weak", False, True, y_val == 0,
                 "target_positive" if y_val else "environment_clean", "", 2.0, False,
             ))
     mf = pd.DataFrame(rows, columns=[
         "instance_id", "split_group_id", "hard_group_id", "session_cluster_id", "split_role", "development_fold",
-        "formal_use_status", "source_cohort", "target_id", "target_state", "bag_state", "release_loss_mask",
+        "formal_use_status", "source_cohort", "source_site", "source_dataset", "target_id", "target_state", "bag_state", "release_loss_mask",
         "label_origin", "label_strength", "provenance_conflict_flag", "contamination_screen_complete",
         "clean_negative_eligible", "negative_stratum", "concordance_state", "decoded_duration_s", "possible_overlap_cross_split",
     ])

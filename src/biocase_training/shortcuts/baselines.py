@@ -100,7 +100,9 @@ def run_task_matched_shortcut_baseline(
     df = df.merge(sf_sub, on="instance_id", how="left", validate="many_to_one")
     df = df[df["_low_act_avail"].fillna(False)].copy()
 
-    # Keep only authorized recording-level positives and Stage 9 clean negatives (unknowns strictly excluded!)
+    # Keep only authorized recording-level positives and Stage 9 clean negatives (unknowns & screen_incomplete excluded!)
+    if "contamination_screen_complete" in df.columns:
+        df = df[df["contamination_screen_complete"].astype(bool)].copy()
     is_pos = df["target_state"] == "1"
     is_cneg = (df["bag_state"] == "0") & df["clean_negative_eligible"]
     sup = df[is_pos | is_cneg].copy()
@@ -245,6 +247,8 @@ def build_phase_1_5_data_adequacy_report(
     approved_label_policy: bool = False,
     all_required_policies_approved: bool = False,
     policy_unresolved_count: int = 0,
+    phase_4_policies_approved: bool | None = None,
+    phase_4_policy_unresolved_count: int | None = None,
     min_pos_groups_per_fold: int | None = None,
     min_neg_groups_per_fold: int | None = None,
     min_pos_hours_per_fold: float | None = None,
@@ -252,6 +256,9 @@ def build_phase_1_5_data_adequacy_report(
     ablation_summaries: dict[str, dict[str, Any]] | None = None,
     dataset_manifest_sha256: str = "",
     policy_hashes: dict[str, str] | None = None,
+    exclude_incomplete_screen: bool = True,
+    exclude_unknown_provenance: bool = False,
+    exclude_cross_split_overlap: bool = False,
 ) -> tuple[dict[str, Any], str]:
     """Generate Phase 1.5 data adequacy, per-fold support, cohort, Perch 5s, and 16k vs 32k audit."""
     dev = manifest_df[
@@ -259,14 +266,26 @@ def build_phase_1_5_data_adequacy_report(
     ].copy()
     assert_locked_test_excluded(dev["split_role"], "phase_1_5_data_adequacy")
 
+    # Align fold-support accounting strictly with label-policy eligibility rules
+    dev_for_support = dev.copy()
+    excluded_screen_incomplete_rows = 0
+    if exclude_incomplete_screen and "contamination_screen_complete" in dev_for_support.columns:
+        inc_mask = ~dev_for_support["contamination_screen_complete"].astype(bool)
+        excluded_screen_incomplete_rows = int(inc_mask.sum())
+        dev_for_support = dev_for_support[~inc_mask].copy()
+    if exclude_unknown_provenance and "provenance_is_unknown" in dev_for_support.columns:
+        dev_for_support = dev_for_support[~dev_for_support["provenance_is_unknown"].astype(bool)].copy()
+    if exclude_cross_split_overlap and "possible_overlap_cross_split" in dev_for_support.columns:
+        dev_for_support = dev_for_support[~dev_for_support["possible_overlap_cross_split"].astype(bool)].copy()
+
     neg_budget = compute_negative_duration_budget(manifest_df)
     cohort_ct = compute_cohort_label_crosstab(dev)
     win_el = reader.read_table("policy/window_eligibility.parquet")
     perch_cov = summarize_perch_5s_coverage(win_el, manifest_df)
 
-    # Per target x development_fold support table
+    # Per target x development_fold support table (policy-filtered)
     fold_rows: list[dict[str, Any]] = []
-    for (tid, fold), g in dev.groupby(["target_id", "development_fold"], sort=True):
+    for (tid, fold), g in dev_for_support.groupby(["target_id", "development_fold"], sort=True):
         pos = g[g["target_state"] == "1"]
         cneg = g[(g["bag_state"] == "0") & g["clean_negative_eligible"]]
         pos_g = int(pos["split_group_id"].nunique())
@@ -328,24 +347,38 @@ def build_phase_1_5_data_adequacy_report(
         if min_neg_hours_per_fold is not None and r["clean_neg_hours"] < float(min_neg_hours_per_fold):
             support_failures.append(f"{r['target_id']} f{r['development_fold']}: neg_hours={r['clean_neg_hours']}<{min_neg_hours_per_fold}")
 
+    eff_p4_approved = bool(all_required_policies_approved if phase_4_policies_approved is None else phase_4_policies_approved)
+    eff_p4_unresolved = int(policy_unresolved_count if phase_4_policy_unresolved_count is None else phase_4_policy_unresolved_count)
     all_folds_have_both = bool(fold_df["both_classes_present"].all()) if not fold_df.empty else False
-    policies_ready = bool(approved_label_policy and all_required_policies_approved and int(policy_unresolved_count) == 0)
+    policies_ready_p4 = bool(approved_label_policy and eff_p4_approved and eff_p4_unresolved == 0)
+    policies_ready_p5 = bool(approved_label_policy and all_required_policies_approved and int(policy_unresolved_count) == 0)
     if not all_folds_have_both:
         gate_status = "blocked_missing_class_in_fold"
     elif support_failures:
         gate_status = "blocked_below_minimum_fold_support"
-    elif not policies_ready:
+    elif not policies_ready_p4:
         gate_status = "blocked_incomplete_or_unapproved_policies"
     else:
         gate_status = "ready_for_supervised_phase_4"
+    phase_5_ready = bool(gate_status == "ready_for_supervised_phase_4" and policies_ready_p5)
 
     payload: dict[str, Any] = {
         "gate_status": gate_status,
+        "phase_4_ready": bool(gate_status == "ready_for_supervised_phase_4"),
+        "phase_5_pretrained_ready": phase_5_ready,
         "dataset_manifest_sha256": str(dataset_manifest_sha256),
         "policy_hashes": dict(policy_hashes or {}),
         "approved_label_policy": bool(approved_label_policy),
         "all_required_policies_approved": bool(all_required_policies_approved),
+        "phase_4_policies_approved": eff_p4_approved,
         "policy_unresolved_count": int(policy_unresolved_count),
+        "phase_4_policy_unresolved_count": eff_p4_unresolved,
+        "support_filter_applied": {
+            "exclude_incomplete_screen": bool(exclude_incomplete_screen),
+            "exclude_unknown_provenance": bool(exclude_unknown_provenance),
+            "exclude_cross_split_overlap": bool(exclude_cross_split_overlap),
+            "excluded_screen_incomplete_rows": excluded_screen_incomplete_rows,
+        },
         "support_failures": support_failures,
         "all_target_folds_have_both_classes": all_folds_have_both,
         "cross_target_clean_negative_rows": ct_clean,
@@ -375,7 +408,9 @@ def build_phase_1_5_data_adequacy_report(
         "# BioCASE Phase 1.5 — Data Adequacy, Fold Support & Shortcut Baseline Report",
         "",
         f"- **Gate Status:** `{gate_status}`",
-        f"- **Label Policy Approved:** `{approved_label_policy}` | **All Required Policies Approved:** `{all_required_policies_approved}` (unresolved=`{policy_unresolved_count}`)",
+        f"- **Phase 4 Ready:** `{payload['phase_4_ready']}` | **Phase 5 Pretrained Ready:** `{payload['phase_5_pretrained_ready']}`",
+        f"- **Label Policy Approved:** `{approved_label_policy}` | **Phase 4 Policies Approved:** `{eff_p4_approved}` (unresolved=`{eff_p4_unresolved}`) | **All Policies Approved (incl. Phase 5 checkpoints):** `{all_required_policies_approved}` (unresolved=`{policy_unresolved_count}`)",
+        f"- **Support Filter:** `exclude_incomplete_screen={exclude_incomplete_screen}` (`excluded_rows={excluded_screen_incomplete_rows}`), `exclude_unknown_provenance={exclude_unknown_provenance}`, `exclude_cross_split_overlap={exclude_cross_split_overlap}`",
         f"- **Locked Test Excluded From All Diagnostics:** `True`",
         f"- **All Target x Fold Have Both Classes:** `{all_folds_have_both}` | **Support Threshold Failures:** `{len(support_failures)}`",
         f"- **Clean Cross-Target Negative Rows (Stage 9):** `{ct_clean}` (3-way species exclusivity NOT supported without separate owner policy)",

@@ -8,6 +8,7 @@ import os
 import socket
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 import numpy as np
 import pandas as pd
@@ -63,6 +64,153 @@ def _fsync_dir_best_effort(dir_path: Path) -> None:
         pass
     finally:
         os.close(fd)
+
+
+def _is_kaggle_runtime() -> bool:
+    return bool(os.environ.get("KAGGLE_KERNEL_RUN_TYPE") or Path("/kaggle/working").exists())
+
+
+def _resolve_shared_lock_spec(
+    shared_lock_uri: str | None,
+    dataset_manifest_sha256: str,
+) -> tuple[str, str, str] | None:
+    """Parse and validate a shared persistent lock URI BEFORE touching locked-test labels.
+
+    Supported schemes:
+    - `file:///abs/path/to/shared_lock_dir` (or plain absolute/existing local path on a shared mount)
+    - `gs://bucket/optional/prefix` (atomic create via `if_generation_match=0`)
+    - `s3://bucket/optional/prefix` (atomic create via `IfNoneMatch="*"`)
+
+    Returns `(scheme, normalized_uri, object_or_file_key)` or `None` when no shared lock URI is configured.
+    Raises `LockedTestGuardError` fail-closed on malformed URI or unavailable backend.
+    """
+    raw = str(shared_lock_uri or os.environ.get("BIOCASE_SHARED_LOCK_URI") or "").strip()
+    if not raw:
+        return None
+    lock_name = f"locked_test_executed_{dataset_manifest_sha256[:24]}.json"
+    parsed = urlparse(raw)
+    if parsed.scheme in {"gs", "s3"}:
+        bucket = parsed.netloc.strip()
+        if not bucket:
+            raise LockedTestGuardError(f"Invalid shared lock URI (missing bucket): {raw!r}.")
+        prefix = parsed.path.strip("/")
+        key = f"{prefix}/{lock_name}" if prefix else lock_name
+        return parsed.scheme, f"{parsed.scheme}://{bucket}/{key}", key
+    if parsed.scheme == "file":
+        path_str = parsed.path
+        if parsed.netloc:
+            path_str = f"//{parsed.netloc}{path_str}"
+        if os.name == "nt" and len(path_str) >= 3 and path_str[0] == "/" and path_str[2] == ":":
+            path_str = path_str[1:]
+        dir_p = Path(path_str)
+    elif parsed.scheme == "":
+        dir_p = Path(raw)
+    elif len(parsed.scheme) == 1 and os.name == "nt":
+        # Windows drive-letter path (e.g. D:\shared\locks)
+        dir_p = Path(raw)
+    else:
+        raise LockedTestGuardError(
+            f"Unsupported shared lock URI scheme '{parsed.scheme}' in {raw!r}. "
+            "Supported schemes: 'file://', 'gs://', 's3://'."
+        )
+    if not dir_p.exists() or not dir_p.is_dir():
+        raise LockedTestGuardError(
+            f"Shared persistent lock directory does not exist or is not a directory: '{dir_p}'. "
+            "Refusing to fall back silently to host-local locking."
+        )
+    target = (dir_p.resolve() / lock_name)
+    return "file", str(target), str(target)
+
+
+def _atomic_create_shared_lock(spec: tuple[str, str, str], payload: dict[str, Any]) -> None:
+    """Atomically reserve a shared persistent lock across machines/sessions (fail closed)."""
+    scheme, uri, key = spec
+    data = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    if scheme == "file":
+        _atomic_create_lockfile(Path(key), payload)
+        return
+    parsed = urlparse(uri)
+    bucket_name = parsed.netloc
+    if scheme == "gs":
+        try:
+            from google.cloud import storage  # type: ignore
+            from google.api_core.exceptions import PreconditionFailed  # type: ignore
+        except ImportError as exc:
+            raise LockedTestGuardError(
+                "Shared GCS lock requires 'google-cloud-storage' (install `.[cloud-lock]`). Fail-closed."
+            ) from exc
+        try:
+            client = storage.Client()
+            blob = client.bucket(bucket_name).blob(key)
+            blob.upload_from_string(data, content_type="application/json", if_generation_match=0)
+        except PreconditionFailed as exc:
+            raise LockedTestGuardError(
+                f"Shared one-shot locked-test lock already exists at {uri}. Re-execution is strictly forbidden."
+            ) from exc
+        except Exception as exc:
+            raise LockedTestGuardError(
+                f"Shared GCS lock unavailable at {uri}: {exc}. Refusing to fall back to local lock."
+            ) from exc
+        return
+    if scheme == "s3":
+        try:
+            import boto3  # type: ignore
+            from botocore.exceptions import ClientError  # type: ignore
+        except ImportError as exc:
+            raise LockedTestGuardError(
+                "Shared S3 lock requires 'boto3' (install `.[cloud-lock]`). Fail-closed."
+            ) from exc
+        try:
+            s3 = boto3.client("s3")
+            s3.put_object(
+                Bucket=bucket_name,
+                Key=key,
+                Body=data,
+                ContentType="application/json",
+                IfNoneMatch="*",
+            )
+        except ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            if code in {"PreconditionFailed", "412"}:
+                raise LockedTestGuardError(
+                    f"Shared one-shot locked-test lock already exists at {uri}. Re-execution is strictly forbidden."
+                ) from exc
+            raise LockedTestGuardError(
+                f"Shared S3 lock unavailable at {uri}: {exc}. Refusing to fall back to local lock."
+            ) from exc
+        except Exception as exc:
+            raise LockedTestGuardError(
+                f"Shared S3 lock unavailable at {uri}: {exc}. Refusing to fall back to local lock."
+            ) from exc
+        return
+    raise LockedTestGuardError(f"Unsupported shared lock scheme: {scheme!r}.")
+
+
+def _update_shared_lock_status(spec: tuple[str, str, str], payload: dict[str, Any]) -> None:
+    """Persist final status (`completed` / `failed_after_access`) to an already-acquired shared lock."""
+    scheme, uri, key = spec
+    data = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    if scheme == "file":
+        p = Path(key)
+        atomic_write_json(p, payload)
+        _fsync_dir_best_effort(p.parent)
+        return
+    parsed = urlparse(uri)
+    bucket_name = parsed.netloc
+    if scheme == "gs":
+        from google.cloud import storage  # type: ignore
+
+        client = storage.Client()
+        blob = client.bucket(bucket_name).blob(key)
+        blob.upload_from_string(data, content_type="application/json")
+        return
+    if scheme == "s3":
+        import boto3  # type: ignore
+
+        s3 = boto3.client("s3")
+        s3.put_object(Bucket=bucket_name, Key=key, Body=data, ContentType="application/json")
+        return
+    raise LockedTestGuardError(f"Unsupported shared lock scheme: {scheme!r}.")
 
 
 def _default_release_lock_path(dataset_manifest_sha256: str) -> Path:
@@ -413,17 +561,20 @@ def run_one_shot_locked_test_evaluation(
     checkpoint_inference_fn: Callable[[], pd.DataFrame] | None = None,
     predictions_file_path: Path | None = None,
     predictions_provenance_path: Path | None = None,
+    shared_lock_uri: str | None = None,
+    require_shared_lock: bool | None = None,
 ) -> dict[str, Any]:
     """Execute the single pre-registered report-only locked-test evaluation (Master Plan Section 9.9).
 
     Strict sequencing:
     1. Validate permit, approved policy gates, release match, checkpoint/preprocessing/code hashes,
-       and prediction binding (or inference hook) WITHOUT reading locked-test labels.
-    2. Atomically acquire the non-overridable local release-level lock (`O_CREAT | O_EXCL`).
+       shared-lock configuration, and prediction binding (or inference hook) WITHOUT reading locked-test labels.
+    2. Atomically acquire the shared persistent lock (when configured/required) and then local release-level
+       lock (`O_CREAT | O_EXCL`). In ephemeral Kaggle runtimes, missing shared lock fails closed by default.
     3. ONLY AFTER lock acquisition, optionally run checkpoint inference, read locked-test labels
        and apply the exact approved TrainingLabelPolicy eligibility contract via `derive_training_masks`,
        reject foreign IDs, and enforce exact 1:1 coverage.
-    4. Run evaluation and persist outputs; ANY failure after step 2 leaves the lock occupied permanently.
+    4. Run evaluation and persist outputs; ANY failure after step 2 leaves locks occupied permanently.
     """
     computed_pp_fp = verify_permit_against_artifacts(
         permit=permit,
@@ -454,10 +605,13 @@ def run_one_shot_locked_test_evaluation(
     approved_policy_hashes: dict[str, str] | None = None
     from biocase_training.training.trainer import verify_all_training_gates
 
+    req_pt = str(permit.model_architecture or "").strip().lower() not in {"crnn_mil", "dscnn_student"}
     approved_policy_hashes = verify_all_training_gates(
         policy_dir,
         expected_release_id=dataset_release_id,
         expected_schema_version=dataset_schema_version,
+        phase="phase_10_locked_test",
+        require_pretrained_checkpoint=req_pt,
     )
     if (
         approved_policy_hashes.get("training_label_policy") != sha256_file(label_policy_path)
@@ -525,7 +679,28 @@ def run_one_shot_locked_test_evaluation(
             predictions_file_path=predictions_file_path,
         )
 
-    # Step 2: Atomically acquire the canonical local release-level lock BEFORE any locked-test label access
+    # Step 1b: Resolve and validate shared persistent lock (fail closed if required/configured and unavailable).
+    shared_spec = _resolve_shared_lock_spec(shared_lock_uri, dataset_manifest_sha256)
+    eff_require_shared = _is_kaggle_runtime() if require_shared_lock is None else bool(require_shared_lock)
+    if eff_require_shared and shared_spec is None:
+        raise LockedTestGuardError(
+            "Shared persistent lock is required (e.g. via --shared-lock-uri or BIOCASE_SHARED_LOCK_URI) "
+            "to enforce one-shot locked-test protection across machines and ephemeral Kaggle sessions. Fail-closed."
+        )
+    if shared_spec is not None:
+        eff_lock_scope = f"shared_{shared_spec[0]}"
+        cross_machine_guaranteed = shared_spec[0] in {"gs", "s3"}
+        eff_lock_limitation = (
+            "Centrally enforced atomic object lock across machines and Kaggle sessions."
+            if cross_machine_guaranteed
+            else "Shared filesystem lock; cross-machine atomicity depends on underlying mount supporting O_CREAT|O_EXCL."
+        )
+    else:
+        eff_lock_scope = LOCK_SCOPE
+        cross_machine_guaranteed = False
+        eff_lock_limitation = LOCK_LIMITATION_NOTE
+
+    # Step 2: Atomically acquire shared persistent lock FIRST (if configured), then local release-level lock
     started_at = utc_now_iso()
     reserve_record = {
         "status": "in_progress",
@@ -536,16 +711,21 @@ def run_one_shot_locked_test_evaluation(
         "preprocessing_fingerprint": computed_pp_fp,
         "prediction_source": prediction_source,
         "output_dir": str(output_dir.resolve()),
-        "lock_scope": LOCK_SCOPE,
-        "cross_machine_guaranteed": False,
+        "lock_scope": eff_lock_scope,
+        "shared_lock_uri": shared_spec[1] if shared_spec is not None else None,
+        "cross_machine_guaranteed": cross_machine_guaranteed,
         "host": socket.gethostname(),
         "user": getpass.getuser(),
         "pid": os.getpid(),
-        "limitation": LOCK_LIMITATION_NOTE,
+        "limitation": eff_lock_limitation,
     }
-    _atomic_create_lockfile(release_lock_path, reserve_record)
+    if shared_spec is not None:
+        _atomic_create_shared_lock(shared_spec, reserve_record)
+    release_lock_created = False
     local_lock_created = False
     try:
+        _atomic_create_lockfile(release_lock_path, reserve_record)
+        release_lock_created = True
         _atomic_create_lockfile(local_lock_path, reserve_record)
         local_lock_created = True
 
@@ -620,9 +800,10 @@ def run_one_shot_locked_test_evaluation(
             "dataset_manifest_sha256": dataset_manifest_sha256,
             "release_lock_path": str(release_lock_path),
             "lock_persistence": {
-                "lock_scope": LOCK_SCOPE,
-                "cross_machine_guaranteed": False,
-                "limitation": LOCK_LIMITATION_NOTE,
+                "lock_scope": eff_lock_scope,
+                "shared_lock_uri": shared_spec[1] if shared_spec is not None else None,
+                "cross_machine_guaranteed": cross_machine_guaranteed,
+                "limitation": eff_lock_limitation,
             },
             "coverage": {
                 "eligible_pairs_evaluated": int(len(joined)),
@@ -662,20 +843,28 @@ def run_one_shot_locked_test_evaluation(
             "completed_at_utc": utc_now_iso(),
             "predictions_sha256": payload["predictions_sha256"],
         }
+        if shared_spec is not None:
+            _update_shared_lock_status(shared_spec, final_lock_record)
         atomic_write_json(release_lock_path, final_lock_record)
         atomic_write_json(local_lock_path, final_lock_record)
         _fsync_dir_best_effort(release_lock_path.parent)
         _fsync_dir_best_effort(local_lock_path.parent)
     except BaseException as exc:
-        # Fail-closed: leave both lockfiles permanently occupied so locked_test cannot be retried/cherry-picked.
+        # Fail-closed: leave all acquired locks permanently occupied so locked_test cannot be retried/cherry-picked.
         failed_record = {
             **reserve_record,
             "status": "failed_after_access",
             "failed_at_utc": utc_now_iso(),
             "error": str(exc),
         }
-        atomic_write_json(release_lock_path, failed_record)
-        _fsync_dir_best_effort(release_lock_path.parent)
+        if shared_spec is not None:
+            try:
+                _update_shared_lock_status(shared_spec, failed_record)
+            except Exception:
+                pass
+        if release_lock_created:
+            atomic_write_json(release_lock_path, failed_record)
+            _fsync_dir_best_effort(release_lock_path.parent)
         if local_lock_created:
             atomic_write_json(local_lock_path, failed_record)
             _fsync_dir_best_effort(local_lock_path.parent)
@@ -685,7 +874,7 @@ def run_one_shot_locked_test_evaluation(
         "# BioCASE Phase 10 — Final Locked-Test Evaluation (One-Shot Report-Only)",
         "",
         f"- **Executed At UTC:** `{payload['executed_at_utc']}`",
-        f"- **Release Lock:** `{release_lock_path}` (`scope={LOCK_SCOPE}`, `cross_machine_guaranteed=False`)",
+        f"- **Release Lock:** `{release_lock_path}` (`scope={eff_lock_scope}`, `cross_machine_guaranteed={cross_machine_guaranteed}`)",
         f"- **Eligible Pairs Evaluated:** `{payload['coverage']['eligible_pairs_evaluated']}` (ignored non-eligible locked-test rows: `{payload['coverage']['ignored_non_eligible_locked_test_rows']}`)",
         f"- **Model Checkpoint SHA-256:** `{permit.model_checkpoint_sha256}`",
         f"- **Full-Set Macro-AP:** `{sens['full_set']['macro_average_precision']}` (95% cluster-bootstrap CI: `[{ci.get('macro_ap', {}).get('ci_low')}, {ci.get('macro_ap', {}).get('ci_high')}]`)",
@@ -693,7 +882,7 @@ def run_one_shot_locked_test_evaluation(
         "",
         "## Lock Persistence Limitation",
         "",
-        f"- {LOCK_LIMITATION_NOTE}",
+        f"- {eff_lock_limitation}",
         "",
         "## Claim Boundaries",
         "",

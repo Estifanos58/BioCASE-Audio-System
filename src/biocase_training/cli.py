@@ -691,13 +691,28 @@ def build_manifests_cmd(release_root: Path, output_dir: Path) -> None:
 
 @main.command("audit-policies")
 @click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"))
+@click.option("--release-root", type=click.Path(path_type=Path), default=None, help="Optional Dataset v1 release root to verify release ID and schema version.")
 @click.option("--output-dir", type=click.Path(path_type=Path), default=Path("reports/model_training/release_preflight"))
-def audit_policies_cmd(policy_dir: Path, output_dir: Path) -> None:
+def audit_policies_cmd(policy_dir: Path, release_root: Path | None, output_dir: Path) -> None:
     """Phase 2: Validate all training governance policies and list unset owner decisions."""
-    summary, md = build_policy_decision_report(policy_dir)
+    exp_rid: str | None = None
+    exp_sv: str | None = None
+    if release_root is not None:
+        assert_output_outside_release(output_dir, release_root)
+        info = DatasetV1Reader(release_root).preflight(verify_all_audio_checksums=False)
+        exp_rid = info.run_id
+        exp_sv = info.schema_version
+    summary, md = build_policy_decision_report(
+        policy_dir,
+        expected_release_id=exp_rid,
+        expected_schema_version=exp_sv,
+    )
     atomic_write_json(output_dir / "policy_decision_audit.json", summary)
     atomic_write_text(output_dir / "policy_decision_audit.md", md)
-    click.echo(f"Policy audit complete: all_required_approved={summary['all_required_approved']}")
+    click.echo(
+        f"Policy audit complete: phase_4_policies_approved={summary.get('phase_4_policies_approved')}, "
+        f"all_required_approved={summary['all_required_approved']}"
+    )
 
 
 @main.command("phase-1-5-audit")
@@ -725,15 +740,20 @@ def phase_1_5_audit_cmd(
     )
     approved_lp = bool(pol_summary["policies"].get("training_label_policy", {}).get("owner_approved", False))
     all_ok = bool(pol_summary.get("all_required_approved", False))
+    p4_ok = bool(pol_summary.get("phase_4_policies_approved", all_ok))
     unresolved_cnt = sum(len(v.get("unresolved", [])) for v in pol_summary.get("policies", {}).values()) + len(
         pol_summary.get("cross_policy_issues", [])
     )
+    p4_unresolved_cnt = sum(
+        len(v.get("unresolved_phase_4", v.get("unresolved", []))) for v in pol_summary.get("policies", {}).values()
+    ) + len(pol_summary.get("cross_policy_issues", []))
     policy_hashes = {
         str(k): str(v["sha256"])
         for k, v in pol_summary.get("policies", {}).items()
         if isinstance(v, dict) and v.get("sha256")
     }
 
+    lp_raw, _ = load_training_label_policy(policy_dir / "training_label_policy.yaml", require_approved=False)
     cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=False)
 
     ablation_sums = None
@@ -781,6 +801,8 @@ def phase_1_5_audit_cmd(
         approved_label_policy=approved_lp,
         all_required_policies_approved=all_ok,
         policy_unresolved_count=unresolved_cnt,
+        phase_4_policies_approved=p4_ok,
+        phase_4_policy_unresolved_count=p4_unresolved_cnt,
         min_pos_groups_per_fold=cvp.minimum_positive_groups_per_target_fold,
         min_neg_groups_per_fold=cvp.minimum_negative_groups_per_target_fold,
         min_pos_hours_per_fold=cvp.minimum_positive_hours_per_target_fold,
@@ -788,6 +810,9 @@ def phase_1_5_audit_cmd(
         ablation_summaries=ablation_sums,
         dataset_manifest_sha256=info.manifest_sha256,
         policy_hashes=policy_hashes,
+        exclude_incomplete_screen=(lp_raw.incomplete_screen_policy != "retain_disclose"),
+        exclude_unknown_provenance=(lp_raw.unknown_provenance_policy == "exclude"),
+        exclude_cross_split_overlap=(lp_raw.cross_split_overlap_policy == "exclude"),
     )
     atomic_write_json(output_dir / "phase_1_5_data_adequacy.json", payload)
     atomic_write_text(output_dir / "phase_1_5_data_adequacy.md", md)
@@ -866,12 +891,16 @@ def train_mil_cmd(
 ) -> None:
     """Phase 4: Supervised task-trained CRNN+MIL cross-validation (fail-closed until policies & Phase 1.5 pass)."""
     assert_output_outside_release(output_dir, release_root)
-    # Fail closed on unapproved policies BEFORE touching release data when policies are incomplete
-    require_gate_or_raise(policy_dir, "train-mil")
+    # Fail closed on unapproved Phase 4 policies BEFORE touching release data when policies are incomplete
+    require_gate_or_raise(policy_dir, "train-mil", phase="phase_4_task_trained")
     reader = DatasetV1Reader(release_root)
     info = reader.preflight(verify_all_audio_checksums=False)
     policy_hashes = require_gate_or_raise(
-        policy_dir, "train-mil", expected_release_id=info.run_id, expected_schema_version=info.schema_version
+        policy_dir,
+        "train-mil",
+        expected_release_id=info.run_id,
+        expected_schema_version=info.schema_version,
+        phase="phase_4_task_trained",
     )
     lp, _ = load_training_label_policy(policy_dir / "training_label_policy.yaml", require_approved=True)
     cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=True)
@@ -879,7 +908,13 @@ def train_mil_cmd(
     raw_cfg = _load_yaml_dict_optional(cfg_path)
     aug_cfg = _load_augmentation_config(policy_dir, allow_val_sources_default=cvp.allow_validation_role_in_augmentation_pool)
 
-    verify_phase_1_5_readiness(phase_1_5_report, info.manifest_sha256, policy_hashes, cvp)
+    verify_phase_1_5_readiness(
+        phase_1_5_report,
+        info.manifest_sha256,
+        policy_hashes,
+        cvp,
+        phase="phase_4_task_trained",
+    )
     manifest_df = build_recording_target_manifest(reader)
 
     eff_window_len = float(window_length_s) if _cli_overrode(ctx, "window_length_s") else float(raw_cfg.get("window_length_s", window_length_s))
@@ -933,6 +968,7 @@ def train_mil_cmd(
         "fixed_window_count": eff_fixed_wc,
         "fingerprint": fcfg.fingerprint(),
     }
+    atomic_write_json(output_dir / "preprocessing_config.json", pp_cfg)
     base_ch = int(raw_cfg.get("base_channels", 32))
     rnn_h = int(raw_cfg.get("rnn_hidden", 128))
     dropout = float(raw_cfg.get("dropout", 0.25))
@@ -1131,16 +1167,24 @@ def benchmark_encoders_cmd(
 ) -> None:
     """Phase 5: Load verified BirdNET+ V3.0.1 or Perch v2 local backend and run frozen-encoder CV benchmark."""
     assert_output_outside_release(output_dir, release_root)
-    require_gate_or_raise(policy_dir, "benchmark-encoders")
+    require_gate_or_raise(policy_dir, "benchmark-encoders", phase="phase_5_pretrained_benchmark")
     reader = DatasetV1Reader(release_root)
     info = reader.preflight(verify_all_audio_checksums=False)
     policy_hashes = require_gate_or_raise(
-        policy_dir, "benchmark-encoders", expected_release_id=info.run_id, expected_schema_version=info.schema_version
+        policy_dir,
+        "benchmark-encoders",
+        expected_release_id=info.run_id,
+        expected_schema_version=info.schema_version,
+        phase="phase_5_pretrained_benchmark",
     )
     lp, _ = load_training_label_policy(policy_dir / "training_label_policy.yaml", require_approved=True)
     cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=True)
     selp, _ = load_selection_policy(policy_dir / "selection_policy.yaml", require_approved=True)
-    exp_pol, _ = load_exposure_policy(policy_dir / "exposure_policy.yaml", require_approved=True)
+    exp_pol, _ = load_exposure_policy(
+        policy_dir / "exposure_policy.yaml",
+        require_approved=True,
+        require_approved_checkpoints=True,
+    )
     exposure_matrix_as_records(
         required_cohorts=exp_pol.required_cohorts,
         allowed_exposure_labels=exp_pol.allowed_exposure_labels,
@@ -1167,7 +1211,13 @@ def benchmark_encoders_cmd(
             target_mapping=raw.get("target_label_mapping"),
         )
 
-    verify_phase_1_5_readiness(phase_1_5_report, info.manifest_sha256, policy_hashes, cvp)
+    verify_phase_1_5_readiness(
+        phase_1_5_report,
+        info.manifest_sha256,
+        policy_hashes,
+        cvp,
+        phase="phase_5_pretrained_benchmark",
+    )
     manifest_df = build_recording_target_manifest(reader)
     ewi = reader.read_table("policy/evaluation_window_index.parquet")
     allowed_roles = set(lp.allowed_development_roles) - {"locked_test", "excluded"}
@@ -1304,11 +1354,15 @@ def benchmark_encoders_cmd(
 def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Path, ...], output_dir: Path) -> None:
     """Phase 6: Pre-registered research teacher selection over completed candidate summaries."""
     assert_output_outside_release(output_dir, release_root)
-    require_gate_or_raise(policy_dir, "select-teacher")
+    require_gate_or_raise(policy_dir, "select-teacher", phase="phase_6_teacher_selection")
     reader = DatasetV1Reader(release_root)
     info = reader.preflight(verify_all_audio_checksums=False)
     policy_hashes = require_gate_or_raise(
-        policy_dir, "select-teacher", expected_release_id=info.run_id, expected_schema_version=info.schema_version
+        policy_dir,
+        "select-teacher",
+        expected_release_id=info.run_id,
+        expected_schema_version=info.schema_version,
+        phase="phase_6_teacher_selection",
     )
     selp, sel_sha = load_selection_policy(policy_dir / "selection_policy.yaml", require_approved=True)
     shortcut_policy, _ = load_shortcut_policy(policy_dir / "shortcut_policy.yaml", require_approved=True)
@@ -1903,7 +1957,7 @@ def generate_oof_cmd(
 ) -> None:
     """Phase 7: Generate or audit checksummed out-of-fold teacher predictions (zero-shot kept separate)."""
     assert_output_outside_release(output_dir, release_root)
-    require_gate_or_raise(policy_dir, "generate-oof")
+    require_gate_or_raise(policy_dir, "generate-oof", phase="phase_7_oof_generation")
     if nested:
         if oof_windows is not None or fold_checkpoints_dir is not None or zero_shot_native:
             raise click.UsageError("`--nested` trains nested inner teacher folds from scratch; do not combine with `--oof-windows`, `--fold-checkpoints-dir`, or `--zero-shot-native`.")
@@ -1915,7 +1969,11 @@ def generate_oof_cmd(
     reader = DatasetV1Reader(release_root)
     info = reader.preflight(verify_all_audio_checksums=False)
     policy_hashes = require_gate_or_raise(
-        policy_dir, "generate-oof", expected_release_id=info.run_id, expected_schema_version=info.schema_version
+        policy_dir,
+        "generate-oof",
+        expected_release_id=info.run_id,
+        expected_schema_version=info.schema_version,
+        phase="phase_7_oof_generation",
     )
     freeze = verify_teacher_freeze_artifact(
         teacher_freeze,
@@ -2188,16 +2246,26 @@ def train_student_cmd(
     """Phase 8: Controlled direct vs nested-OOF-distilled DS-CNN student comparison (fail-closed)."""
     assert_output_outside_release(output_dir, release_root)
     dist_cfg_raw = _validate_distillation_config(_load_yaml_dict_optional(distillation_config))
-    require_gate_or_raise(policy_dir, "train-student")
+    require_gate_or_raise(policy_dir, "train-student", phase="phase_8_distillation")
     reader = DatasetV1Reader(release_root)
     info = reader.preflight(verify_all_audio_checksums=False)
     policy_hashes = require_gate_or_raise(
-        policy_dir, "train-student", expected_release_id=info.run_id, expected_schema_version=info.schema_version
+        policy_dir,
+        "train-student",
+        expected_release_id=info.run_id,
+        expected_schema_version=info.schema_version,
+        phase="phase_8_distillation",
     )
     lp, _ = load_training_label_policy(policy_dir / "training_label_policy.yaml", require_approved=True)
     cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=True)
     selp, sel_sha = load_selection_policy(policy_dir / "selection_policy.yaml", require_approved=True)
-    verify_phase_1_5_readiness(phase_1_5_report, info.manifest_sha256, policy_hashes, cvp)
+    verify_phase_1_5_readiness(
+        phase_1_5_report,
+        info.manifest_sha256,
+        policy_hashes,
+        cvp,
+        phase="phase_4_task_trained",
+    )
 
     # Require a selected, frozen Phase 6 teacher matching this release & selection policy
     freeze_data = verify_teacher_freeze_artifact(
@@ -2283,6 +2351,7 @@ def train_student_cmd(
         "fixed_window_count": eff_fwc,
         "fingerprint": fcfg.fingerprint(),
     }
+    atomic_write_json(output_dir / "preprocessing_config.json", stu_pp_cfg)
     teacher_oof_sha = sha256_file(teacher_oof)
     base_cfg = MILTrainConfig(
         experiment_id="dscnn_student",
@@ -2549,6 +2618,8 @@ def export_student_cmd(student_config: Path, checkpoint: Path, release_root: Pat
 @click.option("--label-policy", type=click.Path(path_type=Path), default=Path("configs/training/training_label_policy.yaml"))
 @click.option("--selection-policy", type=click.Path(path_type=Path), default=Path("configs/training/selection_policy.yaml"))
 @click.option("--preprocessing-config", type=click.Path(path_type=Path), required=True, help="Actual YAML/JSON preprocessing config artifact used to compute the fingerprint.")
+@click.option("--shared-lock-uri", type=str, default=None, envvar="BIOCASE_SHARED_LOCK_URI", help="Shared persistent lock URI (`gs://`, `s3://`, or `file://`) for cross-machine / Kaggle one-shot enforcement.")
+@click.option("--allow-local-only-lock", is_flag=True, default=False, help="Explicitly permit host-local ~/.biocase_locks only on non-shared hosts (not recommended in Kaggle).")
 @click.option("--output-dir", type=click.Path(path_type=Path), default=Path("reports/model_training/final_locked_test"))
 def eval_locked_test_cmd(
     release_root: Path,
@@ -2562,6 +2633,8 @@ def eval_locked_test_cmd(
     label_policy: Path,
     selection_policy: Path,
     preprocessing_config: Path,
+    shared_lock_uri: str | None,
+    allow_local_only_lock: bool,
     output_dir: Path,
 ) -> None:
     """Phase 10: One-shot pre-registered report-only locked-test evaluation (atomic, non-overridable release lock)."""
@@ -2675,6 +2748,8 @@ def eval_locked_test_cmd(
         checkpoint_inference_fn=_infer_locked_test if infer_from_checkpoint else None,
         predictions_file_path=predictions,
         predictions_provenance_path=prov_path,
+        shared_lock_uri=shared_lock_uri,
+        require_shared_lock=(False if allow_local_only_lock else None),
     )
     lt_inputs = dict(info.verified_table_checksums)
     lt_inputs["permit_file"] = sha256_file(permit_file)

@@ -1,11 +1,29 @@
 # BioCASE MIL Baseline Experiment Configuration (Phase 4 — gated)
 experiment_id: "baseline_mil_v1"
 hypothesis: "Duration-controlled fixed-count MIL pooling outperforms metadata+duration shortcut baseline."
+window_length_s: 1.5
+fixed_window_count: 2
+feature_config:
+  feature_type: "log_mel"
+  sample_rate_hz: 32000
+  n_fft: 1024
+  win_length: 1024
+  hop_length: 320
+  n_mels: 64
+  f_min_hz: 100.0
+  f_max_hz: 14000.0
+pooling_mode: "mean"
 pooling_modes_to_compare: ["mean", "attention", "max", "top_k_mean", "log_sum_exp"]
+base_channels: 32
+rnn_hidden: 128
+dropout: 0.25
 top_k: 2
 lse_temperature: 1.0
 learning_rate: 1.0e-3
 weight_decay: 1.0e-4
 epochs: 30
 batch_size_bags: 16
+checkpoint_selection_mode: "fixed_epoch"
 seed: 202604
+seeds: [202604, 202605, 202606]
+bootstrap_replicates: 1000

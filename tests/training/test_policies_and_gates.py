@@ -51,27 +51,28 @@ def test_derive_training_masks_preserves_unknown_and_blocks_bad_rows() -> None:
         per_target_loss_weights={"red_billed_quelea": 1.0, "village_weaver": 1.0, "common_bulbul": 1.0},
         balancing_strategy="none",
         incomplete_screen_policy="exclude",
-        possible_overlap_exposure_policy="disclose",
+        cross_split_overlap_policy="disclose",
+        pretrained_exposure_policy="not_applicable_task_trained",
         unknown_provenance_policy="retain_disclose",
     )
     df = pd.DataFrame(
         [
             # Eligible positive (train, fold 1)
-            ("i1", "red_billed_quelea", "1", "1", 1, "folder_and_source_metadata", "weak", "train", 1, "permitted", True, True, "target_positive", False),
+            ("i1", "red_billed_quelea", "1", "1", 1, "folder_and_source_metadata", "weak", "train", 1, "permitted", True, True, "target_positive", False, "xeno-canto", "xeno-canto"),
             # Other target for i1 MUST stay unknown (never negative!)
-            ("i1", "village_weaver", "unknown", "unknown", 0, "folder_and_source_metadata", "unresolved", "train", 1, "permitted", True, False, "unknown_not_negative", False),
+            ("i1", "village_weaver", "unknown", "unknown", 0, "unresolved", "unresolved", "train", 1, "permitted", True, False, "unknown_not_negative", False, "xeno-canto", "xeno-canto"),
             # Stage 9 clean negative (release loss_mask=0 overridden ONLY in training_loss_mask!)
-            ("i2", "red_billed_quelea", "0", "0", 0, "esc50", "weak", "train", 1, "permitted", True, True, "environment_clean", False),
+            ("i2", "red_billed_quelea", "0", "0", 0, "source_metadata", "weak", "train", 1, "permitted", True, True, "environment_clean", False, "github_karolpiczak_esc50", "ESC-50"),
             # Stage 5a weak_negative_eligible BUT quarantined by Stage 9 -> MUST stay masked 0!
-            ("i3", "red_billed_quelea", "0", "0", 0, "esc50", "weak", "train", 1, "permitted", True, False, "quarantined_contaminated", False),
+            ("i3", "red_billed_quelea", "0", "0", 0, "source_metadata", "weak", "train", 1, "permitted", True, False, "quarantined_contaminated", False, "github_karolpiczak_esc50", "ESC-50"),
             # Screen incomplete -> MUST stay masked 0!
-            ("i4", "red_billed_quelea", "0", "0", 0, "esc50", "weak", "train", 1, "permitted", False, False, "screen_incomplete", False),
+            ("i4", "red_billed_quelea", "0", "0", 0, "source_metadata", "weak", "train", 1, "permitted", False, False, "screen_incomplete", False, "github_karolpiczak_esc50", "ESC-50"),
             # locked_test -> MUST stay masked 0!
-            ("i5", "red_billed_quelea", "1", "1", 1, "folder_and_source_metadata", "weak", "locked_test", -1, "permitted", True, False, "target_positive", False),
+            ("i5", "red_billed_quelea", "1", "1", 1, "folder_and_source_metadata", "weak", "locked_test", -1, "permitted", True, False, "target_positive", False, "xeno-canto", "xeno-canto"),
             # Held-out fold 0 -> MUST stay masked 0 during train_split for fold 0!
-            ("i6", "red_billed_quelea", "1", "1", 1, "folder_and_source_metadata", "weak", "train", 0, "permitted", True, False, "target_positive", False),
+            ("i6", "red_billed_quelea", "1", "1", 1, "folder_and_source_metadata", "weak", "train", 0, "permitted", True, False, "target_positive", False, "xeno-canto", "xeno-canto"),
             # Non-permitted -> MUST stay masked 0!
-            ("i7", "red_billed_quelea", "1", "1", 1, "folder_and_source_metadata", "weak", "train", 1, "pending", True, False, "target_positive", False),
+            ("i7", "red_billed_quelea", "1", "1", 1, "folder_and_source_metadata", "weak", "train", 1, "pending", True, False, "target_positive", False, "xeno-canto", "xeno-canto"),
         ],
         columns=[
             "instance_id",
@@ -88,6 +89,8 @@ def test_derive_training_masks_preserves_unknown_and_blocks_bad_rows() -> None:
             "clean_negative_eligible",
             "negative_stratum",
             "provenance_conflict_flag",
+            "source_site",
+            "source_dataset",
         ],
     )
     out = derive_training_masks(df, pol, held_out_fold=0, role_filter="train_split")
@@ -118,7 +121,8 @@ def test_label_policy_rejects_non_permitted_and_unimplemented_switches() -> None
             "per_target_loss_weights": {"red_billed_quelea": 1.0, "village_weaver": 1.0, "common_bulbul": 1.0},
             "balancing_strategy": "none",
             "incomplete_screen_policy": "exclude",
-            "possible_overlap_exposure_policy": "disclose",
+            "cross_split_overlap_policy": "disclose",
+            "pretrained_exposure_policy": "not_applicable_task_trained",
             "unknown_provenance_policy": "retain_disclose",
         }
         defaults.update(kw)

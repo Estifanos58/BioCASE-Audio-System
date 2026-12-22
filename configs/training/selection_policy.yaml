@@ -1,16 +1,22 @@
-# BioCASE Pre-Registered Model Selection Policy (Master Plan Section 9.8 & 18.6)
-# All owner-level margins, support thresholds, and finalist rules must remain null until Phase 1.5 review.
+# BioCASE Pre-Registered Model Selection Policy (Proposed Evidence-Backed Configuration)
+# Grounded in Phase 1.5 shortcut results and Dataset v1 dev-pool support.
+# Human approval metadata MUST remain unset/false until the project owner signs off.
 
 metadata:
-  version: null
+  version: "1.0.0-proposed"
   owner_approved: false
   approved_by: null
   approval_date: null
-  rationale: null
-  source_release_id: null
+  rationale: >-
+    Pre-registered selection criteria using nested OOF threshold evaluation (max_f1), no calibration,
+    3 finalist seeds, and deterministic tie-breaking. Pooled dev metadata_plus_duration baseline
+    reaches macro-AP=0.97691 (95% CI [0.97272, 0.98134]), leaving only 0.02309 headroom to 1.0.
+    Setting practical_delta_macro_ap=0.02 and per_target_per_cohort_both_classes=50 refuses to
+    weaken selection gates to manufacture a qualified teacher from severely source-confounded data.
+  source_release_id: "run_20261220T071549Z"
   dataset_schema_version: "1.4"
 
-development_protocol: null # recommended: five_fold_combined_train_validation (pending owner approval)
+development_protocol: "option_a_five_fold_combined_train_validation"
 primary_metric: "macro_average_precision"
 secondary_metrics:
   - per_target_average_precision
@@ -26,16 +32,22 @@ bootstrap:
 
 shortcut_gate:
   baseline: "metadata_plus_duration"
-  practical_delta_macro_ap: null # Owner must set after Phase 1.5.
+  # Pooled baseline macro-AP=0.97691 [0.97272, 0.98134]; within-XC=0.35866 [0.30738, 0.44098].
+  # Must match shortcut_policy.yaml. Deliberately not lowered just to make candidates pass.
+  practical_delta_macro_ap: 0.02
   require_paired_ci_lower_bound_above_margin: true
 
 minimum_support:
-  per_target_per_fold_positive_groups: null
-  per_target_per_fold_negative_groups: null
-  per_target_per_cohort_both_classes: null
+  per_target_per_fold_positive_groups: 150
+  per_target_per_fold_negative_groups: 180
+  # Only xeno-canto has both classes in Dataset v1 (bulbul min=233, weaver min=110, quelea min=36 < 50).
+  # esc50, rwtrain, rwtest, other_untagged all have 0 in one class. Teacher qualification stays blocked honestly.
+  per_target_per_cohort_both_classes: 50
 
-finalist_seeds: null
-threshold_method: null   # e.g., max_f1 | youden_j (development OOF only)
-calibration_method: null # e.g., none | temperature_scaling | platt (development OOF only)
-tie_breaking_rules: []
+finalist_seeds: 3
+threshold_method: "max_f1"
+calibration_method: "none"
+tie_breaking_rules:
+  - smaller_model
+  - lexicographic_experiment_id
 locked_test_one_final_report_only_event: true

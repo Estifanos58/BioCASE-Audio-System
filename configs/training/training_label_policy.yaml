@@ -1,13 +1,22 @@
-# BioCASE Model-Training Label Policy (Phase 2 — FAIL-CLOSED TEMPLATE)
-# Do NOT set owner_approved: true until the project owner reviews Phase 1.5 and signs off.
+# BioCASE Model-Training Label Policy (Phase 2 — Proposed Evidence-Backed Configuration)
+# Technical fields are resolved from Dataset v1 (run_20261220T071549Z, schema 1.4) dev-pool inspection.
+# Human approval metadata MUST remain unset/false until the project owner signs off.
 
 metadata:
-  version: null
+  version: "1.0.0-proposed"
   owner_approved: false
   approved_by: null
   approval_date: null
-  rationale: null
-  source_release_id: null # e.g., run_20261220T071549Z
+  rationale: >-
+    Proposed baseline training label policy grounded in Dataset v1 (run_20261220T071549Z, schema 1.4)
+    development-pool inspection (train + validation = 4,612 permitted instances; locked_test excluded).
+    Uses all three verified Dataset v1 positive origins (all weak), Stage 9 clean negatives
+    (environment_clean and other_bird_clean) with training-only loss-mask override preserving release
+    loss_mask=0, excludes contamination-screen-incomplete rows, retains unknown-provenance Rwandan
+    cohorts with disclosure (excluding them leaves only 6-8 red_billed_quelea groups/fold), flags
+    possible cross-split recording overlap for sensitivity reporting, and separates pretrained-model
+    exposure (not_applicable_task_trained for Phase 4 CRNN+MIL; Phase 5 must override to disclose).
+  source_release_id: "run_20261220T071549Z"
   dataset_schema_version: "1.4"
 
 target_ids:
@@ -18,7 +27,11 @@ target_ids:
 allowed_formal_use_statuses:
   - permitted
 
-allowed_development_roles: [] # Recommended Option A: ["train", "validation"] — owner must approve.
+# Option A: combined train + validation development pool (original validation role is NOT an untouched holdout).
+allowed_development_roles:
+  - train
+  - validation
+
 forbidden_roles:
   - locked_test
   - excluded
@@ -32,8 +45,16 @@ positives:
   required_label_scope: "recording"
   required_state: "1"
   required_release_loss_mask: 1
-  allowed_label_origins: []       # Owner must approve allowed origins (e.g., folder_and_source_metadata).
-  allowed_label_strengths: []     # e.g., ["weak"]
+  # Actual Dataset v1 dev-pool positive origins (NOTE: 'folder_and_source_metadata' does not exist in Dataset v1):
+  # - folder_and_source_corroborated: 358 rows (xeno-canto only)
+  # - folder_category: 2,674 rows (2,058 rwtrain, 519 rwtest, 97 xeno-canto)
+  # - source_metadata: 16 rows (xeno-canto only)
+  allowed_label_origins:
+    - folder_and_source_corroborated
+    - folder_category
+    - source_metadata
+  allowed_label_strengths:
+    - weak
   exclude_label_conflicts: true
   exclude_unsupported_weak_positives: false
 
@@ -45,24 +66,46 @@ negatives:
   required_bag_state: "0"
   require_clean_negative_eligible: true
   require_contamination_screen_complete: true
-  allowed_negative_strata: []     # e.g., ["environment_clean", "other_bird_clean"] — owner must approve.
-  authorize_downstream_training_mask_override: false # Stage 5a sets release loss_mask=0; owner must authorize training-only override.
+  # Stage 9 dev-pool clean negatives (screen_complete=True):
+  # - environment_clean: 2,346 rows / 782 instances / 1.0861 union h (ESC-50)
+  # - other_bird_clean: 1,644 rows / 548 instances / 6.5853 union h (xeno-canto)
+  # cross_target_weak_negative_clean has 0 rows in Dataset v1.
+  allowed_negative_strata:
+    - environment_clean
+    - other_bird_clean
+  # Training-only override (Dataset v1 release loss_mask=0 is NEVER modified).
+  authorize_downstream_training_mask_override: true
   preserve_release_loss_mask: true
 
+# Equal per-target weights: screened dev positives are balanced (bulbul=895, weaver=1,051, quelea=1,093; neg=1,330 each).
 per_target_loss_weights:
-  red_billed_quelea: null
-  village_weaver: null
-  common_bulbul: null
+  red_billed_quelea: 1.0
+  village_weaver: 1.0
+  common_bulbul: 1.0
 
-balancing_strategy: null
-incomplete_screen_policy: null         # e.g., exclude_from_supervised_loss
-possible_overlap_exposure_policy: null # e.g., disclose_and_stratify_reports
-unknown_provenance_policy: null        # e.g., retain_as_unknown_cohort_and_disclose
+# Start with no class balancing; per-target positive fractions are 40.2%–45.1%.
+balancing_strategy: "none"
 
-# Cross-species negatives are DISABLED by default (Dataset v1 has 0 clean cross-target negatives).
+# Exclude all 60 dev-pool rows with contamination_screen_complete=False (24 neg, 9 pos, 27 unknown in xeno-canto).
+incomplete_screen_policy: "exclude"
+
+# Independent Policy 1 — Cross-split recording/session overlap (Stage 6 possible_overlap_cross_split):
+# 2,571 dev instances (2,052 rwtrain + 519 rwtest) are flagged; retain with mandatory sensitivity reporting.
+cross_split_overlap_policy: "flag_and_sensitivity"
+
+# Independent Policy 2 — Pretrained-model archive exposure (evaluated against model/cohort exposure matrix):
+# Phase 4 CRNN+MIL uses no pretrained weights. Phase 5 MUST change this to 'disclose' (fails closed otherwise).
+pretrained_exposure_policy: "not_applicable_task_trained"
+
+# Independent Policy 3 — Recording-source provenance (source_site, source_dataset; NEVER label_origin):
+# 2,645 dev instances (rwtrain/rwtest/other_untagged) have source_site='unknown', source_dataset='unknown'.
+# Excluding them leaves only 6-8 red_billed_quelea groups/fold; retain with explicit disclosure.
+unknown_provenance_policy: "retain_disclose"
+
+# Cross-species negatives are DISABLED (Dataset v1 has 0 clean cross-target negatives).
 allow_cross_target_negatives: false
 cross_target_policy_path: null
 
-# Silver pseudo-window labels and human-localized labels default DISABLED.
+# Silver pseudo-window labels and human-localized labels remain DISABLED (0 human-localized window truths).
 allow_silver_window_loss: false
 allow_human_localized_window_loss: false

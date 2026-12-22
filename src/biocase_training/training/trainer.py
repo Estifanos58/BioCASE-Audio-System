@@ -22,22 +22,62 @@ from biocase_training.labels.policy import (
 from biocase_training.registry.run_registry import atomic_write_json, sha256_file
 
 
+VALID_GATE_PHASES = frozenset(
+    {
+        "phase_4_task_trained",
+        "phase_5_pretrained_benchmark",
+        "phase_6_teacher_selection",
+        "phase_7_oof_generation",
+        "phase_8_distillation",
+        "phase_10_locked_test",
+        "all",
+    }
+)
+
+
 def verify_all_training_gates(
     policy_dir: Path,
     expected_release_id: str | None = None,
     expected_schema_version: str | None = None,
+    *,
+    phase: str = "all",
+    require_pretrained_checkpoint: bool | None = None,
 ) -> dict[str, str]:
-    """Fail-closed check before ANY real supervised training command executes.
+    """Fail-closed policy check with phase-specific dependency requirements.
 
-    Validates all required owner decisions, cross-target policy whenever enabled, cross-policy
-    consistency, and alignment with the active Dataset v1 release when provided.
+    - `phase_4_task_trained`: CRNN+MIL trained from scratch; does NOT require unrelated pretrained checkpoint SHA-256.
+    - `phase_5_pretrained_benchmark`: Requires verified, approved pretrained checkpoint SHA-256 and a model-level
+      `pretrained_exposure_policy` (cannot be `'not_applicable_task_trained'`).
+    - `phase_6_teacher_selection` / `phase_7_oof_generation` / `phase_8_distillation` / `phase_10_locked_test`:
+      Require all core label/CV/selection/shortcut/exposure safeguards; require pretrained checkpoint allowlist
+      only when `require_pretrained_checkpoint=True` (determined from the selected candidate/teacher/checkpoint).
+    - `all`: Strictest union (requires pretrained checkpoint allowlist).
+
+    Never weakens label, cross-validation, shortcut, provenance, cross-split overlap, cloud-upload, or Phase 1.5 gates.
     Returns dict of policy_name -> SHA-256 digest when approved.
     """
+    if phase not in VALID_GATE_PHASES:
+        raise ValueError(f"Unsupported gate phase={phase!r}; expected one of {sorted(VALID_GATE_PHASES)}.")
+    if require_pretrained_checkpoint is None:
+        req_pt_ckpt = phase in {"phase_5_pretrained_benchmark", "all"}
+    else:
+        req_pt_ckpt = bool(require_pretrained_checkpoint)
+
     lp, lp_sha = load_training_label_policy(policy_dir / "training_label_policy.yaml", require_approved=True)
     cvp, cv_sha = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=True)
     selp, sel_sha = load_selection_policy(policy_dir / "selection_policy.yaml", require_approved=True)
     shp, sh_sha = load_shortcut_policy(policy_dir / "shortcut_policy.yaml", require_approved=True)
-    exp, ex_sha = load_exposure_policy(policy_dir / "exposure_policy.yaml", require_approved=True)
+    exp, ex_sha = load_exposure_policy(
+        policy_dir / "exposure_policy.yaml",
+        require_approved=True,
+        require_approved_checkpoints=req_pt_ckpt,
+    )
+
+    if phase == "phase_5_pretrained_benchmark" and lp.pretrained_exposure_policy == "not_applicable_task_trained":
+        raise PolicyBlockedError(
+            "Phase 5 pretrained encoder benchmarking cannot run with "
+            "training_label_policy.pretrained_exposure_policy='not_applicable_task_trained'."
+        )
 
     digests = {
         "training_label_policy": lp_sha,
@@ -123,8 +163,10 @@ def verify_phase_1_5_readiness(
     expected_manifest_sha256: str,
     policy_hashes: dict[str, str],
     cv_policy: Any,
+    *,
+    phase: str = "phase_4_task_trained",
 ) -> dict[str, Any]:
-    """Fail-closed check ensuring Phase 1.5 report exists, passes, matches release/policies, and meets support floors."""
+    """Fail-closed check ensuring Phase 1.5 report exists, passes for `phase`, matches release/policies, and meets support floors."""
     if not report_path.exists():
         raise PolicyBlockedError(
             f"Phase 1.5 readiness report missing: {report_path}. Run `phase-1-5-audit` before training."
@@ -133,12 +175,24 @@ def verify_phase_1_5_readiness(
     status = str(data.get("gate_status", ""))
     if status != "ready_for_supervised_phase_4":
         raise PolicyBlockedError(f"Phase 1.5 gate blocked (gate_status={status!r}, expected 'ready_for_supervised_phase_4').")
-    if not bool(data.get("all_required_policies_approved", False)):
-        raise PolicyBlockedError("Phase 1.5 report indicates required policies were not all approved.")
-    if int(data.get("policy_unresolved_count", 1)) != 0:
-        raise PolicyBlockedError(
-            f"Phase 1.5 report has unresolved policy items ({data.get('policy_unresolved_count')})."
-        )
+    if phase == "phase_5_pretrained_benchmark":
+        if not bool(data.get("all_required_policies_approved", False)):
+            raise PolicyBlockedError(
+                "Phase 1.5 report indicates Phase 5 pretrained-benchmark policies/checkpoints were not all approved."
+            )
+        if int(data.get("policy_unresolved_count", 1)) != 0:
+            raise PolicyBlockedError(
+                f"Phase 1.5 report has unresolved policy items ({data.get('policy_unresolved_count')})."
+            )
+    else:
+        p4_approved = data.get("phase_4_policies_approved", data.get("all_required_policies_approved", False))
+        p4_unresolved = data.get("phase_4_policy_unresolved_count", data.get("policy_unresolved_count", 1))
+        if not bool(p4_approved):
+            raise PolicyBlockedError("Phase 1.5 report indicates required Phase 4 policies were not all approved.")
+        if int(p4_unresolved) != 0:
+            raise PolicyBlockedError(
+                f"Phase 1.5 report has unresolved Phase 4 policy items ({p4_unresolved})."
+            )
     if not bool(data.get("all_target_folds_have_both_classes", False)):
         raise PolicyBlockedError("Phase 1.5 report shows a target/fold is missing a supervised class.")
     if data.get("support_failures"):
@@ -339,12 +393,17 @@ def require_gate_or_raise(
     command_name: str,
     expected_release_id: str | None = None,
     expected_schema_version: str | None = None,
+    *,
+    phase: str = "all",
+    require_pretrained_checkpoint: bool | None = None,
 ) -> dict[str, str]:
     try:
         return verify_all_training_gates(
             policy_dir,
             expected_release_id=expected_release_id,
             expected_schema_version=expected_schema_version,
+            phase=phase,
+            require_pretrained_checkpoint=require_pretrained_checkpoint,
         )
     except PolicyBlockedError as exc:
         raise PolicyBlockedError(f"Command '{command_name}' blocked by fail-closed policy gate: {exc}") from exc

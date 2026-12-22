@@ -2,72 +2,62 @@
   "phase": "phase_1_manifests",
   "dataset_run_id": "run_20261220T071549Z",
   "reconciliation": {
-    "total_target_label_rows": 16335,
-    "unique_instances": 5445,
-    "unique_split_groups": 5046,
-    "unique_hard_groups": 5441,
-    "unique_session_clusters": 5046,
-    "total_decoded_hours": 21.5807,
+    "total_target_label_rows": 13836,
+    "unique_instances": 4612,
+    "unique_split_groups": 4222,
+    "unique_hard_groups": 4608,
+    "unique_session_clusters": 4222,
+    "total_decoded_hours": 18.315,
     "split_role_instances": {
-      "excluded": 19,
-      "locked_test": 814,
       "train": 3798,
       "validation": 814
     },
     "formal_use_status_instances": {
-      "permitted": 5445
+      "permitted": 4612
     },
     "source_cohort_instances": {
-      "esc50": 920,
-      "other_untagged": 80,
-      "rwtest": 600,
-      "rwtrain": 2431,
-      "xeno-canto": 1414
+      "esc50": 782,
+      "other_untagged": 68,
+      "rwtest": 519,
+      "rwtrain": 2058,
+      "xeno-canto": 1185
     },
     "target_state_rows": {
-      "0": 4917,
-      "1": 3591,
-      "unknown": 7827
+      "0": 4191,
+      "1": 3048,
+      "unknown": 6597
     },
     "negative_stratum_rows": {
-      "environment_clean": 2760,
-      "other_bird_clean": 1920,
-      "quarantined_contaminated": 210,
-      "screen_incomplete": 27,
-      "target_positive": 3591,
-      "unknown_not_negative": 7827
+      "environment_clean": 2346,
+      "other_bird_clean": 1644,
+      "quarantined_contaminated": 177,
+      "screen_incomplete": 24,
+      "target_positive": 3048,
+      "unknown_not_negative": 6597
     },
-    "clean_negative_eligible_rows": 4680,
+    "clean_negative_eligible_rows": 3990,
     "cross_target_clean_negative_rows": 0,
-    "birdnet_screen_ok_instances": 5419,
+    "birdnet_screen_ok_instances": 4592,
     "birdnet_exposure_instances": {
-      "possible_public_training_archive_overlap": 2334,
-      "unknown_exposure": 3111
+      "possible_public_training_archive_overlap": 1967,
+      "unknown_exposure": 2645
     },
-    "canonical_32k_ok_instances": 5419,
-    "canonical_16k_ok_instances": 5419,
-    "possible_overlap_cross_split_instances": 3022
+    "canonical_32k_ok_instances": 4592,
+    "canonical_16k_ok_instances": 4592,
+    "unknown_provenance_instances": 2645,
+    "known_provenance_instances": 1967,
+    "possible_overlap_cross_split_instances": 2571
   },
   "negative_duration_budget": {
-    "target_summed_hours_all": 26.4822,
-    "target_summed_hours_formal": 26.1165,
-    "union_unique_instances_all": 1560,
-    "union_unique_hard_groups_all": 1556,
-    "union_unique_hours_all": 8.8273,
-    "union_unique_instances_formal": 1551,
-    "union_unique_hard_groups_formal": 1547,
-    "union_unique_hours_formal": 8.7054,
+    "target_summed_hours_all": 23.0142,
+    "target_summed_hours_formal": 23.0142,
+    "union_unique_instances_all": 1330,
+    "union_unique_hard_groups_all": 1326,
+    "union_unique_hours_all": 7.6714,
+    "union_unique_instances_formal": 1330,
+    "union_unique_hard_groups_formal": 1326,
+    "union_unique_hours_formal": 7.6714,
     "union_by_split_role": {
-      "excluded": {
-        "unique_instances": 9,
-        "unique_hard_groups": 9,
-        "union_dedup_hours": 0.1219
-      },
-      "locked_test": {
-        "unique_instances": 221,
-        "unique_hard_groups": 221,
-        "union_dedup_hours": 1.0341
-      },
       "train": {
         "unique_instances": 1104,
         "unique_hard_groups": 1100,
@@ -84,7 +74,7 @@
   "cross_target_candidate_audit": {
     "policy_default_enabled": false,
     "existing_stage9_cross_target_clean_rows": 0,
-    "hypothetical_other_target_unknown_rows": 7161,
+    "hypothetical_other_target_unknown_rows": 6075,
     "hypothetical_heuristic_candidates_without_exclusivity_proof": 0,
     "note": "Disabled by default; absence of also_species is NOT proof of target absence."
   },

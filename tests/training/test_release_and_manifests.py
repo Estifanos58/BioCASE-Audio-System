@@ -186,10 +186,16 @@ def test_real_dataset_v1_release_read_only_smoke() -> None:
     reader = DatasetV1Reader(rel)
     info = reader.preflight(verify_all_audio_checksums=False)
     assert info.overall_passed is True
-    mf = build_recording_target_manifest(reader)
+    # Development pool ONLY (train + validation); NEVER access locked_test labels in dev smoke test.
+    mf = build_recording_target_manifest(reader, allowed_roles={"train", "validation"})
+    assert "locked_test" not in set(mf["split_role"].astype(str))
+    assert "excluded" not in set(mf["split_role"].astype(str))
     rec = reconcile_manifest_counts(mf)
-    assert rec["unique_instances"] == 5445
-    assert rec["total_target_label_rows"] == 16335
+    assert rec["unique_instances"] == 4612
+    assert rec["total_target_label_rows"] == 13836
     assert rec["cross_target_clean_negative_rows"] == 0
+    assert rec["unknown_provenance_instances"] == 2645
+    assert rec["known_provenance_instances"] == 1967
+    assert rec["possible_overlap_cross_split_instances"] == 2571
     budget = compute_negative_duration_budget(mf)
-    assert budget.union_unique_hours_formal == pytest.approx(8.7054, abs=1e-3)
+    assert budget.union_unique_hours_formal == pytest.approx(6.6646 + 1.0067, abs=1e-3)

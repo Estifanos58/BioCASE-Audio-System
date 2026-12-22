@@ -7,13 +7,22 @@ from typing import Any
 
 import pandas as pd
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from biocase_training.registry.run_registry import sha256_file
 
 DEFAULT_TARGETS = ("red_billed_quelea", "village_weaver", "common_bulbul")
+UNKNOWN_PROVENANCE_TOKENS = frozenset({"", "unknown", "none", "unresolved", "null", "nan"})
 ALLOWED_INCOMPLETE_SCREEN_POLICIES = frozenset({"exclude"})
-ALLOWED_OVERLAP_EXPOSURE_POLICIES = frozenset({"flag_and_sensitivity", "disclose", "exclude"})
+ALLOWED_CROSS_SPLIT_OVERLAP_POLICIES = frozenset({"flag_and_sensitivity", "disclose", "exclude"})
+ALLOWED_PRETRAINED_EXPOSURE_POLICIES = frozenset(
+    {
+        "not_applicable_task_trained",
+        "disclose",
+        "exclude_documented_overlap",
+        "exclude_non_disjoint",
+    }
+)
 ALLOWED_UNKNOWN_PROVENANCE_POLICIES = frozenset({"exclude", "retain_disclose"})
 ALLOWED_BALANCING_STRATEGIES = frozenset({"none", "inverse_frequency"})
 ALLOWED_THRESHOLD_METHODS = frozenset({"max_f1", "youden_j"})
@@ -26,6 +35,30 @@ ALLOWED_DISQUALIFYING_OUTCOMES = frozenset(
         "insufficient_cohort_support",
     }
 )
+ALLOWED_ROLE_FILTERS = frozenset({"train_split", "val_split", "eval_only", "development_all"})
+
+
+def is_unknown_recording_provenance(
+    source_site: Any,
+    source_dataset: Any,
+    *,
+    provenance_method: Any = None,
+    source_id_verification_status: Any = None,
+) -> bool:
+    """Determine whether recording-source provenance is unknown using ACTUAL provenance fields.
+
+    NEVER substitutes `label_origin` for recording-source provenance and NEVER upgrades
+    unverified raw source tokens (e.g. `rwtrain`/`rwtest`) into known provenance.
+    """
+    site_s = ("" if source_site is None or pd.isna(source_site) else str(source_site)).strip().lower()
+    ds_s = ("" if source_dataset is None or pd.isna(source_dataset) else str(source_dataset)).strip().lower()
+    pm_s = ("" if provenance_method is None or pd.isna(provenance_method) else str(provenance_method)).strip().lower()
+    _ = source_id_verification_status  # Reserved for stricter verification-tier policies.
+    return (
+        site_s in UNKNOWN_PROVENANCE_TOKENS
+        or ds_s in UNKNOWN_PROVENANCE_TOKENS
+        or pm_s in {"unresolved", "unknown"}
+    )
 
 
 class PolicyBlockedError(RuntimeError):
@@ -105,12 +138,24 @@ class TrainingLabelPolicy(BaseModel):
     per_target_loss_weights: dict[str, float | None] = Field(default_factory=dict)
     balancing_strategy: str | None = None
     incomplete_screen_policy: str | None = None
-    possible_overlap_exposure_policy: str | None = None
+    cross_split_overlap_policy: str | None = None
+    pretrained_exposure_policy: str | None = None
     unknown_provenance_policy: str | None = None
     allow_cross_target_negatives: bool = False
     cross_target_policy_path: str | None = None
     allow_silver_window_loss: bool = False
     allow_human_localized_window_loss: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_conflated_legacy_field(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "possible_overlap_exposure_policy" in data:
+            raise ValueError(
+                "Legacy field 'possible_overlap_exposure_policy' conflates cross-split recording overlap "
+                "with pretrained-model archive exposure. Replace it with independent fields "
+                "'cross_split_overlap_policy' and 'pretrained_exposure_policy'."
+            )
+        return data
 
     def unresolved_decisions(self) -> list[str]:
         issues: list[str] = self.metadata.unresolved_metadata("metadata")
@@ -172,12 +217,19 @@ class TrainingLabelPolicy(BaseModel):
                 f"incomplete_screen_policy={self.incomplete_screen_policy!r} is unsupported "
                 f"(allowed={sorted(ALLOWED_INCOMPLETE_SCREEN_POLICIES)})"
             )
-        if not self.possible_overlap_exposure_policy:
-            issues.append("possible_overlap_exposure_policy is unset")
-        elif self.possible_overlap_exposure_policy not in ALLOWED_OVERLAP_EXPOSURE_POLICIES:
+        if not self.cross_split_overlap_policy:
+            issues.append("cross_split_overlap_policy is unset")
+        elif self.cross_split_overlap_policy not in ALLOWED_CROSS_SPLIT_OVERLAP_POLICIES:
             issues.append(
-                f"possible_overlap_exposure_policy={self.possible_overlap_exposure_policy!r} is unsupported "
-                f"(allowed={sorted(ALLOWED_OVERLAP_EXPOSURE_POLICIES)})"
+                f"cross_split_overlap_policy={self.cross_split_overlap_policy!r} is unsupported "
+                f"(allowed={sorted(ALLOWED_CROSS_SPLIT_OVERLAP_POLICIES)})"
+            )
+        if not self.pretrained_exposure_policy:
+            issues.append("pretrained_exposure_policy is unset")
+        elif self.pretrained_exposure_policy not in ALLOWED_PRETRAINED_EXPOSURE_POLICIES:
+            issues.append(
+                f"pretrained_exposure_policy={self.pretrained_exposure_policy!r} is unsupported "
+                f"(allowed={sorted(ALLOWED_PRETRAINED_EXPOSURE_POLICIES)})"
             )
         if not self.unknown_provenance_policy:
             issues.append("unknown_provenance_policy is unset")
@@ -482,7 +534,7 @@ class ExposurePolicy(BaseModel):
     allow_kaggle_private_audio_upload: bool | None = None
     approved_pretrained_checkpoints: list[str] = Field(default_factory=list)
 
-    def unresolved_decisions(self) -> list[str]:
+    def unresolved_decisions(self, require_approved_checkpoints: bool = True) -> list[str]:
         issues: list[str] = self.metadata.unresolved_metadata("metadata")
         if self.allow_kaggle_private_audio_upload is None:
             issues.append("allow_kaggle_private_audio_upload is unset (verify license/terms before cloud upload)")
@@ -500,9 +552,9 @@ class ExposurePolicy(BaseModel):
             issues.append("allowed_exposure_labels is empty or contains unsupported values")
         if len(set(self.allowed_exposure_labels)) != len(self.allowed_exposure_labels):
             issues.append("allowed_exposure_labels contains duplicates")
-        if not self.approved_pretrained_checkpoints:
-            issues.append("approved_pretrained_checkpoints must pin at least one approved checkpoint SHA-256")
-        elif any(
+        if require_approved_checkpoints and not self.approved_pretrained_checkpoints:
+            issues.append("[phase_5_pretrained_only] approved_pretrained_checkpoints must pin at least one approved checkpoint SHA-256")
+        if self.approved_pretrained_checkpoints and any(
             len(str(value)) != 64 or any(ch not in "0123456789abcdefABCDEF" for ch in str(value))
             for value in self.approved_pretrained_checkpoints
         ):
@@ -588,12 +640,16 @@ def load_shortcut_policy(path: Path, require_approved: bool = True) -> tuple[Sho
     return policy, digest
 
 
-def load_exposure_policy(path: Path, require_approved: bool = True) -> tuple[ExposurePolicy, str]:
+def load_exposure_policy(
+    path: Path,
+    require_approved: bool = True,
+    require_approved_checkpoints: bool = True,
+) -> tuple[ExposurePolicy, str]:
     raw = _load_yaml_dict(path)
     policy = ExposurePolicy.model_validate(raw)
     digest = sha256_file(path)
     if require_approved:
-        issues = policy.unresolved_decisions()
+        issues = policy.unresolved_decisions(require_approved_checkpoints=require_approved_checkpoints)
         if issues:
             raise PolicyBlockedError(
                 f"Exposure policy '{path}' is not approved / incomplete: " + "; ".join(issues)
@@ -607,13 +663,25 @@ def derive_training_masks(
     held_out_fold: int | None = None,
     role_filter: str = "train_split",
     allow_locked_test_eval: bool = False,
+    model_cohort_exposure: dict[str, str] | None = None,
 ) -> pd.DataFrame:
     """Build training-only {y, training_loss_mask, mask_reason} WITHOUT altering any Dataset v1 release columns.
+
+    Independently evaluates:
+    1. Recording-source provenance (`unknown_provenance_policy`) from `source_site`, `source_dataset`,
+       and optional `provenance_method` — NEVER from `label_origin`.
+    2. Possible cross-split recording/session overlap (`cross_split_overlap_policy`) from
+       `possible_overlap_cross_split`, preserving sensitivity reporting flags.
+    3. Pretrained-model archive exposure (`pretrained_exposure_policy`) strictly against the
+       supplied `model_cohort_exposure` matrix keyed by `source_cohort` — NEVER from
+       `possible_overlap_cross_split`.
 
     Expects rows joined with target_labels + split_assignments + negative_strata (see data/manifests.py).
     Set `allow_locked_test_eval=True` ONLY inside the one-shot locked-test evaluator AFTER lock acquisition.
     """
     # Never silently ignore policy switches for unimplemented supervised arms
+    if role_filter not in ALLOWED_ROLE_FILTERS:
+        raise ValueError(f"Unsupported role_filter={role_filter!r}; expected one of {sorted(ALLOWED_ROLE_FILTERS)}.")
     if label_policy.allow_silver_window_loss:
         raise PolicyBlockedError(
             "allow_silver_window_loss=true is not supported by derive_training_masks; "
@@ -639,9 +707,13 @@ def derive_training_masks(
         raise PolicyBlockedError(
             f"Unsupported incomplete_screen_policy={label_policy.incomplete_screen_policy!r}."
         )
-    if label_policy.possible_overlap_exposure_policy not in ALLOWED_OVERLAP_EXPOSURE_POLICIES:
+    if label_policy.cross_split_overlap_policy not in ALLOWED_CROSS_SPLIT_OVERLAP_POLICIES:
         raise PolicyBlockedError(
-            f"Unsupported possible_overlap_exposure_policy={label_policy.possible_overlap_exposure_policy!r}."
+            f"Unsupported cross_split_overlap_policy={label_policy.cross_split_overlap_policy!r}."
+        )
+    if label_policy.pretrained_exposure_policy not in ALLOWED_PRETRAINED_EXPOSURE_POLICIES:
+        raise PolicyBlockedError(
+            f"Unsupported pretrained_exposure_policy={label_policy.pretrained_exposure_policy!r}."
         )
     if label_policy.unknown_provenance_policy not in ALLOWED_UNKNOWN_PROVENANCE_POLICIES:
         raise PolicyBlockedError(
@@ -652,19 +724,38 @@ def derive_training_masks(
             f"Unsupported balancing_strategy={label_policy.balancing_strategy!r}."
         )
 
+    has_provenance_cols = {"source_site", "source_dataset"}.issubset(manifest_df.columns)
+    if label_policy.unknown_provenance_policy == "exclude" and not has_provenance_cols:
+        raise PolicyBlockedError(
+            "unknown_provenance_policy='exclude' requires actual recording-source provenance columns "
+            "('source_site', 'source_dataset'); refusing to substitute 'label_origin'."
+        )
+
+    pt_exp_policy = str(label_policy.pretrained_exposure_policy)
+    if pt_exp_policy in {"exclude_documented_overlap", "exclude_non_disjoint"} and model_cohort_exposure is None:
+        raise PolicyBlockedError(
+            f"pretrained_exposure_policy={pt_exp_policy!r} requires an explicit model_cohort_exposure matrix; "
+            "refusing to substitute 'possible_overlap_cross_split'."
+        )
+
     df = manifest_df.copy()
     allowed_roles = set(label_policy.allowed_development_roles) - set(label_policy.forbidden_roles)
     allowed_origins = set(label_policy.positives.allowed_label_origins)
     allowed_strengths = set(label_policy.positives.allowed_label_strengths)
     allowed_strata = set(label_policy.negatives.allowed_negative_strata)
-    exclude_overlap = label_policy.possible_overlap_exposure_policy == "exclude"
+    exclude_cross_split_overlap = label_policy.cross_split_overlap_policy == "exclude"
     exclude_unknown_prov = label_policy.unknown_provenance_policy == "exclude"
     exclude_incomplete_screen = label_policy.incomplete_screen_policy == "exclude"
+
+    from biocase_training.cohorts.exposure import derive_source_cohort
 
     y_vals: list[float] = []
     masks: list[float] = []
     reasons: list[str] = []
     weights: list[float] = []
+    unknown_prov_flags: list[bool] = []
+    cross_split_flags: list[bool] = []
+    exposure_statuses: list[str] = []
 
     for r in df.itertuples(index=False):
         role = str(r.split_role)
@@ -684,6 +775,39 @@ def derive_training_masks(
         stratum = str(r.negative_stratum)
         concordance = str(getattr(r, "concordance_state", ""))
         cross_split_ov = bool(getattr(r, "possible_overlap_cross_split", False))
+
+        # 1. Recording-source provenance (independent of label_origin!)
+        if has_provenance_cols:
+            is_unknown_prov = is_unknown_recording_provenance(
+                getattr(r, "source_site", None),
+                getattr(r, "source_dataset", None),
+                provenance_method=getattr(r, "provenance_method", None),
+                source_id_verification_status=getattr(r, "source_id_verification_status", None),
+            )
+        else:
+            is_unknown_prov = True
+
+        # 2. Pretrained-model archive exposure (independent of possible_overlap_cross_split!)
+        raw_cohort = getattr(r, "source_cohort", None)
+        cohort_val = (
+            str(raw_cohort).strip().lower()
+            if raw_cohort is not None and not pd.isna(raw_cohort) and str(raw_cohort).strip()
+            else derive_source_cohort(
+                getattr(r, "source_site", None),
+                getattr(r, "source_dataset", None),
+                getattr(r, "raw_source_tag", None),
+            )
+        )
+        if model_cohort_exposure is not None:
+            exp_status = str(model_cohort_exposure.get(cohort_val, "unknown")).strip().lower()
+        elif pt_exp_policy == "not_applicable_task_trained":
+            exp_status = "not_applicable_task_trained"
+        else:
+            exp_status = "not_evaluated_no_model_matrix"
+
+        unknown_prov_flags.append(is_unknown_prov)
+        cross_split_flags.append(cross_split_ov)
+        exposure_statuses.append(exp_status)
 
         # Hard protections: locked_test/excluded and non-permitted NEVER enter training loss
         if role == "excluded" or (role == "locked_test" and not allow_locked_test_eval) or (
@@ -725,18 +849,31 @@ def derive_training_masks(
             weights.append(0.0)
             reasons.append("screen_incomplete")
             continue
-        if exclude_overlap and cross_split_ov:
+        if exclude_cross_split_overlap and cross_split_ov:
             y_vals.append(float("nan"))
             masks.append(0.0)
             weights.append(0.0)
             reasons.append("excluded_possible_overlap_cross_split")
             continue
-        if exclude_unknown_prov and origin.strip().lower() in {"", "unknown", "none", "unresolved", "null", "nan"}:
+        if exclude_unknown_prov and is_unknown_prov:
             y_vals.append(float("nan"))
             masks.append(0.0)
             weights.append(0.0)
             reasons.append("excluded_unknown_provenance")
             continue
+        if model_cohort_exposure is not None:
+            if pt_exp_policy == "exclude_documented_overlap" and exp_status == "documented_overlap":
+                y_vals.append(float("nan"))
+                masks.append(0.0)
+                weights.append(0.0)
+                reasons.append("excluded_pretrained_documented_overlap")
+                continue
+            if pt_exp_policy == "exclude_non_disjoint" and exp_status != "documented_disjoint":
+                y_vals.append(float("nan"))
+                masks.append(0.0)
+                weights.append(0.0)
+                reasons.append(f"excluded_pretrained_{exp_status}")
+                continue
 
         tw = label_policy.per_target_loss_weights.get(tid)
         t_weight = float(tw) if tw is not None else 1.0
@@ -819,6 +956,9 @@ def derive_training_masks(
     df["training_loss_mask"] = masks
     df["training_target_weight"] = weights
     df["training_mask_reason"] = reasons
+    df["is_unknown_provenance"] = unknown_prov_flags
+    df["cross_split_overlap_flagged"] = cross_split_flags
+    df["pretrained_exposure_status"] = exposure_statuses
     return df
 
 
@@ -827,7 +967,7 @@ def build_policy_decision_report(
     expected_release_id: str | None = None,
     expected_schema_version: str | None = None,
 ) -> tuple[dict[str, Any], str]:
-    """Audit all governance policies in configs/training/ and list every unset/unapproved owner decision."""
+    """Audit all governance policies in configs/training/ and report both Phase 4 and Phase 5 readiness."""
     checks: list[tuple[str, str, Any]] = [
         ("training_label_policy.yaml", "training_label_policy", lambda p: load_training_label_policy(p, False)),
         ("cross_target_experiment_policy.yaml", "cross_target_experiment_policy", lambda p: load_cross_target_policy(p, False)),
@@ -836,39 +976,64 @@ def build_policy_decision_report(
         ("shortcut_policy.yaml", "shortcut_policy", lambda p: load_shortcut_policy(p, False)),
         ("exposure_policy.yaml", "exposure_policy", lambda p: load_exposure_policy(p, False)),
     ]
-    summary: dict[str, Any] = {"all_required_approved": True, "cross_policy_issues": [], "policies": {}}
+    summary: dict[str, Any] = {
+        "all_required_approved": True,
+        "phase_4_policies_approved": True,
+        "phase_5_policies_approved": True,
+        "cross_policy_issues": [],
+        "policies": {},
+    }
     loaded_objs: dict[str, Any] = {}
     lines = [
         "# BioCASE Model-Training Policy & Owner Decision Audit",
         "",
-        "| Policy | Exists | Owner Approved | Unresolved Items | SHA-256 (prefix) |",
-        "|---|---|---|---|---|",
+        "| Policy | Exists | Owner Approved | Unresolved (All) | Unresolved (Phase 4) | SHA-256 (prefix) |",
+        "|---|---|---|---:|---:|---|",
     ]
     for fname, key, loader in checks:
         p = policy_dir / fname
         if not p.exists():
-            summary["policies"][key] = {"exists": False, "owner_approved": False, "unresolved": ["file_missing"]}
+            summary["policies"][key] = {
+                "exists": False,
+                "owner_approved": False,
+                "unresolved": ["file_missing"],
+                "unresolved_phase_4": ["file_missing"],
+            }
             if key != "cross_target_experiment_policy":
                 summary["all_required_approved"] = False
-            lines.append(f"| `{fname}` | `False` | `False` | `file_missing` | `-` |")
+                summary["phase_4_policies_approved"] = False
+                summary["phase_5_policies_approved"] = False
+            lines.append(f"| `{fname}` | `False` | `False` | `file_missing` | `file_missing` | `-` |")
             continue
         pol, digest = loader(p)
         loaded_objs[key] = pol
         unresolved = pol.unresolved_decisions()
+        unresolved_p4 = (
+            pol.unresolved_decisions(require_approved_checkpoints=False)
+            if key == "exposure_policy"
+            else list(unresolved)
+        )
         approved = bool(pol.metadata.owner_approved)
         is_ct_enabled = key == "cross_target_experiment_policy" and bool(pol.enabled)
-        if key != "cross_target_experiment_policy" and (not approved or unresolved):
-            summary["all_required_approved"] = False
+        if key != "cross_target_experiment_policy":
+            if not approved or unresolved:
+                summary["all_required_approved"] = False
+                summary["phase_5_policies_approved"] = False
+            if not approved or unresolved_p4:
+                summary["phase_4_policies_approved"] = False
         if is_ct_enabled and (not approved or unresolved):
             summary["all_required_approved"] = False
+            summary["phase_4_policies_approved"] = False
+            summary["phase_5_policies_approved"] = False
         summary["policies"][key] = {
             "exists": True,
             "owner_approved": approved,
             "enabled": bool(pol.enabled) if key == "cross_target_experiment_policy" else True,
             "sha256": digest,
             "unresolved": unresolved,
+            "unresolved_phase_4": unresolved_p4,
         }
-        lines.append(f"| `{fname}` | `True` | `{approved}` | {len(unresolved)} | `{digest[:12]}` |")
+        lines.append(f"| `{fname}` | `True` | `{approved}` | {len(unresolved)} | {len(unresolved_p4)} | `{digest[:12]}` |")
 
     # Cross-policy consistency checks
     cp_issues: list[str] = []
@@ -917,7 +1082,14 @@ def build_policy_decision_report(
                 )
     if cp_issues:
         summary["all_required_approved"] = False
+        summary["phase_4_policies_approved"] = False
+        summary["phase_5_policies_approved"] = False
         summary["cross_policy_issues"] = cp_issues
+    if lp is not None and lp.pretrained_exposure_policy == "not_applicable_task_trained":
+        summary["phase_5_policies_approved"] = False
+        summary.setdefault("phase_5_only_notes", []).append(
+            "training_label_policy.pretrained_exposure_policy='not_applicable_task_trained' blocks Phase 5 pretrained benchmarks until an exposure-aware policy is approved."
+        )
 
     lines.extend(["", "## Unresolved Owner Decisions", ""])
     any_open = False
@@ -933,6 +1105,11 @@ def build_policy_decision_report(
         lines.append("### `cross_policy_consistency`")
         for u in cp_issues:
             lines.append(f"- {u}")
+        lines.append("")
+    if summary.get("phase_5_only_notes"):
+        lines.append("### `phase_5_pretrained_benchmark_notes`")
+        for n in summary["phase_5_only_notes"]:
+            lines.append(f"- {n}")
         lines.append("")
     if not any_open:
         lines.append("All required policy decisions are approved and populated.")
