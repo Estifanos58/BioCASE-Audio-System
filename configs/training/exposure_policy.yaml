@@ -1,14 +1,14 @@
 # BioCASE Pretrained-Model & Cloud Exposure Policy (Proposed Conservative Configuration)
-# Human approval metadata and external cloud/checkpoint permissions MUST NOT be fabricated.
+# Owner approval recorded: Estifanos Kebede, 2026-12-22; external cloud/checkpoint permissions remain conservative.
 
 metadata:
   version: "1.0.0-proposed"
-  owner_approved: false
-  approved_by: null
-  approval_date: null
+  owner_approved: true
+  approved_by: "Estifanos Kebede"
+  approval_date: "2026-12-22"
   rationale: >-
-    Conservative exposure policy keeping Kaggle private audio upload DISABLED (false) until external
-    source licenses and platform terms are formally verified and signed off by the owner.
+    Owner-approved conservative exposure policy keeping Kaggle private audio upload DISABLED (false)
+    because external source licenses and platform terms have not been verified. Policy approval does not grant upload rights.
     approved_pretrained_checkpoints remains empty until official BirdNET+ V3.0.1 / Perch v2
     weights are downloaded, license-verified, and SHA-256 pinned (blocks Phase 5 only; Phase 4
     task-trained CRNN+MIL does not require pretrained checkpoints).
