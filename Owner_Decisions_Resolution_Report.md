@@ -3,14 +3,13 @@
 **Dataset Release:** `run_20261220T071549Z` (`1.0.0`, schema `1.4`, `manifest_sha256=bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f`)  
 **Development Pool Audited (Read-Only, `locked_test` Excluded):** `train` (`3,798`) + `validation` (`814`) = **`4,612` permitted instances (`13,836` target-label rows)**  
 **Status Summary:**
-- **Technically Resolved (Proposed Values in YAML):** `44 / 59` (plus split of conflated `possible_overlap_exposure_policy` into two independent fields: `cross_split_overlap_policy` and `pretrained_exposure_policy`)
-- **Remaining Human Sign-Offs (NEVER fabricated):** `15 / 59` (`owner_approved`, `approved_by`, `approval_date` across 5 active policies)
-- **Additional External/Downstream Approvals Still Required:** Kaggle private audio upload authorization (kept conservatively `false`), Phase 5 pretrained checkpoint SHA-256 & license pinning (`[]`), Phase 9 hardware spec, Phase 10 one-shot locked-test permit confirmation.
-- **Phase 4 (`train-mil` CRNN+MIL) Status:** **NO-GO (BLOCKED pending human sign-off on the 5 active policy files and fresh Phase 1.5 rerun after approval).** Technically ready once owner confirms and signs off.
+- **Technically Resolved and Owner-Approved:** `44 / 59` technical decisions; all `15 / 15` formal approval fields are now signed off by the project owner on `2026-12-22` across the 5 active policies.
+- **Remaining External/Downstream Requirements:** Kaggle private audio upload authorization remains disabled (`false`) pending source-license/platform verification; Phase 5 pretrained checkpoint SHA-256 & license pinning remains empty (`[]`); Phase 9 hardware specification and Phase 10 one-shot locked-test permit remain future requirements.
+- **Phase 4 (`train-mil` CRNN+MIL) Status:** **Policy approvals COMPLETE. Execution remains gated on a fresh passing Phase 1.5 audit using the updated policy hashes, current release preflight, and authorization to transfer the audio to the chosen compute environment.**
 - **Phase 5 (`benchmark-encoders`) Status:** **NO-GO (BLOCKED on human approvals + unpinned pretrained checkpoints/licenses + `pretrained_exposure_policy` override from `'not_applicable_task_trained'` to `'disclose'`).**
 - **Phase 6 (`select-teacher`) Qualification Outlook:** **Expected `no_qualified_teacher` on Dataset v1** due to extreme source confounding and insufficient dual-class cohort support (`red_billed_quelea` has only `36` min dual-class groups inside `xeno-canto` vs required `50`; all other cohorts have `0` in one class).
 
-> **Governance Guarantee:** No owner approval, approving identity, approval date, cloud-upload permission, or pretrained checkpoint SHA-256/license was fabricated. All `metadata.owner_approved` fields remain `false`, all `approved_by` and `approval_date` fields remain `null`, `allow_kaggle_private_audio_upload` remains `false`, and `approved_pretrained_checkpoints` remains `[]`.
+> **Governance Record:** The project owner approved the five active policies on `2026-12-22`. All five now record `owner_approved: true`, `approved_by: "Estifanos Kebede"`, and `approval_date: "2026-12-22"`. No cloud-upload permission or pretrained checkpoint license/hash was inferred: `allow_kaggle_private_audio_upload` remains `false` and `approved_pretrained_checkpoints` remains `[]`.
 
 ---
 
@@ -32,16 +31,16 @@
 Status legend:
 - `PROPOSED_TECHNICAL` — Resolved with evidence from Dataset v1; awaiting owner confirmation via `owner_approved: true`.
 - `CONSERVATIVE_HOLD_HUMAN` — External permission/artifact required; set conservatively and **cannot** be authorized by an agent.
-- `HUMAN_REQUIRED` — Formal sign-off identity/date/flag; intentionally left unset (`false` / `null`).
+- `OWNER_APPROVED` — Formal project-owner sign-off recorded on `2026-12-22`.
 
 ### 1. `training_label_policy.yaml` (18 original decisions; item #13 split into 13a + 13b)
 
 | # | Field | Proposed Value | Evidence & Rationale | Confidence | Approval Status |
 |---:|---|---|---|---|---|
 | 1 | `metadata.version` | `"1.0.0-proposed"` | Versioned draft bound to Dataset v1 `run_20261220T071549Z` and updated independent policy schema. | High | `PROPOSED_TECHNICAL` |
-| 2 | `metadata.owner_approved` | `false` | Must only be set to `true` by the project owner after reviewing this report. | N/A | `HUMAN_REQUIRED` |
-| 3 | `metadata.approved_by` | `null` | Human approver identity cannot be fabricated by an agent. | N/A | `HUMAN_REQUIRED` |
-| 4 | `metadata.approval_date` | `null` | Human approval date cannot be fabricated by an agent. | N/A | `HUMAN_REQUIRED` |
+| 2 | `metadata.owner_approved` | `true` | Approved by project owner on `2026-12-22`. | N/A | `OWNER_APPROVED` |
+| 3 | `metadata.approved_by` | "Estifanos Kebede" | Project owner identity recorded. | N/A | `OWNER_APPROVED` |
+| 4 | `metadata.approval_date` | "2026-12-22" | Project owner approval date recorded. | N/A | `OWNER_APPROVED` |
 | 5 | `metadata.source_release_id` | `"run_20261220T071549Z"` | Verified directly from `../biocase_dataset_v1_r2/release/release_manifest.json` and Phase 0 preflight. | High | `PROPOSED_TECHNICAL` |
 | 6 | `metadata.rationale` | *(summary string in YAML)* | Documents dev-pool counts, weak-label scope, Stage 9 override, provenance/overlap/exposure separation, and disabled experimental arms. | High | `PROPOSED_TECHNICAL` |
 | 7 | `allowed_development_roles` | `["train", "validation"]` | Option A: combined train + validation 5-fold CV pool using frozen Stage 6 folds. Original `validation` role is **no longer an untouched holdout**. | High | `PROPOSED_TECHNICAL` |
@@ -67,9 +66,9 @@ Status legend:
 | # | Field | Proposed Value | Evidence & Rationale | Confidence | Approval Status |
 |---:|---|---|---|---|---|
 | 19 | `metadata.version` | `"1.0.0-proposed"` | Versioned draft bound to Dataset v1. | High | `PROPOSED_TECHNICAL` |
-| 20 | `metadata.owner_approved` | `false` | Human sign-off required. | N/A | `HUMAN_REQUIRED` |
-| 21 | `metadata.approved_by` | `null` | Human identity required. | N/A | `HUMAN_REQUIRED` |
-| 22 | `metadata.approval_date` | `null` | Human approval date required. | N/A | `HUMAN_REQUIRED` |
+| 20 | `metadata.owner_approved` | `true` | Approved by project owner on `2026-12-22`. | N/A | `OWNER_APPROVED` |
+| 21 | `metadata.approved_by` | "Estifanos Kebede" | Project owner identity recorded. | N/A | `OWNER_APPROVED` |
+| 22 | `metadata.approval_date` | "2026-12-22" | Project owner approval date recorded. | N/A | `OWNER_APPROVED` |
 | 23 | `metadata.source_release_id` | `"run_20261220T071549Z"` | Matches live Dataset v1 manifest. | High | `PROPOSED_TECHNICAL` |
 | 24 | `metadata.rationale` | *(summary string in YAML)* | Cites exact screen-complete fold support ranges and loss of untouched validation holdout. | High | `PROPOSED_TECHNICAL` |
 | 25 | `protocol` | `"option_a_five_fold_combined_train_validation"` | Combined `train` + `validation` pool with frozen Stage 6 folds; `validation_role_is_untouched_holdout: false`. | High | `PROPOSED_TECHNICAL` |
@@ -85,9 +84,9 @@ Status legend:
 | # | Field | Proposed Value | Evidence & Rationale | Confidence | Approval Status |
 |---:|---|---|---|---|---|
 | 30 | `metadata.version` | `"1.0.0-proposed"` | Versioned draft bound to Dataset v1. | High | `PROPOSED_TECHNICAL` |
-| 31 | `metadata.owner_approved` | `false` | Human sign-off required. | N/A | `HUMAN_REQUIRED` |
-| 32 | `metadata.approved_by` | `null` | Human identity required. | N/A | `HUMAN_REQUIRED` |
-| 33 | `metadata.approval_date` | `null` | Human approval date required. | N/A | `HUMAN_REQUIRED` |
+| 31 | `metadata.owner_approved` | `true` | Approved by project owner on `2026-12-22`. | N/A | `OWNER_APPROVED` |
+| 32 | `metadata.approved_by` | "Estifanos Kebede" | Project owner identity recorded. | N/A | `OWNER_APPROVED` |
+| 33 | `metadata.approval_date` | "2026-12-22" | Project owner approval date recorded. | N/A | `OWNER_APPROVED` |
 | 34 | `metadata.source_release_id` | `"run_20261220T071549Z"` | Matches live Dataset v1 manifest. | High | `PROPOSED_TECHNICAL` |
 | 35 | `metadata.rationale` | *(summary string in YAML)* | Pre-registers nested OOF evaluation, shortcut margin, multi-seed requirement, and honest cohort-support floor. | High | `PROPOSED_TECHNICAL` |
 | 36 | `development_protocol` | `"option_a_five_fold_combined_train_validation"` | Consistent with `development_cv_policy.yaml`. | High | `PROPOSED_TECHNICAL` |
@@ -107,9 +106,9 @@ Status legend:
 | # | Field | Proposed Value | Evidence & Rationale | Confidence | Approval Status |
 |---:|---|---|---|---|---|
 | 45 | `metadata.version` | `"1.0.0-proposed"` | Versioned draft bound to Dataset v1. | High | `PROPOSED_TECHNICAL` |
-| 46 | `metadata.owner_approved` | `false` | Human sign-off required. | N/A | `HUMAN_REQUIRED` |
-| 47 | `metadata.approved_by` | `null` | Human identity required. | N/A | `HUMAN_REQUIRED` |
-| 48 | `metadata.approval_date` | `null` | Human approval date required. | N/A | `HUMAN_REQUIRED` |
+| 46 | `metadata.owner_approved` | `true` | Approved by project owner on `2026-12-22`. | N/A | `OWNER_APPROVED` |
+| 47 | `metadata.approved_by` | "Estifanos Kebede" | Project owner identity recorded. | N/A | `OWNER_APPROVED` |
+| 48 | `metadata.approval_date` | "2026-12-22" | Project owner approval date recorded. | N/A | `OWNER_APPROVED` |
 | 49 | `metadata.source_release_id` | `"run_20261220T071549Z"` | Matches live Dataset v1 manifest. | High | `PROPOSED_TECHNICAL` |
 | 50 | `metadata.rationale` | *(summary string in YAML)* | Aligns margin and disqualifiers with `selection_policy.yaml`. | High | `PROPOSED_TECHNICAL` |
 | 51 | `practical_delta_macro_ap` | `0.02` | Identical to `selection_policy.shortcut_gate.practical_delta_macro_ap`. | Medium-High | `PROPOSED_TECHNICAL` |
@@ -122,9 +121,9 @@ Status legend:
 | # | Field | Proposed Value | Evidence & Rationale | Confidence | Approval Status |
 |---:|---|---|---|---|---|
 | 53 | `metadata.version` | `"1.0.0-proposed"` | Versioned draft bound to Dataset v1. | High | `PROPOSED_TECHNICAL` |
-| 54 | `metadata.owner_approved` | `false` | Human sign-off required. | N/A | `HUMAN_REQUIRED` |
-| 55 | `metadata.approved_by` | `null` | Human identity required. | N/A | `HUMAN_REQUIRED` |
-| 56 | `metadata.approval_date` | `null` | Human approval date required. | N/A | `HUMAN_REQUIRED` |
+| 54 | `metadata.owner_approved` | `true` | Approved by project owner on `2026-12-22`. | N/A | `OWNER_APPROVED` |
+| 55 | `metadata.approved_by` | "Estifanos Kebede" | Project owner identity recorded. | N/A | `OWNER_APPROVED` |
+| 56 | `metadata.approval_date` | "2026-12-22" | Project owner approval date recorded. | N/A | `OWNER_APPROVED` |
 | 57 | `metadata.source_release_id` | `"run_20261220T071549Z"` | Matches live Dataset v1 manifest. | High | `PROPOSED_TECHNICAL` |
 | 58 | `metadata.rationale` | *(summary string in YAML)* | Keeps cloud upload disabled and Phase 5 checkpoint list empty pending license/hash verification. | High | `PROPOSED_TECHNICAL` |
 | 59 | `allow_kaggle_private_audio_upload` | `false` | **Conservative hold:** ESC-50 individual Freesound clip licenses and Rwandan dataset terms are not cleared for cloud upload. Cannot be enabled by an agent without documented owner/license authorization. | High | `CONSERVATIVE_HOLD_HUMAN` |
@@ -132,9 +131,9 @@ Status legend:
 
 ---
 
-## Remaining Human Sign-Offs (Cannot Be Made by an Agent)
+## Completed Owner Sign-Offs and Remaining External Requirements
 
-1. **Governance approval metadata (15 items):** Setting `owner_approved: true`, `approved_by: "<owner name>"`, and `approval_date: "YYYY-MM-DD"` in each of the 5 active policy YAMLs (`training_label_policy.yaml`, `development_cv_policy.yaml`, `selection_policy.yaml`, `shortcut_policy.yaml`, `exposure_policy.yaml`).
+1. **Governance approval metadata (15 items): COMPLETE.** The five active policy YAMLs now record `owner_approved: true`, `approved_by: "Estifanos Kebede"`, and `approval_date: "2026-12-22"`.
 2. **Cloud-upload / redistribution permission:** Authorizing `allow_kaggle_private_audio_upload: true` only after confirming ESC-50 Freesound clip terms, Xeno-canto redistribution terms, Rwandan data terms, and Kaggle dataset privacy terms.
 3. **Pretrained checkpoint provenance & licenses (Phase 5):** Downloading official BirdNET+ V3.0.1 and Google Perch v2 artifacts, verifying exact licenses, computing SHA-256 digests, and populating `approved_pretrained_checkpoints`, `birdnet3_mil.yaml`, and `perchv2_mil.yaml` (plus changing `pretrained_exposure_policy` to `"disclose"`).
 4. **Embedded hardware specification (Phase 9):** Selecting board variant, Flash/RAM budgets, microphone, runtime, latency ceiling, and calibration audio in `student.yaml`.
@@ -172,7 +171,8 @@ Dataset v1 exhibits **severe structural source confounding** (dev pool, `locked_
 
 ## Final GO / NO-GO Decision
 
-- **Is Phase 4 (`train-mil`) genuinely authorized right now?** **NO (`NO-GO`, blocked).** All 5 active policy files retain `owner_approved: false`, `approved_by: null`, `approval_date: null`, and Phase 1.5 reports `gate_status=blocked_incomplete_or_unapproved_policies`.
-- **What unblocks Phase 4 locally?** Owner reviews and signs off on the 5 active YAML files (keeping `approved_pretrained_checkpoints: []` and `allow_kaggle_private_audio_upload: false` is now allowed for Phase 4!), then runs `phase-1-5-audit --release-root ../biocase_dataset_v1_r2 --policy-dir configs/training --run-shortcut-baselines`, and then runs `train-mil` locally. (Kaggle execution additionally requires documented upload authorization in `exposure_policy.yaml`.)
+- **Are the five Phase 4 policy approvals complete?** **YES.** All 15 formal approval fields have been recorded. The previously committed Phase 1.5 report is now stale because the policy hashes changed.
+- **What remains before Phase 4 training?** Run current release preflight, regenerate Phase 1.5 with `--run-shortcut-baselines`, confirm `gate_status=ready_for_supervised_phase_4`, then execute `train-mil`. For Kaggle, do not upload private audio while `allow_kaggle_private_audio_upload: false`; obtain and document applicable upload rights first.
+
 - **Is Phase 5 (`benchmark-encoders`) authorized?** **NO (`NO-GO`, blocked)** — requires Phase 4 approvals + verified checkpoint SHA-256/licenses + `pretrained_exposure_policy: "disclose"`.
 - **Is Phase 10 (`eval-locked-test`) authorized?** **NO (`NO-GO`, blocked)** — requires a qualified model, signed `FinalLockedTestPermit`, and shared persistent lock URI (mandatory on Kaggle).
