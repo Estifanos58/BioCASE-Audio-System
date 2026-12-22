@@ -1,12 +1,12 @@
 # BioCASE Pre-Registered Model Selection Policy (Proposed Evidence-Backed Configuration)
 # Grounded in Phase 1.5 shortcut results and Dataset v1 dev-pool support.
-# Human approval metadata MUST remain unset/false until the project owner signs off.
+# Owner approval recorded: Estifanos Kebede, 2026-12-22.
 
 metadata:
   version: "1.0.0-proposed"
-  owner_approved: false
-  approved_by: null
-  approval_date: null
+  owner_approved: true
+  approved_by: "Estifanos Kebede"
+  approval_date: "2026-12-22"
   rationale: >-
     Pre-registered selection criteria using nested OOF threshold evaluation (max_f1), no calibration,
     3 finalist seeds, and deterministic tie-breaking. Pooled dev metadata_plus_duration baseline
