@@ -1,11 +1,11 @@
 # BioCASE Shortcut Evaluation Policy (Proposed Evidence-Backed Configuration)
-# Human approval metadata MUST remain unset/false until the project owner signs off.
+# Owner approval recorded: Estifanos Kebede, 2026-12-22.
 
 metadata:
   version: "1.0.0-proposed"
-  owner_approved: false
-  approved_by: null
-  approval_date: null
+  owner_approved: true
+  approved_by: "Estifanos Kebede"
+  approval_date: "2026-12-22"
   rationale: >-
     Matches selection_policy.yaml practical_delta_macro_ap=0.02, enforces mandatory within-cohort
     (xeno-canto) shortcut checks, and disqualifies pooled shortcut failures, within-cohort shortcut
