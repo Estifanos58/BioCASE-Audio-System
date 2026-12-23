@@ -31,6 +31,10 @@ def verify_candidate_rows(oof: pd.DataFrame, eligible: pd.DataFrame) -> None:
     expected = eligible[keys + ["overlay_group_id", "overlay_development_fold", "split_role", "training_y"]].copy()
     actual = oof[keys + ["overlay_group_id", "overlay_development_fold", "split_role", "y"]].copy()
     expected = expected.rename(columns={"training_y": "y"})
+    if not expected["y"].isin([0, 1]).all() or not actual["y"].isin([0, 1]).all():
+        raise ValueError("Candidate OOF contains nonbinary labels.")
+    expected["y"] = expected["y"].astype("int64")
+    actual["y"] = actual["y"].astype("int64")
     if expected.duplicated(keys).any() or actual.duplicated(keys).any():
         raise ValueError("Duplicate candidate OOF identity.")
     sort = keys

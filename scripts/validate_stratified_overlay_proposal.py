@@ -189,11 +189,12 @@ def main():
     # The disabled experiment is inventoried separately from the five training-gate hashes.
     policy_hashes = {k: v for k, v in hashes.items() if k != "cross_target_experiment_policy"}
     candidate_cv, _ = load_development_cv_policy(OUTPUT / "policies/development_cv_policy.yaml", require_approved=False)
+    candidate_lp, _ = load_training_label_policy(OUTPUT / "policies/training_label_policy.yaml", require_approved=False)
     shortcut, _ = load_shortcut_policy(OUTPUT / "policies/shortcut_policy.yaml", require_approved=False)
     validate_policy_features(shortcut)
     candidate = build_recording_target_manifest(reader, overlay_dir=overlay_dir,
         expected_parent_manifest_sha256=DATA_SHA, allow_unapproved_candidate=True)
-    eligible = derive_training_masks(candidate, lp, role_filter="eval_only")
+    eligible = derive_training_masks(candidate, candidate_lp, role_filter="eval_only")
     eligible = eligible[eligible.training_loss_mask.gt(0)].copy()
     xc = eligible[eligible.source_cohort.eq("xeno-canto")].copy()
     if not xc.training_y.isin([0, 1]).all() or xc.duplicated(["instance_id", "target_id"]).any():
