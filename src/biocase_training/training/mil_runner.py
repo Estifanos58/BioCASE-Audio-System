@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -21,6 +21,7 @@ from biocase_training.evaluation.metrics import (
     cluster_bootstrap_macro_ap,
     compute_binary_target_metrics,
     compute_cohort_metrics,
+    cross_target_diagnostics,
     compute_nested_oof_threshold_metrics,
     evaluate_full_and_candidate_clean,
     evaluate_shortcut_gate,
@@ -133,7 +134,62 @@ class MILTrainConfig:
     preprocessing_config: dict[str, Any] = field(default_factory=dict)
     model_config: dict[str, Any] = field(default_factory=dict)
     source_teacher_oof_sha256: str | None = None
+    training_windows_per_bag: int | None = None
+    device: str = "auto"
     extra: dict[str, Any] = field(default_factory=dict)
+
+
+def resolve_training_device(requested: str = "auto") -> Any:
+    import torch
+
+    if requested == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device(requested)
+    if device.type == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("CUDA explicitly requested but unavailable.")
+    return device
+
+
+def _batch_to_device(batch: dict[str, Any], device: Any) -> dict[str, Any]:
+    return {k: (v.pin_memory() if device.type == "cuda" else v).to(device, non_blocking=device.type == "cuda")
+            for k, v in batch.items()}
+
+
+def sample_training_windows(b: BagTensorSample, count: int | None, seed: int, epoch: int) -> BagTensorSample:
+    """Draw one window per temporal stratum with a recording-specific epoch seed."""
+    import hashlib
+    n = len(b.features)
+    if count is None or n <= count:
+        return b
+    if count < 1:
+        raise ValueError("training window count must be positive")
+    digest = hashlib.sha256(f"{seed}:{epoch}:{b.instance_id}".encode()).digest()
+    rng = np.random.default_rng(int.from_bytes(digest[:8], "little"))
+    edges = np.linspace(0, n, count + 1, dtype=int)
+    idx = np.array([rng.integers(edges[i], edges[i + 1]) for i in range(count)])
+    def subset(value: Any) -> Any:
+        return None if value is None else value[idx]
+    def metadata(value: tuple) -> tuple:
+        return tuple(value[i] for i in idx) if value else ()
+    return replace(b, features=b.features[idx], raw_windows=subset(b.raw_windows),
+                   teacher_soft_targets=subset(b.teacher_soft_targets),
+                   teacher_alignment_mask=subset(b.teacher_alignment_mask),
+                   window_ids=metadata(b.window_ids), window_starts_s=metadata(b.window_starts_s),
+                   window_ends_s=metadata(b.window_ends_s))
+
+
+def validate_baseline_before_training(samples: list[BagTensorSample], cfg: MILTrainConfig,
+                                      baseline: pd.DataFrame | None, audit: dict | None) -> None:
+    if baseline is None:
+        if audit is not None:
+            raise ValueError("Baseline audit supplied without predictions.")
+        return
+    rows = [{"instance_id": b.instance_id, "target_id": tid, "split_group_id": b.split_group_id,
+             "development_fold": b.development_fold, "split_role": b.split_role, "y": int(b.y[c])}
+            for b in samples for c, tid in enumerate(cfg.target_ids) if b.mask[c] > 0]
+    validate_baseline_oof_against_eval(pd.DataFrame(rows), baseline, audit,
+        cfg.dataset_manifest_sha256, cfg.dataset_release_id, cfg.dataset_schema_version,
+        dict(cfg.policy_versions_and_hashes))
 
 
 def _collate_bags(
@@ -212,15 +268,15 @@ def _collate_bags(
             kd_m[i, :n] = np.asarray(b.teacher_alignment_mask, dtype=np.float32)
 
     out = {
-        "x": torch.tensor(x_arr, dtype=torch.float32),
-        "valid_mask": torch.tensor(valid_arr, dtype=torch.bool),
-        "y": torch.tensor(y_arr, dtype=torch.float32),
-        "mask": torch.tensor(m_arr, dtype=torch.float32),
-        "weights": torch.tensor(w_arr, dtype=torch.float32),
+        "x": torch.from_numpy(x_arr),
+        "valid_mask": torch.from_numpy(valid_arr),
+        "y": torch.from_numpy(y_arr),
+        "mask": torch.from_numpy(m_arr),
+        "weights": torch.from_numpy(w_arr),
     }
     if kd_q is not None and kd_m is not None:
-        out["kd_targets"] = torch.tensor(kd_q, dtype=torch.float32)
-        out["kd_mask"] = torch.tensor(kd_m, dtype=torch.float32)
+        out["kd_targets"] = torch.from_numpy(kd_q)
+        out["kd_mask"] = torch.from_numpy(kd_m)
     return out
 
 
@@ -281,13 +337,14 @@ def _predict_bags(
     import torch
 
     model.eval()
+    device = next(model.parameters(), torch.empty(0)).device
     all_probs: list[np.ndarray] = []
     all_weights: list[np.ndarray] = []
     all_win_probs: list[np.ndarray | None] = []
     with torch.no_grad():
         for start in range(0, len(samples), max(1, int(batch_size))):
             sub = samples[start : start + max(1, int(batch_size))]
-            col = _collate_bags(sub, apply_spec_aug=False, rng_seed=0)
+            col = _batch_to_device(_collate_bags(sub, apply_spec_aug=False, rng_seed=0), device)
             logits, weights = model(col["x"], valid_mask=col["valid_mask"])
             probs = torch.sigmoid(logits).cpu().numpy()
             w_np = weights.cpu().numpy()
@@ -429,7 +486,8 @@ def train_single_fold_mil(
     torch.manual_seed(int(cfg.seed) + int(held_out_fold))
     np.random.seed(int(cfg.seed) + int(held_out_fold))
 
-    model = model_factory()
+    device = resolve_training_device(cfg.device)
+    model = model_factory().to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=float(cfg.learning_rate), weight_decay=float(cfg.weight_decay))
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, int(cfg.epochs)))
 
@@ -462,6 +520,7 @@ def train_single_fold_mil(
             "weight_decay": float(cfg.weight_decay),
             "batch_size_bags": int(cfg.batch_size_bags),
             "seed": int(cfg.seed),
+            "training_windows_per_bag": cfg.training_windows_per_bag,
             "kd_weight": float(cfg.kd_weight),
             "kd_temperature": float(cfg.kd_temperature),
             "checkpoint_selection_mode": sel_mode,
@@ -509,8 +568,8 @@ def train_single_fold_mil(
     bs = max(1, int(cfg.batch_size_bags))
     kd_w = float(cfg.kd_weight)
     kd_tau = float(cfg.kd_temperature)
-    pos_w_t = torch.tensor(class_bal_pos_w, dtype=torch.float32)
-    neg_w_t = torch.tensor(class_bal_neg_w, dtype=torch.float32)
+    pos_w_t = torch.tensor(class_bal_pos_w, dtype=torch.float32, device=device)
+    neg_w_t = torch.tensor(class_bal_neg_w, dtype=torch.float32, device=device)
 
     for epoch in range(start_epoch, int(cfg.epochs)):
         model.train()
@@ -521,14 +580,15 @@ def train_single_fold_mil(
 
         epoch_losses: list[float] = []
         for step_i, start in enumerate(range(0, len(ordered_bags), bs)):
-            sub = ordered_bags[start : start + bs]
+            sub = [sample_training_windows(b, cfg.training_windows_per_bag, cfg.seed + held_out_fold, epoch) for b in ordered_bags[start : start + bs]]
             col = _collate_bags(
                 sub,
                 apply_spec_aug=cfg.spec_augment_train_only,
                 rng_seed=cfg.seed + epoch * 997 + step_i * 13,
                 aug_cfg=cfg.augmentation_config,
             )
-            optimizer.zero_grad()
+            col = _batch_to_device(col, device)
+            optimizer.zero_grad(set_to_none=True)
             logits, _ = model(col["x"], valid_mask=col["valid_mask"])
             eff_w = col["weights"] * torch.where(col["y"] > 0.5, pos_w_t.unsqueeze(0), neg_w_t.unsqueeze(0))
             loss = masked_bce_with_logits_torch(logits, col["y"], col["mask"], target_weights=eff_w)
@@ -970,6 +1030,7 @@ def run_mil_cross_validation(
     output_dir.mkdir(parents=True, exist_ok=True)
     assert_locked_test_excluded(pd.Series([b.split_role for b in all_samples]), "run_mil_cross_validation")
 
+    validate_baseline_before_training(all_samples, cfg, baseline_oof_df, baseline_audit)
     folds = sorted({int(b.development_fold) for b in all_samples if int(b.development_fold) >= 0})
     if len(folds) < 2:
         raise ValueError(f"Need >= 2 frozen development folds for CV; found {folds}.")
@@ -1115,6 +1176,7 @@ def run_mil_cross_validation(
         "model_family": cfg.model_family,
         "pooling_mode": cfg.pooling_mode,
         "seed": int(cfg.seed),
+        "device": str(resolve_training_device(cfg.device)),
         "n_seeds": 1,
         "kd_weight": float(cfg.kd_weight),
         "kd_temperature": float(cfg.kd_temperature),
@@ -1135,7 +1197,9 @@ def run_mil_cross_validation(
         "per_target": per_target,
         "cluster_bootstrap": ci,
         "overlap_sensitivity": overlap_sens,
+        "source_confounding_warning": "Pooled scores may reflect source differences; inspect separate within-cohort metrics.",
         "cohort_metrics": cohort_res,
+        "cross_target_diagnostics": cross_target_diagnostics(oof_df),
         "support_summary": support_summary,
         "shortcut_comparison": shortcut_comp,
         "shortcut_gate": shortcut_gate,
@@ -1324,6 +1388,8 @@ def run_multi_seed_mil_cv(
         "pooling_mode": base_cfg.pooling_mode,
         "seeds": clean_seeds,
         "n_seeds": len(clean_seeds),
+        "cohort_metrics": compute_cohort_metrics(agg_oof, prob_col="prob"),
+        "cross_target_diagnostics": cross_target_diagnostics(agg_oof),
         "seed_summaries": seed_results,
         "mean_seed_macro_ap": round(float(np.mean(seed_aps)), 5) if seed_aps else None,
         "std_seed_macro_ap": round(float(np.std(seed_aps)), 5) if seed_aps else None,

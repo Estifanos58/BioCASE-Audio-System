@@ -544,3 +544,27 @@ class FinalLockedTestPermit:
         ):
             if not str(val or "").strip():
                 raise LockedTestGuardError(f"Locked-test evaluation blocked: missing pre-registered '{name}'.")
+
+
+def cross_target_diagnostics(oof: pd.DataFrame) -> list[dict[str, Any]]:
+    """Compare scores on observed positives with jointly observed labels only."""
+    required = {"instance_id", "target_id", "y", "prob", "source_cohort"}
+    if not required.issubset(oof.columns):
+        raise ValueError("Cross-target diagnostics require labeled OOF rows.")
+    if oof.duplicated(["instance_id", "target_id"]).any():
+        raise ValueError("Duplicate instance/target rows in cross-target diagnostics.")
+    rows = []
+    for cohort, group in [("pooled", oof), *list(oof.groupby("source_cohort", sort=True))]:
+        for target, positives in group[group["y"] == 1].groupby("target_id"):
+            for other in sorted(group["target_id"].unique()):
+                if other == target:
+                    continue
+                paired = positives[["instance_id"]].merge(
+                    group[group["target_id"] == other][["instance_id", "y", "prob"]],
+                    on="instance_id", validate="one_to_one")
+                rows.append({"cohort": str(cohort), "positive_target": str(target),
+                             "other_target": str(other), "jointly_observed": len(paired),
+                             "other_positive": int((paired["y"] == 1).sum()),
+                             "other_negative": int((paired["y"] == 0).sum()),
+                             "mean_other_score": float(paired["prob"].mean()) if len(paired) else None})
+    return rows

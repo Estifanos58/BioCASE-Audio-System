@@ -275,6 +275,7 @@ def save_torch_checkpoint(
         "scheduler_state_dict": scheduler.state_dict() if scheduler is not None else None,
         "sampler_state": sampler_state or {},
         "rng_torch": torch.get_rng_state(),
+        "rng_cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
         "rng_numpy": np.random.get_state(),
         "rng_python": random.getstate(),
         "metadata": metadata,
@@ -357,6 +358,8 @@ def load_torch_checkpoint(
         scheduler.load_state_dict(payload["scheduler_state_dict"])
     if payload.get("rng_torch") is not None:
         torch.set_rng_state(payload["rng_torch"])
+    if payload.get("rng_cuda") is not None and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(payload["rng_cuda"])
     if payload.get("rng_numpy") is not None:
         np.random.set_state(payload["rng_numpy"])
     if payload.get("rng_python") is not None:

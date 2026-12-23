@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from scipy.signal import stft
+from scipy.signal import butter, sosfiltfilt, stft
 
 from biocase_training.registry.run_registry import atomic_write_json, sha256_bytes, sha256_json
 
@@ -35,6 +35,7 @@ class FeatureConfig:
     eps: float = 1e-6
     pre_emphasis: float = 0.0
     ei_noise_floor_db: float = -52.0
+    common_bandwidth_hz: float | None = None  # opt-in waveform ablation
     dtype: str = "float32"
 
     def fingerprint(self) -> str:
@@ -74,6 +75,12 @@ def extract_features(wave: np.ndarray, cfg: FeatureConfig) -> np.ndarray:
     x = np.asarray(wave, dtype=np.float32)
     if x.ndim != 1 or x.size == 0:
         raise ValueError(f"Expected non-empty 1D mono waveform, got shape {x.shape}.")
+    if cfg.common_bandwidth_hz is not None:
+        cutoff = float(cfg.common_bandwidth_hz)
+        if not 0 < cutoff < cfg.sample_rate_hz / 2:
+            raise ValueError("common_bandwidth_hz must lie below Nyquist and above zero.")
+        sos = butter(6, cutoff, fs=cfg.sample_rate_hz, output="sos")
+        x = sosfiltfilt(sos, x, padlen=min(3 * (2 * len(sos) + 1), len(x) - 1)).astype(np.float32)
     pre = float(cfg.pre_emphasis)
     if cfg.feature_type == "ei_mfe" and pre == 0.0:
         pre = 0.97

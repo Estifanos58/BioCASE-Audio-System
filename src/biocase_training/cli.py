@@ -359,6 +359,7 @@ def _build_feature_config_from_dict(
         f_min_hz=float(fc_dict.get("f_min_hz", 100.0)),
         f_max_hz=min(float(fc_dict.get("f_max_hz", default_f_max_hz)), f_max_cap),
         eps=float(fc_dict.get("eps", 1e-6)),
+        common_bandwidth_hz=(float(fc_dict["common_bandwidth_hz"]) if fc_dict.get("common_bandwidth_hz") is not None else None),
         pre_emphasis=float(fc_dict.get("pre_emphasis", 0.0)),
         ei_noise_floor_db=float(fc_dict.get("ei_noise_floor_db", -52.0)),
     )
@@ -375,6 +376,7 @@ def _load_bag_samples_from_release(
     cache_dir: Path,
     seed: int = 202604,
     load_raw_waveforms: bool = False,
+    all_windows: bool = False,
 ) -> tuple[list[BagTensorSample], pd.DataFrame, dict]:
     """Load real canonical audio bags & fingerprinted spectrograms strictly honoring no-padding & policy masks."""
     ewi = reader.read_table("policy/evaluation_window_index.parquet")
@@ -382,7 +384,7 @@ def _load_bag_samples_from_release(
     bags, bag_stats = build_recording_bags(
         ewi,
         window_length_s=window_length_s,
-        fixed_window_count=fixed_window_count,
+        fixed_window_count=None if all_windows else fixed_window_count,
         seed=seed,
         teacher_view=False,
         allowed_roles=allowed_roles,
@@ -407,6 +409,8 @@ def _load_bag_samples_from_release(
     retained_neg_rows = 0
 
     for bag in bags:
+        if all_windows and bag.selected_window_count < fixed_window_count:
+            continue
         sub = by_iid.get(bag.instance_id)
         if sub is None:
             dropped_missing_manifest += 1
@@ -938,6 +942,7 @@ def train_mil_cmd(
         output_dir / "feature_cache",
         seed=seed_list[0],
         load_raw_waveforms=aug_cfg.has_waveform_transforms,
+        all_windows=True,
     )
     atomic_write_json(output_dir / "data_loading_report.json", load_report)
     fold_aug_hashes = _compute_fold_aug_pool_hashes(reader, allow_validation_role_sources=cvp.allow_validation_role_in_augmentation_pool)
@@ -957,6 +962,7 @@ def train_mil_cmd(
             raise click.ClickException("--baseline-audit oof_predictions_sha256 does not match --baseline-oof.")
     pp_cfg = {
         "feature_type": fcfg.feature_type,
+        "common_bandwidth_hz": fcfg.common_bandwidth_hz,
         "sample_rate_hz": fcfg.sample_rate_hz,
         "n_fft": fcfg.n_fft,
         "win_length": fcfg.win_length,
@@ -976,6 +982,7 @@ def train_mil_cmd(
     lse_t = float(raw_cfg.get("lse_temperature", 1.0))
 
     mil_cfg = MILTrainConfig(
+        training_windows_per_bag=eff_fixed_wc,
         experiment_id=str(raw_cfg.get("experiment_id", "crnn_mil")),
         model_family="crnn_mil",
         pooling_mode=eff_pool,
