@@ -49,10 +49,13 @@ def row_identity(df: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("Non-XC rows in shortcut suite.")
     if not df["split_group_id"].eq(df["overlay_group_id"]).all() or not df["development_fold"].eq(df["overlay_development_fold"]).all():
         raise ValueError("XC suite active group/fold alias mismatch.")
+    return df[KEYS].sort_values(["instance_id", "target_id"]).reset_index(drop=True)
+
+
+def validate_complete_identity(df: pd.DataFrame) -> None:
     cells = df.groupby(["target_id", "development_fold"])["y"].agg(lambda x: set(x))
     if set(cells.index) != {(t, f) for t in DEFAULT_TARGETS for f in range(5)} or not all(v == {0, 1} for v in cells):
         raise ValueError("XC shortcut suite requires both classes in all 15 target/fold cells.")
-    return df[KEYS].sort_values(["instance_id", "target_id"]).reset_index(drop=True)
 
 
 def write_suite(directory: Path, provenance: dict[str, Any], generated: set[str] | None = None) -> Path:
@@ -66,7 +69,9 @@ def write_suite(directory: Path, provenance: dict[str, Any], generated: set[str]
             failures.append(f"missing {name}")
             continue
         try:
-            current = row_identity(pd.read_parquet(oof))
+            frame = pd.read_parquet(oof)
+            current = row_identity(frame)
+            validate_complete_identity(frame)
             if identity is None:
                 identity = current
             elif not identity.equals(current):
@@ -129,6 +134,7 @@ def load_suite(path: Path, expected: dict[str, Any]) -> dict[str, tuple[pd.DataF
                 raise ValueError(f"Shortcut component provenance mismatch: {name}/{key}")
         df = pd.read_parquet(op)
         current = row_identity(df)
+        validate_complete_identity(df)
         if identity is None:
             identity = current
         elif not identity.equals(current):

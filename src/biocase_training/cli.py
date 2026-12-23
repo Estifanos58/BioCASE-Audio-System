@@ -1028,7 +1028,7 @@ def phase_1_5_audit_cmd(
             dataset_release_id=info.run_id,
             dataset_manifest_sha256=info.manifest_sha256,
             dataset_schema_version=info.schema_version,
-            input_manifest_hashes=info.verified_table_checksums,
+            input_manifest_hashes={"release_manifest": info.manifest_sha256, **info.verified_table_checksums},
             policy_versions_and_hashes=policy_hashes,
             split_fold_protocol=str(cvp.protocol or "audit_frozen_stage6_five_fold"),
             target_order=list(DEFAULT_TARGETS),

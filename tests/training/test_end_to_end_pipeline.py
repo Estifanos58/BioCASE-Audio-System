@@ -2183,7 +2183,8 @@ def test_phase_0_1_1_5_run_manifests_complete_and_hashed(tmp_path: Path) -> None
     out_p1 = tmp_path / "p1"
     assert runner.invoke(main, ["build-manifests", "--release-root", str(rel), "--output-dir", str(out_p1)]).exit_code == 0
     out_p15 = tmp_path / "p15"
-    assert runner.invoke(main, ["phase-1-5-audit", "--release-root", str(rel), "--output-dir", str(out_p15)]).exit_code == 0
+    assert runner.invoke(main, ["phase-1-5-audit", "--release-root", str(rel), "--output-dir", str(out_p15),
+                                "--policy-dir", "configs/training"]).exit_code == 0
 
     for out_d, expected_phase, expected_outs in (
         (out_p0, "0", {"preflight_summary.json", "preflight_report.md"}),

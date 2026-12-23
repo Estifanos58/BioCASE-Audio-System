@@ -11,7 +11,7 @@ from biocase_training.evaluation.confounding_eval import select_xc_oof_threshold
 from biocase_training.evaluation.metrics import LockedTestGuardError
 from biocase_training.labels.policy import DEFAULT_TARGETS, PolicyBlockedError, load_shortcut_policy
 from biocase_training.shortcuts.baselines import check_xc_fold_support
-from biocase_training.shortcuts.suite import load_suite, validate_policy_features
+from biocase_training.shortcuts.suite import load_suite, validate_policy_features, validate_complete_identity
 from biocase_training.registry.run_registry import sha256_file
 from biocase_training.training.teacher_pipeline import compute_oof_fold_rows_sha256
 from biocase_training.training.trainer import verify_phase_1_5_readiness
@@ -56,6 +56,8 @@ def test_within_xc_never_falls_back_to_pooled_or_partial_targets():
 
 def test_incomplete_fold_support_fails_closed():
     assert check_xc_fold_support([], 4, 20, DEFAULT_TARGETS)
+    with pytest.raises(ValueError, match="15 target/fold"):
+        validate_complete_identity(pd.DataFrame([{"target_id": DEFAULT_TARGETS[0], "development_fold": 0, "y": 1}]))
 
 
 def test_ready_report_without_verified_suite_is_rejected(tmp_path):
