@@ -9,6 +9,10 @@ import numpy as np
 import pandas as pd
 
 from biocase_training.audio.features import FingerprintedFeatureCache, compute_window_signature
+from biocase_training.evaluation.confounding_eval import (
+    evaluate_xc_primary_and_cross_source,
+    make_xc_primary_headline_summary,
+)
 from biocase_training.evaluation.metrics import (
     assert_locked_test_excluded,
     cluster_bootstrap_macro_ap,
@@ -48,6 +52,12 @@ def run_frozen_encoder_benchmark(
     required_exposure_cohorts: list[str] | None = None,
     allowed_exposure_labels: list[str] | None = None,
     threshold_method: str = "max_f1",
+    group_key: str = "split_group_id",
+    fold_col: str = "development_fold",
+    grouping_overlay_version: str | None = None,
+    overlay_manifest_sha256: str | None = None,
+    primary_metric: str = "macro_average_precision",
+    threshold_source: str | None = None,
 ) -> dict[str, Any]:
     """Run zero-shot native reference + frozen-embedding linear/MIL CV benchmark.
 
@@ -175,21 +185,28 @@ def run_frozen_encoder_benchmark(
             r = by_iid_target.loc[(iid, tid)]
             if float(r["training_loss_mask"]) <= 0.0:
                 continue
-            zs_rows.append(
-                {
-                    "instance_id": iid,
-                    "split_group_id": str(r["split_group_id"]),
-                    "development_fold": int(r["development_fold"]),
-                    "split_role": str(r["split_role"]),
-                    "source_cohort": str(r["source_cohort"]),
-                    "target_id": tid,
-                    "y": int(round(float(r["training_y"]))),
-                    "prob": float(bag_nat[c]),
-                    "decoded_duration_s": float(r["decoded_duration_s"]) if pd.notna(r["decoded_duration_s"]) else 0.0,
-                    "possible_overlap_cross_split": bool(r.get("possible_overlap_cross_split", False)),
-                    "is_zero_shot_native": True,
-                }
-            )
+            eff_gid = str(r[group_key]) if group_key in r.index else str(r["split_group_id"])
+            eff_fld = int(r[fold_col]) if fold_col in r.index else int(r["development_fold"])
+            zs_rec: dict[str, Any] = {
+                "instance_id": iid,
+                "split_group_id": eff_gid,
+                "development_fold": eff_fld,
+                "split_role": str(r["split_role"]),
+                "source_cohort": str(r["source_cohort"]),
+                "target_id": tid,
+                "y": int(round(float(r["training_y"]))),
+                "prob": float(bag_nat[c]),
+                "decoded_duration_s": float(r["decoded_duration_s"]) if pd.notna(r["decoded_duration_s"]) else 0.0,
+                "possible_overlap_cross_split": bool(r.get("possible_overlap_cross_split", False)),
+                "is_zero_shot_native": True,
+            }
+            if group_key == "overlay_group_id":
+                zs_rec["overlay_group_id"] = eff_gid
+            if fold_col == "overlay_development_fold":
+                zs_rec["overlay_development_fold"] = eff_fld
+            if "rw_stream_key" in r.index and pd.notna(r["rw_stream_key"]):
+                zs_rec["rw_stream_key"] = str(r["rw_stream_key"])
+            zs_rows.append(zs_rec)
     zs_df = pd.DataFrame(zs_rows)
     zs_summary: dict[str, Any] = {"status": "empty", "is_zero_shot_native": True}
     if not zs_df.empty:
@@ -222,13 +239,43 @@ def run_frozen_encoder_benchmark(
             if eval_modes == {"nested_out_of_fold"}
             else (next(iter(eval_modes)) if len(eval_modes) == 1 else "unavailable_insufficient_folds")
         )
+        zs_xc_eval: dict[str, Any] | None = None
+        zs_xc_headline: dict[str, Any] | None = None
+        if "source_cohort" in zs_df.columns and (zs_df["source_cohort"].astype(str) == "xeno-canto").any():
+            zs_xc_eval = evaluate_xc_primary_and_cross_source(
+                zs_df,
+                threshold_method=str(threshold_method),
+                fold_col="development_fold",
+                cluster_col="split_group_id",
+                rw_stream_col="rw_stream_key" if "rw_stream_key" in zs_df.columns else None,
+                bootstrap_replicates=bootstrap_replicates,
+                seed=seed,
+            )
+            zs_xc_headline = make_xc_primary_headline_summary(zs_xc_eval)
+        zs_v2_th = bool(
+            zs_xc_eval is not None
+            and (
+                threshold_source == "xeno-canto_oof_only"
+                or primary_metric == "within_xc_macro_average_precision"
+                or overlay_manifest_sha256 is not None
+            )
+        )
+        zs_canonical_th = dict(zs_xc_headline["xc_thresholds"]) if zs_v2_th and zs_xc_headline is not None else zs_thresholds
         zs_summary = {
             "status": "ok",
             "is_zero_shot_native": True,
             "threshold_method": str(threshold_method),
             "threshold_eval_mode": zs_eval_mode,
-            "thresholds_oof": zs_thresholds,
-            "deployment_thresholds_oof": zs_thresholds,
+            "threshold_source": "xeno-canto_oof_only" if zs_v2_th else "pooled_oof_legacy",
+            "thresholds_oof": zs_canonical_th,
+            "deployment_thresholds_oof": zs_canonical_th,
+            "pooled_diagnostic_thresholds_oof": zs_thresholds,
+            "pooled_is_headline_metric": False,
+            "within_xc_macro_average_precision": (
+                zs_xc_headline["primary_xc_macro_ap"] if zs_xc_headline is not None else None
+            ),
+            "primary_within_xc_headline": zs_xc_headline,
+            "xc_primary_and_cross_source": zs_xc_eval,
             "macro_average_precision": round(float(np.mean(zs_aps)), 5) if zs_aps else None,
             "per_target": zs_per_t,
             "cluster_bootstrap": cluster_bootstrap_macro_ap(zs_df, prob_col="prob", replicates=bootstrap_replicates, seed=seed),
@@ -280,6 +327,21 @@ def run_frozen_encoder_benchmark(
                 window_ids=w_ids,
                 window_starts_s=w_starts,
                 window_ends_s=w_ends,
+                overlay_group_id=(
+                    str(first["overlay_group_id"])
+                    if "overlay_group_id" in first.index and pd.notna(first["overlay_group_id"])
+                    else None
+                ),
+                overlay_development_fold=(
+                    int(first["overlay_development_fold"])
+                    if "overlay_development_fold" in first.index and pd.notna(first["overlay_development_fold"])
+                    else None
+                ),
+                rw_stream_key=(
+                    str(first["rw_stream_key"])
+                    if "rw_stream_key" in first.index and pd.notna(first["rw_stream_key"]) and str(first["rw_stream_key"]).strip()
+                    else None
+                ),
             )
         )
 
@@ -304,6 +366,12 @@ def run_frozen_encoder_benchmark(
         dataset_schema_version=dataset_schema_version,
         split_fold_protocol=split_fold_protocol,
         policy_versions_and_hashes=dict(policy_versions_and_hashes or {}),
+        grouping_overlay_version=grouping_overlay_version,
+        overlay_manifest_sha256=overlay_manifest_sha256,
+        group_key=group_key,
+        fold_col=fold_col,
+        primary_metric=primary_metric,
+        threshold_source=threshold_source,
         preprocessing_config={
             "preprocess_fp": preprocess_fp,
             "sample_rate_hz": entry.sample_rate_hz,
@@ -319,6 +387,12 @@ def run_frozen_encoder_benchmark(
         "dataset_release_id": dataset_release_id,
         "dataset_manifest_sha256": dataset_manifest_sha256,
         "dataset_schema_version": dataset_schema_version,
+        "grouping_overlay_version": grouping_overlay_version,
+        "overlay_manifest_sha256": overlay_manifest_sha256,
+        "group_key": group_key,
+        "fold_col": fold_col,
+        "primary_metric": primary_metric,
+        "threshold_source": threshold_source,
         "checkpoint_sha256": entry.checkpoint_sha256,
         "license_name": entry.license_name,
         "cohort_exposure": entry.cohort_exposure,

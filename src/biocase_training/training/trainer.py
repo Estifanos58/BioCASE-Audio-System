@@ -156,6 +156,36 @@ def verify_all_training_gates(
             f"grouping_overlay_version mismatch: selection_policy={selp.grouping_overlay_version!r} "
             f"vs development_cv_policy={cvp.grouping_overlay_version!r}"
         )
+    if cvp.uses_grouping_overlay():
+        if selp.grouping_overlay_version != cvp.grouping_overlay_version:
+            raise PolicyBlockedError(
+                f"grouping overlay active on development_cv_policy ({cvp.grouping_overlay_version!r}) "
+                f"but selection_policy.grouping_overlay_version={selp.grouping_overlay_version!r}"
+            )
+        if selp.primary_metric != "within_xc_macro_average_precision":
+            raise PolicyBlockedError(
+                "grouping overlay v2 policy requires selection_policy.primary_metric='within_xc_macro_average_precision'"
+            )
+        if selp.threshold_source != "xeno-canto_oof_only":
+            raise PolicyBlockedError(
+                "grouping overlay v2 policy requires selection_policy.threshold_source='xeno-canto_oof_only'"
+            )
+        if selp.pooled_is_headline_metric is not False:
+            raise PolicyBlockedError(
+                "grouping overlay v2 policy requires selection_policy.pooled_is_headline_metric=false"
+            )
+        if selp.shortcut_gate.baseline == "metadata_plus_duration":
+            raise PolicyBlockedError(
+                "grouping overlay v2 policy requires an XC-only selection_policy.shortcut_gate.baseline"
+            )
+        if not cvp.v1_locked_test_contaminated:
+            raise PolicyBlockedError(
+                "grouping overlay v2 policy requires development_cv_policy.v1_locked_test_contaminated=true"
+            )
+    elif selp.primary_metric == "within_xc_macro_average_precision":
+        raise PolicyBlockedError(
+            "within_xc_macro_average_precision requires development_cv_policy configured with grouping overlay v2"
+        )
     if (
         selp.shortcut_gate.practical_delta_macro_ap is not None
         and shp.practical_delta_macro_ap is not None
@@ -168,6 +198,31 @@ def verify_all_training_gates(
     return digests
 
 
+def resolve_effective_overlay_dir(
+    cli_overlay_dir: Path | None,
+    cv_policy: Any,
+    *,
+    command_name: str = "",
+) -> Path | None:
+    """Resolve grouping overlay directory strictly without silent fallback to legacy Stage 6 grouping.
+
+    - If `cli_overlay_dir` is supplied, use it.
+    - Otherwise, if `cv_policy` uses a grouping overlay, use `cv_policy.grouping_overlay_path` or fail closed.
+    - Otherwise (legacy Dataset v1 policy without overlay), return None.
+    """
+    if cli_overlay_dir is not None:
+        return Path(cli_overlay_dir)
+    if getattr(cv_policy, "grouping_overlay_path", None):
+        return Path(str(cv_policy.grouping_overlay_path))
+    if callable(getattr(cv_policy, "uses_grouping_overlay", None)) and cv_policy.uses_grouping_overlay():
+        ctx = f"Command '{command_name}' " if command_name else ""
+        raise PolicyBlockedError(
+            f"{ctx}requires a grouping overlay directory (--overlay-dir or development_cv_policy.grouping_overlay_path); "
+            "refusing to silently fall back to legacy Stage 6 grouping."
+        )
+    return None
+
+
 def verify_phase_1_5_readiness(
     report_path: Path,
     expected_manifest_sha256: str,
@@ -175,6 +230,8 @@ def verify_phase_1_5_readiness(
     cv_policy: Any,
     *,
     phase: str = "phase_4_task_trained",
+    expected_overlay_manifest_sha256: str | None = None,
+    expected_grouping_overlay_version: str | None = None,
 ) -> dict[str, Any]:
     """Fail-closed check ensuring Phase 1.5 report exists, passes for `phase`, matches release/policies, and meets support floors."""
     if not report_path.exists():
@@ -221,6 +278,32 @@ def verify_phase_1_5_readiness(
         if rep_pol_hashes.get(k) != expected_sha:
             raise PolicyBlockedError(
                 f"Phase 1.5 report is stale for policy '{k}' (stored={rep_pol_hashes.get(k)!r} != current={expected_sha!r})."
+            )
+
+    # Binding to grouping overlay provenance (fail-closed whenever overlay is active or expected)
+    req_ov_sha = expected_overlay_manifest_sha256 or getattr(cv_policy, "overlay_manifest_sha256", None)
+    req_ov_ver = expected_grouping_overlay_version or getattr(cv_policy, "grouping_overlay_version", None)
+    if req_ov_sha is not None:
+        rep_ov_sha = str(data.get("overlay_manifest_sha256") or "")
+        if not rep_ov_sha or rep_ov_sha != str(req_ov_sha):
+            raise PolicyBlockedError(
+                f"Phase 1.5 report overlay_manifest_sha256 mismatch (stored={rep_ov_sha!r} != expected={req_ov_sha!r}). "
+                "Re-run `phase-1-5-audit --overlay-dir ...`."
+            )
+    if req_ov_ver is not None:
+        rep_ov_ver = str(data.get("grouping_overlay_version") or "")
+        if not rep_ov_ver or rep_ov_ver != str(req_ov_ver):
+            raise PolicyBlockedError(
+                f"Phase 1.5 report grouping_overlay_version mismatch (stored={rep_ov_ver!r} != expected={req_ov_ver!r}). "
+                "Re-run `phase-1-5-audit --overlay-dir ...`."
+            )
+    if req_ov_sha is not None or req_ov_ver is not None:
+        rep_gcol = str(data.get("group_col") or "")
+        rep_fcol = str(data.get("fold_col") or "")
+        if rep_gcol != "overlay_group_id" or rep_fcol != "overlay_development_fold":
+            raise PolicyBlockedError(
+                f"Phase 1.5 report was generated with legacy grouping (group_col={rep_gcol!r}, fold_col={rep_fcol!r}); "
+                "overlay v2 requires ('overlay_group_id', 'overlay_development_fold')."
             )
 
     # Re-enforce approved minimum group & hour thresholds across every target x fold cell

@@ -163,6 +163,8 @@ class MILTrainConfig:
     overlay_manifest_sha256: str | None = None
     group_key: str = "split_group_id"
     fold_col: str = "development_fold"
+    primary_metric: str = "macro_average_precision"
+    threshold_source: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -223,6 +225,7 @@ def validate_baseline_before_training(samples: list[BagTensorSample], cfg: MILTr
                     "split_group_id": gid,
                     "development_fold": fld,
                     "split_role": b.split_role,
+                    "source_cohort": b.source_cohort,
                     "y": int(b.y[c]),
                 }
                 if cfg.group_key == "overlay_group_id":
@@ -987,6 +990,22 @@ def validate_baseline_oof_against_eval(
     odf = oof_df.copy()
     odf["instance_id"] = odf["instance_id"].astype(str)
     odf["target_id"] = odf["target_id"].astype(str)
+    is_xc_only_baseline = bool(
+        baseline_id.startswith("within_xc_") or str(baseline_audit.get("cohort_scope") or "") == "xeno-canto"
+    )
+    if is_xc_only_baseline:
+        if "source_cohort" in baseline_oof_df.columns:
+            non_xc = baseline_oof_df[baseline_oof_df["source_cohort"].astype(str) != "xeno-canto"]
+            if not non_xc.empty:
+                raise ValueError(
+                    f"XC-only baseline '{baseline_id}' contains {len(non_xc)} non-xeno-canto row(s)."
+                )
+        if "source_cohort" in odf.columns:
+            odf = odf[odf["source_cohort"].astype(str) == "xeno-canto"].copy()
+            if odf.empty:
+                raise ValueError(
+                    f"XC-only baseline '{baseline_id}' supplied, but model OOF has zero xeno-canto rows."
+                )
     key_cols = ["instance_id", "target_id"]
     expected_keys = set(map(tuple, odf[key_cols].to_numpy()))
     actual_keys = set(map(tuple, bdf[key_cols].to_numpy()))
@@ -1086,6 +1105,7 @@ def build_baseline_oof_audit(
     }
     config_sha = sha256_json(baseline_config)
     code_fp = get_training_code_fingerprint()
+    cohort_scope = "xeno-canto" if str(baseline_id).startswith("within_xc_") else None
     record: dict[str, Any] = {
         "baseline_id": baseline_id,
         "baseline_config": baseline_config,
@@ -1106,6 +1126,8 @@ def build_baseline_oof_audit(
         "fold_assignments": fold_assignments,
         "oof_rows_sha256": _baseline_oof_rows_sha256(normalized),
     }
+    if cohort_scope is not None:
+        record["cohort_scope"] = cohort_scope
     if oof_predictions_sha256 is not None:
         record["oof_predictions_sha256"] = oof_predictions_sha256
     if grouping_overlay_version is not None:
@@ -1256,15 +1278,25 @@ def run_mil_cross_validation(
             expected_overlay_manifest_sha256=cfg.overlay_manifest_sha256,
             expected_grouping_overlay_version=cfg.grouping_overlay_version,
         )
-        shortcut_comp = paired_cluster_bootstrap_delta_ap(
-            merged,
-            model_prob_col="prob",
-            baseline_prob_col="base_prob",
-            replicates=cfg.bootstrap_replicates,
-            seed=cfg.seed,
+        is_xc_only_base = bool(
+            isinstance(baseline_audit, dict)
+            and (
+                str(baseline_audit.get("baseline_id") or "").startswith("within_xc_")
+                or str(baseline_audit.get("cohort_scope") or "") == "xeno-canto"
+            )
         )
-        shortcut_gate = evaluate_shortcut_gate(shortcut_comp, practical_delta_macro_ap=practical_delta_macro_ap)
-        xc = merged[merged["source_cohort"].astype(str) == "xeno-canto"].copy()
+        if is_xc_only_base:
+            shortcut_comp = {"status": "not_applicable_xc_only_baseline", "baseline_id": str(baseline_audit.get("baseline_id"))}
+            xc = merged.copy()
+        else:
+            shortcut_comp = paired_cluster_bootstrap_delta_ap(
+                merged,
+                model_prob_col="prob",
+                baseline_prob_col="base_prob",
+                replicates=cfg.bootstrap_replicates,
+                seed=cfg.seed,
+            )
+            xc = merged[merged["source_cohort"].astype(str) == "xeno-canto"].copy()
         within_delta = paired_cluster_bootstrap_delta_ap(
             xc,
             model_prob_col="prob",
@@ -1277,7 +1309,17 @@ def run_mil_cross_validation(
             "status": within_delta.get("status"),
             "paired_comparison": within_delta,
             "cohort": "xeno-canto",
+            "baseline_id": str(baseline_audit.get("baseline_id") or "") if isinstance(baseline_audit, dict) else None,
         }
+        use_xc_gate = bool(
+            is_xc_only_base
+            or cfg.primary_metric == "within_xc_macro_average_precision"
+            or cfg.threshold_source == "xeno-canto_oof_only"
+        )
+        shortcut_gate = evaluate_shortcut_gate(
+            within_delta if use_xc_gate else shortcut_comp,
+            practical_delta_macro_ap=practical_delta_macro_ap,
+        )
 
     xc_primary_eval: dict[str, Any] | None = None
     xc_primary_headline: dict[str, Any] | None = None
@@ -1293,6 +1335,21 @@ def run_mil_cross_validation(
         )
         xc_primary_headline = make_xc_primary_headline_summary(xc_primary_eval)
 
+    v2_thresholds_active = bool(
+        xc_primary_eval is not None
+        and (
+            cfg.threshold_source == "xeno-canto_oof_only"
+            or cfg.primary_metric == "within_xc_macro_average_precision"
+            or cfg.overlay_manifest_sha256 is not None
+        )
+    )
+    canonical_thresholds = (
+        dict(xc_primary_headline["xc_thresholds"])
+        if v2_thresholds_active and xc_primary_headline is not None
+        else dict(thresholds)
+    )
+    canonical_threshold_source = "xeno-canto_oof_only" if v2_thresholds_active else "pooled_oof_legacy"
+
     summary = {
         "experiment_id": cfg.experiment_id,
         "model_family": cfg.model_family,
@@ -1305,6 +1362,8 @@ def run_mil_cross_validation(
         "balancing_strategy": str(cfg.balancing_strategy),
         "threshold_method": str(cfg.threshold_method),
         "threshold_eval_mode": "nested_out_of_fold",
+        "threshold_source": canonical_threshold_source,
+        "primary_metric": str(cfg.primary_metric),
         "headline_evaluation_protocol": (
             "within_xc_primary_separate_cross_source_v2" if xc_primary_eval is not None else "legacy_pooled_no_xc_cohort"
         ),
@@ -1324,8 +1383,12 @@ def run_mil_cross_validation(
         "data_loading_report": data_loading_report,
         "folds": folds,
         "macro_average_precision": round(float(np.mean(aps)), 5) if aps else None,
-        "thresholds_oof": thresholds,
-        "deployment_thresholds_oof": thresholds,
+        "within_xc_macro_average_precision": (
+            xc_primary_headline["primary_xc_macro_ap"] if xc_primary_headline is not None else None
+        ),
+        "thresholds_oof": canonical_thresholds,
+        "deployment_thresholds_oof": canonical_thresholds,
+        "pooled_diagnostic_thresholds_oof": thresholds,
         "per_target": per_target,
         "cluster_bootstrap": ci,
         "overlap_sensitivity": overlap_sens,
@@ -1523,15 +1586,25 @@ def run_multi_seed_mil_cv(
             expected_overlay_manifest_sha256=base_cfg.overlay_manifest_sha256,
             expected_grouping_overlay_version=base_cfg.grouping_overlay_version,
         )
-        shortcut_comp = paired_cluster_bootstrap_delta_ap(
-            merged,
-            model_prob_col="prob",
-            baseline_prob_col="base_prob",
-            replicates=base_cfg.bootstrap_replicates,
-            seed=clean_seeds[0],
+        is_xc_only_base = bool(
+            isinstance(baseline_audit, dict)
+            and (
+                str(baseline_audit.get("baseline_id") or "").startswith("within_xc_")
+                or str(baseline_audit.get("cohort_scope") or "") == "xeno-canto"
+            )
         )
-        shortcut_gate = evaluate_shortcut_gate(shortcut_comp, practical_delta_macro_ap=practical_delta_macro_ap)
-        xc = merged[merged["source_cohort"].astype(str) == "xeno-canto"].copy()
+        if is_xc_only_base:
+            shortcut_comp = {"status": "not_applicable_xc_only_baseline", "baseline_id": str(baseline_audit.get("baseline_id"))}
+            xc = merged.copy()
+        else:
+            shortcut_comp = paired_cluster_bootstrap_delta_ap(
+                merged,
+                model_prob_col="prob",
+                baseline_prob_col="base_prob",
+                replicates=base_cfg.bootstrap_replicates,
+                seed=clean_seeds[0],
+            )
+            xc = merged[merged["source_cohort"].astype(str) == "xeno-canto"].copy()
         within_delta = paired_cluster_bootstrap_delta_ap(
             xc,
             model_prob_col="prob",
@@ -1544,7 +1617,17 @@ def run_multi_seed_mil_cv(
             "status": within_delta.get("status"),
             "paired_comparison": within_delta,
             "cohort": "xeno-canto",
+            "baseline_id": str(baseline_audit.get("baseline_id") or "") if isinstance(baseline_audit, dict) else None,
         }
+        use_xc_gate = bool(
+            is_xc_only_base
+            or base_cfg.primary_metric == "within_xc_macro_average_precision"
+            or base_cfg.threshold_source == "xeno-canto_oof_only"
+        )
+        shortcut_gate = evaluate_shortcut_gate(
+            within_delta if use_xc_gate else shortcut_comp,
+            practical_delta_macro_ap=practical_delta_macro_ap,
+        )
 
     ms_xc_primary_eval: dict[str, Any] | None = None
     ms_xc_primary_headline: dict[str, Any] | None = None
@@ -1560,6 +1643,21 @@ def run_multi_seed_mil_cv(
         )
         ms_xc_primary_headline = make_xc_primary_headline_summary(ms_xc_primary_eval)
 
+    ms_v2_thresholds_active = bool(
+        ms_xc_primary_eval is not None
+        and (
+            base_cfg.threshold_source == "xeno-canto_oof_only"
+            or base_cfg.primary_metric == "within_xc_macro_average_precision"
+            or base_cfg.overlay_manifest_sha256 is not None
+        )
+    )
+    ms_canonical_thresholds = (
+        dict(ms_xc_primary_headline["xc_thresholds"])
+        if ms_v2_thresholds_active and ms_xc_primary_headline is not None
+        else dict(thresholds)
+    )
+    ms_canonical_threshold_source = "xeno-canto_oof_only" if ms_v2_thresholds_active else "pooled_oof_legacy"
+
     summary = {
         "experiment_id": base_cfg.experiment_id,
         "model_family": base_cfg.model_family,
@@ -1569,6 +1667,7 @@ def run_multi_seed_mil_cv(
         "headline_evaluation_protocol": (
             "within_xc_primary_separate_cross_source_v2" if ms_xc_primary_eval is not None else "legacy_pooled_no_xc_cohort"
         ),
+        "primary_metric": str(base_cfg.primary_metric),
         "primary_within_xc_headline": ms_xc_primary_headline,
         "xc_primary_and_cross_source": ms_xc_primary_eval,
         "pooled_is_headline_metric": False,
@@ -1584,8 +1683,14 @@ def run_multi_seed_mil_cv(
         "min_seed_macro_ap": round(float(np.min(seed_aps)), 5) if seed_aps else None,
         "max_seed_macro_ap": round(float(np.max(seed_aps)), 5) if seed_aps else None,
         "macro_average_precision": round(float(np.mean(aps)), 5) if aps else None,
+        "within_xc_macro_average_precision": (
+            ms_xc_primary_headline["primary_xc_macro_ap"] if ms_xc_primary_headline is not None else None
+        ),
         "threshold_eval_mode": "nested_out_of_fold",
-        "thresholds_oof": thresholds,
+        "threshold_source": ms_canonical_threshold_source,
+        "thresholds_oof": ms_canonical_thresholds,
+        "deployment_thresholds_oof": ms_canonical_thresholds,
+        "pooled_diagnostic_thresholds_oof": thresholds,
         "per_target": per_target,
         "cluster_bootstrap": ci,
         "shortcut_comparison": shortcut_comp,

@@ -106,7 +106,11 @@ from biocase_training.training.teacher_pipeline import (
     verify_teacher_freeze_artifact,
     verify_teacher_oof_artifact,
 )
-from biocase_training.training.trainer import require_gate_or_raise, verify_phase_1_5_readiness
+from biocase_training.training.trainer import (
+    require_gate_or_raise,
+    resolve_effective_overlay_dir,
+    verify_phase_1_5_readiness,
+)
 
 
 def _run_id(prefix: str) -> str:
@@ -755,9 +759,7 @@ def phase_1_5_audit_cmd(
     reader = DatasetV1Reader(release_root)
     info = reader.preflight(verify_all_audio_checksums=False)
     cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=False)
-    eff_overlay_dir = overlay_dir
-    if eff_overlay_dir is None and getattr(cvp, "grouping_overlay_path", None):
-        eff_overlay_dir = Path(str(cvp.grouping_overlay_path))
+    eff_overlay_dir = resolve_effective_overlay_dir(overlay_dir, cvp, command_name="phase-1-5-audit")
     manifest_df = build_recording_target_manifest(
         reader,
         overlay_dir=eff_overlay_dir,
@@ -967,16 +969,7 @@ def train_mil_cmd(
     raw_cfg = _load_yaml_dict_optional(cfg_path)
     aug_cfg = _load_augmentation_config(policy_dir, allow_val_sources_default=cvp.allow_validation_role_in_augmentation_pool)
 
-    verify_phase_1_5_readiness(
-        phase_1_5_report,
-        info.manifest_sha256,
-        policy_hashes,
-        cvp,
-        phase="phase_4_task_trained",
-    )
-    eff_overlay_dir = overlay_dir
-    if eff_overlay_dir is None and getattr(cvp, "grouping_overlay_path", None):
-        eff_overlay_dir = Path(str(cvp.grouping_overlay_path))
+    eff_overlay_dir = resolve_effective_overlay_dir(overlay_dir, cvp, command_name="train-mil")
     manifest_df = build_recording_target_manifest(
         reader,
         overlay_dir=eff_overlay_dir,
@@ -997,6 +990,15 @@ def train_mil_cmd(
             raise click.ClickException(
                 f"Grouping overlay manifest SHA-256 mismatch: policy={cvp.overlay_manifest_sha256!r}, overlay={ov_manifest_sha!r}."
             )
+    verify_phase_1_5_readiness(
+        phase_1_5_report,
+        info.manifest_sha256,
+        policy_hashes,
+        cvp,
+        phase="phase_4_task_trained",
+        expected_overlay_manifest_sha256=ov_manifest_sha,
+        expected_grouping_overlay_version=ov_version,
+    )
 
     eff_window_len = float(window_length_s) if _cli_overrode(ctx, "window_length_s") else float(raw_cfg.get("window_length_s", window_length_s))
     eff_fixed_wc = int(fixed_window_count) if _cli_overrode(ctx, "fixed_window_count") else int(raw_cfg.get("fixed_window_count", fixed_window_count))
@@ -1090,6 +1092,8 @@ def train_mil_cmd(
         overlay_manifest_sha256=ov_manifest_sha,
         group_key=eff_group_key,
         fold_col=eff_fold_col,
+        primary_metric=str(selp.primary_metric),
+        threshold_source=selp.threshold_source,
         model_config={
             "architecture": "crnn_mil",
             "base_channels": base_ch,
@@ -1238,6 +1242,7 @@ def train_mil_cmd(
 @main.command("benchmark-encoders")
 @click.option("--release-root", type=click.Path(path_type=Path), required=True)
 @click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"))
+@click.option("--overlay-dir", type=click.Path(path_type=Path), default=None, help="Versioned grouping overlay directory (e.g. releases/grouping_overlay_v2_0_0). Fail-closed if missing or mismatched.")
 @click.option("--phase-1-5-report", type=click.Path(path_type=Path), default=Path("reports/model_training/data_adequacy/phase_1_5_data_adequacy.json"))
 @click.option("--model-type", type=click.Choice(["birdnet_v3", "perch_v2"]), required=True)
 @click.option("--model-config", type=click.Path(path_type=Path), required=True)
@@ -1252,6 +1257,7 @@ def train_mil_cmd(
 def benchmark_encoders_cmd(
     release_root: Path,
     policy_dir: Path,
+    overlay_dir: Path | None,
     phase_1_5_report: Path,
     model_type: str,
     model_config: Path,
@@ -1310,14 +1316,36 @@ def benchmark_encoders_cmd(
             target_mapping=raw.get("target_label_mapping"),
         )
 
+    eff_overlay_dir = resolve_effective_overlay_dir(overlay_dir, cvp, command_name="benchmark-encoders")
+    manifest_df = build_recording_target_manifest(
+        reader,
+        overlay_dir=eff_overlay_dir,
+        expected_parent_manifest_sha256=info.manifest_sha256 if eff_overlay_dir is not None else None,
+    )
+    eff_group_key = "overlay_group_id" if eff_overlay_dir is not None else "split_group_id"
+    eff_fold_col = "overlay_development_fold" if eff_overlay_dir is not None else "development_fold"
+    ov_version: str | None = None
+    ov_manifest_sha: str | None = None
+    if eff_overlay_dir is not None:
+        ov_version = str(manifest_df["grouping_overlay_version"].iloc[0])
+        ov_manifest_sha = str(manifest_df["overlay_manifest_sha256"].iloc[0])
+        if getattr(cvp, "grouping_overlay_version", None) and str(cvp.grouping_overlay_version) != ov_version:
+            raise click.ClickException(
+                f"Grouping overlay version mismatch: policy={cvp.grouping_overlay_version!r}, overlay={ov_version!r}."
+            )
+        if getattr(cvp, "overlay_manifest_sha256", None) and str(cvp.overlay_manifest_sha256) != ov_manifest_sha:
+            raise click.ClickException(
+                f"Grouping overlay manifest SHA-256 mismatch: policy={cvp.overlay_manifest_sha256!r}, overlay={ov_manifest_sha!r}."
+            )
     verify_phase_1_5_readiness(
         phase_1_5_report,
         info.manifest_sha256,
         policy_hashes,
         cvp,
         phase="phase_5_pretrained_benchmark",
+        expected_overlay_manifest_sha256=ov_manifest_sha,
+        expected_grouping_overlay_version=ov_version,
     )
-    manifest_df = build_recording_target_manifest(reader)
     ewi = reader.read_table("policy/evaluation_window_index.parquet")
     allowed_roles = set(lp.allowed_development_roles) - {"locked_test", "excluded"}
     bags, _ = build_recording_bags(
@@ -1377,11 +1405,19 @@ def benchmark_encoders_cmd(
         required_exposure_cohorts=list(exp_pol.required_cohorts),
         allowed_exposure_labels=list(exp_pol.allowed_exposure_labels),
         threshold_method=str(selp.threshold_method or "max_f1"),
+        group_key=eff_group_key,
+        fold_col=eff_fold_col,
+        grouping_overlay_version=ov_version,
+        overlay_manifest_sha256=ov_manifest_sha,
+        primary_metric=str(selp.primary_metric),
+        threshold_source=selp.threshold_source,
     )
     enc_inputs = dict(info.verified_table_checksums)
     enc_inputs["phase_1_5_report"] = sha256_file(phase_1_5_report)
     enc_inputs["model_config"] = sha256_file(model_config)
     enc_inputs["labels_path"] = sha256_file(labels_path)
+    if eff_overlay_dir is not None:
+        enc_inputs["grouping_overlay/overlay_manifest.json"] = ov_manifest_sha or sha256_file(eff_overlay_dir / "overlay_manifest.json")
     enc_oof_req = ["fitted_head_cv/oof_predictions.parquet"]
     if res["zero_shot_native_summary"].get("status") == "ok":
         enc_oof_req.append("zero_shot_native_predictions.parquet")
@@ -1447,10 +1483,11 @@ def benchmark_encoders_cmd(
 
 @main.command("select-teacher")
 @click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"))
+@click.option("--overlay-dir", type=click.Path(path_type=Path), default=None, help="Versioned grouping overlay directory (e.g. releases/grouping_overlay_v2_0_0). Fail-closed if missing or mismatched.")
 @click.option("--release-root", type=click.Path(path_type=Path), required=True, help="Dataset v1 release root required for manifest provenance.")
 @click.option("--candidate-summary", "summaries", type=click.Path(path_type=Path), multiple=True, required=True)
 @click.option("--output-dir", type=click.Path(path_type=Path), default=Path("reports/model_training/teacher"))
-def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Path, ...], output_dir: Path) -> None:
+def select_teacher_cmd(policy_dir: Path, overlay_dir: Path | None, release_root: Path, summaries: tuple[Path, ...], output_dir: Path) -> None:
     """Phase 6: Pre-registered research teacher selection over completed candidate summaries."""
     assert_output_outside_release(output_dir, release_root)
     require_gate_or_raise(policy_dir, "select-teacher", phase="phase_6_teacher_selection")
@@ -1463,18 +1500,40 @@ def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Pa
         expected_schema_version=info.schema_version,
         phase="phase_6_teacher_selection",
     )
+    cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=True)
     selp, sel_sha = load_selection_policy(policy_dir / "selection_policy.yaml", require_approved=True)
     shortcut_policy, _ = load_shortcut_policy(policy_dir / "shortcut_policy.yaml", require_approved=True)
     label_policy, _ = load_training_label_policy(policy_dir / "training_label_policy.yaml", require_approved=True)
-    candidate_manifest = build_recording_target_manifest(reader)
+    eff_overlay_dir = resolve_effective_overlay_dir(overlay_dir, cvp, command_name="select-teacher")
+    candidate_manifest = build_recording_target_manifest(
+        reader,
+        overlay_dir=eff_overlay_dir,
+        expected_parent_manifest_sha256=info.manifest_sha256 if eff_overlay_dir is not None else None,
+    )
+    eff_group_key = "overlay_group_id" if eff_overlay_dir is not None else "split_group_id"
+    eff_fold_col = "overlay_development_fold" if eff_overlay_dir is not None else "development_fold"
+    ov_version: str | None = None
+    ov_manifest_sha: str | None = None
+    if eff_overlay_dir is not None:
+        ov_version = str(candidate_manifest["grouping_overlay_version"].iloc[0])
+        ov_manifest_sha = str(candidate_manifest["overlay_manifest_sha256"].iloc[0])
+        if getattr(cvp, "grouping_overlay_version", None) and str(cvp.grouping_overlay_version) != ov_version:
+            raise click.ClickException(
+                f"Grouping overlay version mismatch: policy={cvp.grouping_overlay_version!r}, overlay={ov_version!r}."
+            )
+        if getattr(cvp, "overlay_manifest_sha256", None) and str(cvp.overlay_manifest_sha256) != ov_manifest_sha:
+            raise click.ClickException(
+                f"Grouping overlay manifest SHA-256 mismatch: policy={cvp.overlay_manifest_sha256!r}, overlay={ov_manifest_sha!r}."
+            )
     eligible_candidate_rows = derive_training_masks(
         candidate_manifest,
         label_policy,
         role_filter="development_all",
+        fold_col=eff_fold_col,
     )
     eligible_candidate_rows = eligible_candidate_rows[
         (eligible_candidate_rows["training_loss_mask"] > 0.0)
-        & (eligible_candidate_rows["development_fold"].astype(int) >= 0)
+        & (eligible_candidate_rows[eff_fold_col].astype(int) >= 0)
     ].copy()
 
     candidates: list[dict] = []
@@ -1553,7 +1612,9 @@ def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Pa
                 f"extra={len(set(actual_keyed.index) - set(expected_keyed.index))})."
             )
         compare = actual_keyed.join(
-            expected_keyed[["split_group_id", "development_fold", "split_role", "training_y"]],
+            expected_keyed[[eff_group_key, eff_fold_col, "split_role", "training_y"]].rename(
+                columns={eff_group_key: "split_group_id", eff_fold_col: "development_fold"}
+            ),
             how="left",
             rsuffix="_expected",
             validate="one_to_one",
@@ -1588,7 +1649,7 @@ def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Pa
             )
         cand["macro_average_precision"] = recomputed_macro_ap
         expected_folds = sorted(
-            int(f) for f in eligible_candidate_rows["development_fold"].astype(int).unique() if int(f) >= 0
+            int(f) for f in eligible_candidate_rows[eff_fold_col].astype(int).unique() if int(f) >= 0
         )
         recorded_folds = sorted(int(f) for f in cand.get("folds", []))
         if not recorded_folds or recorded_folds != expected_folds:
@@ -1652,9 +1713,15 @@ def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Pa
                 expected_dataset_release_id=info.run_id,
                 expected_dataset_schema_version=info.schema_version,
                 expected_policy_hashes=policy_hashes,
+                expected_overlay_manifest_sha256=ov_manifest_sha,
+                expected_grouping_overlay_version=ov_version,
             )
         except ValueError as exc:
             raise click.ClickException(f"Candidate baseline provenance/coverage verification failed: {exc}") from None
+        is_xc_only_base = bool(
+            str(baseline_audit.get("baseline_id") or "").startswith("within_xc_")
+            or str(baseline_audit.get("cohort_scope") or "") == "xeno-canto"
+        )
         hyperparameters = cand.get("training_hyperparameters")
         if not isinstance(hyperparameters, dict):
             raise click.ClickException(f"Candidate summary '{p}' is missing training hyperparameters for baseline verification.")
@@ -1665,26 +1732,33 @@ def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Pa
             raise click.ClickException(f"Candidate summary '{p}' has invalid baseline comparison settings.") from None
         if bootstrap_replicates < 100:
             raise click.ClickException(f"Candidate summary '{p}' bootstrap_replicates must be >= 100.")
-        verified_shortcut = paired_cluster_bootstrap_delta_ap(
-            verified_comparison_rows,
-            model_prob_col="prob",
-            baseline_prob_col="base_prob",
-            replicates=bootstrap_replicates,
-            seed=comparison_seed,
-        )
-        reported_shortcut = cand.get("shortcut_comparison")
-        for key in ("status", "delta_ci_low", "delta_macro_ap_mean"):
-            actual_value = reported_shortcut.get(key) if isinstance(reported_shortcut, dict) else None
-            expected_value = verified_shortcut.get(key)
-            if isinstance(expected_value, (int, float)):
-                if actual_value is None or not np.isclose(float(actual_value), float(expected_value), rtol=0.0, atol=1e-8):
+        if is_xc_only_base:
+            verified_shortcut = {
+                "status": "not_applicable_xc_only_baseline",
+                "baseline_id": str(baseline_audit.get("baseline_id")),
+            }
+            xeno_rows = verified_comparison_rows.copy()
+        else:
+            verified_shortcut = paired_cluster_bootstrap_delta_ap(
+                verified_comparison_rows,
+                model_prob_col="prob",
+                baseline_prob_col="base_prob",
+                replicates=bootstrap_replicates,
+                seed=comparison_seed,
+            )
+            reported_shortcut = cand.get("shortcut_comparison")
+            for key in ("status", "delta_ci_low", "delta_macro_ap_mean"):
+                actual_value = reported_shortcut.get(key) if isinstance(reported_shortcut, dict) else None
+                expected_value = verified_shortcut.get(key)
+                if isinstance(expected_value, (int, float)):
+                    if actual_value is None or not np.isclose(float(actual_value), float(expected_value), rtol=0.0, atol=1e-8):
+                        raise click.ClickException(f"Candidate summary shortcut_comparison.{key} does not match verified OOF data.")
+                elif actual_value != expected_value:
                     raise click.ClickException(f"Candidate summary shortcut_comparison.{key} does not match verified OOF data.")
-            elif actual_value != expected_value:
-                raise click.ClickException(f"Candidate summary shortcut_comparison.{key} does not match verified OOF data.")
+            xeno_rows = verified_comparison_rows[
+                verified_comparison_rows["source_cohort"].astype(str) == "xeno-canto"
+            ].copy()
         cand["shortcut_comparison"] = verified_shortcut
-        xeno_rows = verified_comparison_rows[
-            verified_comparison_rows["source_cohort"].astype(str) == "xeno-canto"
-        ].copy()
         if xeno_rows.empty:
             raise click.ClickException("Candidate OOF does not provide the required xeno-canto within-cohort shortcut coverage.")
         verified_within = paired_cluster_bootstrap_delta_ap(
@@ -1774,10 +1848,10 @@ def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Pa
                 ck_fold = int(str(ck_key).split("_")[-1])
             except ValueError:
                 raise click.ClickException(f"Candidate checkpoint key does not identify a fold: {ck_key!r}.") from None
-            fit_rows = eligible_candidate_rows[eligible_candidate_rows["development_fold"].astype(int) != ck_fold]
-            val_rows = eligible_candidate_rows[eligible_candidate_rows["development_fold"].astype(int) == ck_fold]
-            expected_fit_groups = set(fit_rows["split_group_id"].astype(str))
-            expected_val_groups = set(val_rows["split_group_id"].astype(str))
+            fit_rows = eligible_candidate_rows[eligible_candidate_rows[eff_fold_col].astype(int) != ck_fold]
+            val_rows = eligible_candidate_rows[eligible_candidate_rows[eff_fold_col].astype(int) == ck_fold]
+            expected_fit_groups = set(fit_rows[eff_group_key].astype(str))
+            expected_val_groups = set(val_rows[eff_group_key].astype(str))
             expected_data_hash = sha256_json(
                 {
                     "fold": ck_fold,
@@ -1865,7 +1939,11 @@ def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Pa
                         load_raw_waveforms=False,
                     )
                     sample_cache[cache_k] = b_samples
-                val_bags = [b for b in sample_cache[cache_k] if int(b.development_fold) == int(fold)]
+                val_bags = [
+                    b
+                    for b in sample_cache[cache_k]
+                    if int(b.overlay_development_fold if eff_fold_col == "overlay_development_fold" else b.development_fold) == int(fold)
+                ]
                 fold_oof = oof_to_check[pd.to_numeric(oof_to_check["development_fold"], errors="coerce") == int(fold)].copy()
                 pred_map: dict[tuple[str, str], float] = {}
                 with torch.no_grad():
@@ -1981,6 +2059,8 @@ def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Pa
         selection_policy_sha256=sel_sha,
         candidate_sources=candidate_sources,
         shortcut_policy=shortcut_policy,
+        expected_grouping_overlay_version=ov_version,
+        expected_overlay_manifest_sha256=ov_manifest_sha,
     )
     sel_inputs = dict(info.verified_table_checksums)
     for k, v in summary_hashes.items():
@@ -2014,6 +2094,7 @@ def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Pa
 @main.command("generate-oof")
 @click.option("--release-root", type=click.Path(path_type=Path), required=True)
 @click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"))
+@click.option("--overlay-dir", type=click.Path(path_type=Path), default=None, help="Versioned grouping overlay directory (e.g. releases/grouping_overlay_v2_0_0). Fail-closed if missing or mismatched.")
 @click.option("--oof-windows", type=click.Path(path_type=Path), default=None, help="Existing OOF window parquet to package & audit.")
 @click.option("--fold-checkpoints-dir", type=click.Path(path_type=Path), default=None, help="Generate fitted-head OOF from fold_*/checkpoints/best_model.pt.")
 @click.option("--nested", is_flag=True, default=False, help="Generate strictly nested outer/inner teacher OOF predictions for Phase 8 distillation.")
@@ -2035,6 +2116,7 @@ def select_teacher_cmd(policy_dir: Path, release_root: Path, summaries: tuple[Pa
 def generate_oof_cmd(
     release_root: Path,
     policy_dir: Path,
+    overlay_dir: Path | None,
     oof_windows: Path | None,
     fold_checkpoints_dir: Path | None,
     nested: bool,
@@ -2074,6 +2156,29 @@ def generate_oof_cmd(
         expected_schema_version=info.schema_version,
         phase="phase_7_oof_generation",
     )
+    cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=True)
+    selp, _ = load_selection_policy(policy_dir / "selection_policy.yaml", require_approved=True)
+    eff_overlay_dir = resolve_effective_overlay_dir(overlay_dir, cvp, command_name="generate-oof")
+    manifest_df = build_recording_target_manifest(
+        reader,
+        overlay_dir=eff_overlay_dir,
+        expected_parent_manifest_sha256=info.manifest_sha256 if eff_overlay_dir is not None else None,
+    )
+    eff_group_key = "overlay_group_id" if eff_overlay_dir is not None else "split_group_id"
+    eff_fold_col = "overlay_development_fold" if eff_overlay_dir is not None else "development_fold"
+    ov_version: str | None = None
+    ov_manifest_sha: str | None = None
+    if eff_overlay_dir is not None:
+        ov_version = str(manifest_df["grouping_overlay_version"].iloc[0])
+        ov_manifest_sha = str(manifest_df["overlay_manifest_sha256"].iloc[0])
+        if getattr(cvp, "grouping_overlay_version", None) and str(cvp.grouping_overlay_version) != ov_version:
+            raise click.ClickException(
+                f"Grouping overlay version mismatch: policy={cvp.grouping_overlay_version!r}, overlay={ov_version!r}."
+            )
+        if getattr(cvp, "overlay_manifest_sha256", None) and str(cvp.overlay_manifest_sha256) != ov_manifest_sha:
+            raise click.ClickException(
+                f"Grouping overlay manifest SHA-256 mismatch: policy={cvp.overlay_manifest_sha256!r}, overlay={ov_manifest_sha!r}."
+            )
     freeze = verify_teacher_freeze_artifact(
         teacher_freeze,
         expected_release_id=info.run_id,
@@ -2081,6 +2186,8 @@ def generate_oof_cmd(
         expected_schema_version=info.schema_version,
         expected_selection_policy_sha256=policy_hashes.get("selection_policy"),
         expected_policy_hashes=policy_hashes,
+        expected_grouping_overlay_version=ov_version,
+        expected_overlay_manifest_sha256=ov_manifest_sha,
     )
     selected_teacher = freeze["selected_teacher"]
     teacher_checkpoint_sha256 = str(selected_teacher["checkpoint_identity_sha256"])
@@ -2089,11 +2196,12 @@ def generate_oof_cmd(
             f"Requested teacher family/architecture {model_family!r} does not match the Phase 6 selected teacher "
             f"({selected_teacher['model_family']!r}/{selected_teacher['architecture']!r})."
         )
-    cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=True)
     oof_protocol = str(cvp.protocol or "frozen_stage6_folds")
     sa_df = reader.read_table("policy/split_assignments.parquet")
-    manifest_df = build_recording_target_manifest(reader)
-    status_lut = manifest_df[["instance_id", "formal_use_status"]].drop_duplicates(subset=["instance_id"])
+    attach_cols = ["instance_id", "formal_use_status"]
+    if eff_overlay_dir is not None:
+        attach_cols.extend(["overlay_group_id", "overlay_development_fold"])
+    status_lut = manifest_df[attach_cols].drop_duplicates(subset=["instance_id"])
     sa_with_status = sa_df.merge(status_lut, on="instance_id", how="left")
     fg_map = None
     if fit_groups is not None:
@@ -2151,6 +2259,12 @@ def generate_oof_cmd(
             policy_versions_and_hashes=dict(policy_hashes),
             preprocessing_config=pp_cfg,
             model_config=model_config,
+            grouping_overlay_version=ov_version,
+            overlay_manifest_sha256=ov_manifest_sha,
+            group_key=eff_group_key,
+            fold_col=eff_fold_col,
+            primary_metric=str(selp.primary_metric),
+            threshold_source=selp.threshold_source,
         )
         res = generate_nested_teacher_oof_for_distillation(
             samples=samples,
@@ -2215,6 +2329,10 @@ def generate_oof_cmd(
             dataset_release_id=info.run_id,
             dataset_schema_version=info.schema_version,
             batch_size=batch_size,
+            group_key=eff_group_key,
+            fold_col=eff_fold_col,
+            grouping_overlay_version=ov_version,
+            overlay_manifest_sha256=ov_manifest_sha,
         )
         register_run_manifest(
             RunManifest(
@@ -2267,6 +2385,10 @@ def generate_oof_cmd(
         dataset_manifest_sha256=info.manifest_sha256,
         dataset_release_id=info.run_id,
         dataset_schema_version=info.schema_version,
+        group_key=eff_group_key,
+        fold_col=eff_fold_col,
+        grouping_overlay_version=ov_version,
+        overlay_manifest_sha256=ov_manifest_sha,
     )
     oof_pkg_inputs = {
         **oof_base_inputs,
@@ -2302,6 +2424,7 @@ def generate_oof_cmd(
 @main.command("train-student")
 @click.option("--release-root", type=click.Path(path_type=Path), required=True)
 @click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"))
+@click.option("--overlay-dir", type=click.Path(path_type=Path), default=None, help="Versioned grouping overlay directory (e.g. releases/grouping_overlay_v2_0_0). Fail-closed if missing or mismatched.")
 @click.option("--student-config", type=click.Path(path_type=Path), default=Path("configs/training/student.yaml"))
 @click.option("--distillation-config", type=click.Path(path_type=Path), default=Path("configs/training/distillation.yaml"))
 @click.option("--phase-1-5-report", type=click.Path(path_type=Path), default=Path("reports/model_training/data_adequacy/phase_1_5_data_adequacy.json"))
@@ -2324,6 +2447,7 @@ def train_student_cmd(
     ctx: click.Context,
     release_root: Path,
     policy_dir: Path,
+    overlay_dir: Path | None,
     student_config: Path,
     distillation_config: Path,
     phase_1_5_report: Path,
@@ -2358,12 +2482,35 @@ def train_student_cmd(
     lp, _ = load_training_label_policy(policy_dir / "training_label_policy.yaml", require_approved=True)
     cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=True)
     selp, sel_sha = load_selection_policy(policy_dir / "selection_policy.yaml", require_approved=True)
+    eff_overlay_dir = resolve_effective_overlay_dir(overlay_dir, cvp, command_name="train-student")
+    manifest_df = build_recording_target_manifest(
+        reader,
+        overlay_dir=eff_overlay_dir,
+        expected_parent_manifest_sha256=info.manifest_sha256 if eff_overlay_dir is not None else None,
+    )
+    eff_group_key = "overlay_group_id" if eff_overlay_dir is not None else "split_group_id"
+    eff_fold_col = "overlay_development_fold" if eff_overlay_dir is not None else "development_fold"
+    ov_version: str | None = None
+    ov_manifest_sha: str | None = None
+    if eff_overlay_dir is not None:
+        ov_version = str(manifest_df["grouping_overlay_version"].iloc[0])
+        ov_manifest_sha = str(manifest_df["overlay_manifest_sha256"].iloc[0])
+        if getattr(cvp, "grouping_overlay_version", None) and str(cvp.grouping_overlay_version) != ov_version:
+            raise click.ClickException(
+                f"Grouping overlay version mismatch: policy={cvp.grouping_overlay_version!r}, overlay={ov_version!r}."
+            )
+        if getattr(cvp, "overlay_manifest_sha256", None) and str(cvp.overlay_manifest_sha256) != ov_manifest_sha:
+            raise click.ClickException(
+                f"Grouping overlay manifest SHA-256 mismatch: policy={cvp.overlay_manifest_sha256!r}, overlay={ov_manifest_sha!r}."
+            )
     verify_phase_1_5_readiness(
         phase_1_5_report,
         info.manifest_sha256,
         policy_hashes,
         cvp,
         phase="phase_4_task_trained",
+        expected_overlay_manifest_sha256=ov_manifest_sha,
+        expected_grouping_overlay_version=ov_version,
     )
 
     # Require a selected, frozen Phase 6 teacher matching this release & selection policy
@@ -2374,6 +2521,8 @@ def train_student_cmd(
         expected_schema_version=info.schema_version,
         expected_selection_policy_sha256=sel_sha,
         expected_policy_hashes=policy_hashes,
+        expected_grouping_overlay_version=ov_version,
+        expected_overlay_manifest_sha256=ov_manifest_sha,
     )
 
     stu_cfg_raw = _load_yaml_dict_optional(student_config)
@@ -2390,9 +2539,11 @@ def train_student_cmd(
     min_ov = float(dist_cfg_raw["min_overlap_fraction"])
     seed_list = _resolve_seeds(stu_cfg_raw, seed, seeds)
 
-    manifest_df = build_recording_target_manifest(reader)
     sa_df = reader.read_table("policy/split_assignments.parquet")
-    status_lut = manifest_df[["instance_id", "formal_use_status"]].drop_duplicates(subset=["instance_id"])
+    attach_cols = ["instance_id", "formal_use_status"]
+    if eff_overlay_dir is not None:
+        attach_cols.extend(["overlay_group_id", "overlay_development_fold"])
+    status_lut = manifest_df[attach_cols].drop_duplicates(subset=["instance_id"])
     sa_with_status = sa_df.merge(status_lut, on="instance_id", how="left")
     audit_path = teacher_oof_audit if teacher_oof_audit is not None else teacher_oof.parent / "nested_oof_teacher_audit.json"
     fcfg = FeatureConfig(
@@ -2416,15 +2567,21 @@ def train_student_cmd(
         expected_window_df=win_df,
         expected_policy_hashes=policy_hashes,
         expected_teacher_freeze_sha256=sha256_file(teacher_freeze),
+        group_key=eff_group_key,
+        fold_col=eff_fold_col,
+        expected_grouping_overlay_version=ov_version,
+        expected_overlay_manifest_sha256=ov_manifest_sha,
     )
     fold_aug_hashes = _compute_fold_aug_pool_hashes(reader, allow_validation_role_sources=cvp.allow_validation_role_in_augmentation_pool)
 
     # Build fold-isolated nested distillation training sets (outer fold f never enters its own teacher!)
-    outer_folds = sorted({int(b.development_fold) for b in base_samples if int(b.development_fold) >= 0})
+    from biocase_training.training.mil_runner import _sample_fold
+
+    outer_folds = sorted({_sample_fold(b, eff_fold_col) for b in base_samples if _sample_fold(b, eff_fold_col) >= 0})
     train_override_by_fold: dict[int, list[BagTensorSample]] = {}
     align_stats_by_fold: dict[str, dict] = {}
     for f in outer_folds:
-        tr_base = [b for b in base_samples if int(b.development_fold) != f]
+        tr_base = [b for b in base_samples if _sample_fold(b, eff_fold_col) != f]
         tr_iids = {b.instance_id for b in tr_base}
         tr_win_df = win_df[win_df["instance_id"].isin(tr_iids)].copy()
         nested_f = nested_oof[nested_oof["outer_fold"].astype(int) == int(f)].copy()
@@ -2471,6 +2628,12 @@ def train_student_cmd(
         split_fold_protocol=stu_protocol,
         policy_versions_and_hashes=dict(policy_hashes),
         preprocessing_config=stu_pp_cfg,
+        grouping_overlay_version=ov_version,
+        overlay_manifest_sha256=ov_manifest_sha,
+        group_key=eff_group_key,
+        fold_col=eff_fold_col,
+        primary_metric=str(selp.primary_metric),
+        threshold_source=selp.threshold_source,
         model_config={
             "architecture": "dscnn_student",
             "width": int(stu_cfg_raw.get("width", 48)),

@@ -52,14 +52,16 @@ The existing five active policies (`configs/training/*.yaml`, approved `2026-12-
 
 ## Implementation Notes on Fail-Closed Validators
 
-The Pydantic policy schemas and validators in `src/biocase_training/labels/policy.py` and `src/biocase_training/training/trainer.py` now support **both**:
+The Pydantic policy schemas, cross-policy validators, execution gates, and Phase 4–8 pipelines (`src/biocase_training/labels/policy.py`, `src/biocase_training/training/trainer.py`, `src/biocase_training/training/mil_runner.py`, `src/biocase_training/training/encoder_benchmark.py`, `src/biocase_training/training/teacher_pipeline.py`, `src/biocase_training/distillation/oof_align.py`, and `src/biocase_training/cli.py`) now support **both**:
 - Legacy Dataset v1 (`split_group_id`, `development_fold`, pooled `macro_average_precision`) policies so existing approved artifacts and regression tests remain unchanged.
-- Overlay v2.0.0 + XC-primary policies (`group_key: "overlay_group_id"`, `fold_col: "overlay_development_fold"`, `grouping_overlay_version: "2.0.0"`, `overlay_manifest_sha256: <64-hex>`, `primary_metric: "within_xc_macro_average_precision"`, `threshold_source: "xeno-canto_oof_only"`, `pooled_is_headline_metric: false`, XC-only `shortcut_gate.baseline`, expanded `shortcut_policy` allowlists, and `training_cohort_scope`).
+- Overlay v2.0.0 + XC-primary policies (`group_key: "overlay_group_id"`, `fold_col: "overlay_development_fold"`, `grouping_overlay_version: "2.0.0"`, `overlay_manifest_sha256: <64-hex>`, `primary_metric: "within_xc_macro_average_precision"`, `threshold_source: "xeno-canto_oof_only"`, `pooled_is_headline_metric: false`, XC-only `shortcut_gate.baseline`, expanded `shortcut_policy` allowlists, and actively enforced `training_cohort_scope` distinguishing `"xeno_canto_only"` training from `"all_permitted_with_rw_domain_disclosed"` training).
 
-Cross-policy validators now fail closed if:
+Cross-policy validators and Phase 1.5 / Phase 4–8 gates now fail closed if:
 - `development_cv_policy.group_key` disagrees with `selection_policy.bootstrap.cluster_key`.
 - `development_cv_policy.grouping_overlay_version` disagrees with `selection_policy.grouping_overlay_version`.
-- `primary_metric: "within_xc_macro_average_precision"` is set without `threshold_source: "xeno-canto_oof_only"`, `pooled_is_headline_metric: false`, and an XC-only `shortcut_gate.baseline`.
-- Any grouping overlay policy omits `grouping_overlay_version` or a valid 64-hex `overlay_manifest_sha256`.
+- `primary_metric: "within_xc_macro_average_precision"` is set without `threshold_source: "xeno-canto_oof_only"`, `pooled_is_headline_metric: false`, and an XC-only `shortcut_gate.baseline` — OR without an overlay v2 `development_cv_policy`.
+- An overlay v2 `development_cv_policy` is paired with legacy pooled `selection_policy` settings or omits `v1_locked_test_contaminated: true`.
+- Any grouping overlay policy omits `grouping_overlay_version`, a valid 64-hex `overlay_manifest_sha256`, or `--overlay-dir` / `grouping_overlay_path` (no silent fallback to legacy Stage 6 grouping).
+- Any Phase 1.5 report, baseline audit, candidate summary, teacher freeze, checkpoint, or nested OOF artifact has a missing, stale, or mismatched `overlay_manifest_sha256`, `grouping_overlay_version`, `dataset_manifest_sha256`, or policy hash.
 
-**Owner Sign-Off Required:** No approval metadata (`owner_approved`, `approved_by`, `approval_date`) in `configs/training/*.yaml` was modified. To activate the v2 overlay + XC-primary protocol in gated runs, the project owner must review and sign off the updated policy YAMLs and regenerate `phase-1-5-audit --overlay-dir releases/grouping_overlay_v2_0_0`.
+**Owner Sign-Off Required:** No approval metadata (`owner_approved`, `approved_by`, `approval_date`) in `configs/training/*.yaml` was modified. To activate the v2 overlay + XC-primary protocol in gated runs, the project owner must review and sign off the updated policy YAMLs and regenerate `phase-1-5-audit --overlay-dir releases/grouping_overlay_v2_0_0 --run-shortcut-baselines`.

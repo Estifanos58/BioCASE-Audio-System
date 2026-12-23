@@ -341,6 +341,15 @@ class DevelopmentCVPolicy(BaseModel):
     minimum_positive_hours_per_target_fold: float | None = None
     minimum_negative_hours_per_target_fold: float | None = None
 
+    def uses_grouping_overlay(self) -> bool:
+        return bool(
+            self.grouping_overlay_version
+            or self.overlay_manifest_sha256
+            or self.grouping_overlay_path
+            or self.group_key == "overlay_group_id"
+            or self.fold_col == "overlay_development_fold"
+        )
+
     def unresolved_decisions(self) -> list[str]:
         issues: list[str] = self.metadata.unresolved_metadata("metadata")
         if self.protocol not in (
@@ -352,13 +361,7 @@ class DevelopmentCVPolicy(BaseModel):
             issues.append(f"group_key must be one of {sorted(ALLOWED_GROUP_KEYS)}; got {self.group_key!r}")
         if self.fold_col not in ALLOWED_FOLD_COLS:
             issues.append(f"fold_col must be one of {sorted(ALLOWED_FOLD_COLS)}; got {self.fold_col!r}")
-        using_overlay = bool(
-            self.grouping_overlay_version
-            or self.overlay_manifest_sha256
-            or self.grouping_overlay_path
-            or self.group_key == "overlay_group_id"
-            or self.fold_col == "overlay_development_fold"
-        )
+        using_overlay = self.uses_grouping_overlay()
         if using_overlay:
             if self.group_key != "overlay_group_id":
                 issues.append("grouping overlay policy must set group_key='overlay_group_id'")
@@ -767,6 +770,8 @@ def derive_training_masks(
     role_filter: str = "train_split",
     allow_locked_test_eval: bool = False,
     model_cohort_exposure: dict[str, str] | None = None,
+    apply_training_cohort_scope: bool | None = None,
+    fold_col: str = "development_fold",
 ) -> pd.DataFrame:
     """Build training-only {y, training_loss_mask, mask_reason} WITHOUT altering any Dataset v1 release columns.
 
@@ -841,6 +846,26 @@ def derive_training_masks(
             "refusing to substitute 'possible_overlap_cross_split'."
         )
 
+    cohort_scope = label_policy.training_cohort_scope
+    if cohort_scope is not None and cohort_scope not in ALLOWED_TRAINING_COHORT_SCOPES:
+        raise PolicyBlockedError(
+            f"Unsupported training_cohort_scope={cohort_scope!r} (allowed={sorted(ALLOWED_TRAINING_COHORT_SCOPES)})."
+        )
+    # Default: enforce training_cohort_scope strictly for training/fold-split masks,
+    # while keeping cross-source cohorts available for `eval_only` diagnostics unless requested.
+    enforce_cohort_scope = (
+        bool(apply_training_cohort_scope)
+        if apply_training_cohort_scope is not None
+        else (role_filter != "eval_only")
+    )
+    if enforce_cohort_scope and cohort_scope == "xeno_canto_only":
+        if "source_cohort" not in manifest_df.columns and not {"source_site", "source_dataset"}.issubset(manifest_df.columns):
+            raise PolicyBlockedError(
+                "training_cohort_scope='xeno_canto_only' requires 'source_cohort' or ('source_site', 'source_dataset')."
+            )
+    if fold_col not in manifest_df.columns:
+        raise PolicyBlockedError(f"derive_training_masks missing requested fold_col '{fold_col}'.")
+
     df = manifest_df.copy()
     allowed_roles = set(label_policy.allowed_development_roles) - set(label_policy.forbidden_roles)
     allowed_origins = set(label_policy.positives.allowed_label_origins)
@@ -863,7 +888,7 @@ def derive_training_masks(
     for r in df.itertuples(index=False):
         role = str(r.split_role)
         fu = str(r.formal_use_status)
-        fold = int(r.development_fold)
+        fold = int(getattr(r, fold_col))
         tid = str(r.target_id)
         pos_state = str(r.target_state)
         bag_state = str(r.bag_state)
@@ -963,6 +988,12 @@ def derive_training_masks(
             masks.append(0.0)
             weights.append(0.0)
             reasons.append("excluded_unknown_provenance")
+            continue
+        if enforce_cohort_scope and cohort_scope == "xeno_canto_only" and cohort_val != "xeno-canto":
+            y_vals.append(float("nan"))
+            masks.append(0.0)
+            weights.append(0.0)
+            reasons.append("excluded_by_training_cohort_scope_non_xc")
             continue
         if model_cohort_exposure is not None:
             if pt_exp_policy == "exclude_documented_overlap" and exp_status == "documented_overlap":
@@ -1171,6 +1202,36 @@ def build_policy_decision_report(
             cp_issues.append(
                 f"grouping_overlay_version mismatch: selection_policy={selp.grouping_overlay_version!r} "
                 f"vs development_cv_policy={cvp.grouping_overlay_version!r}"
+            )
+        if cvp.uses_grouping_overlay():
+            if selp.grouping_overlay_version != cvp.grouping_overlay_version:
+                cp_issues.append(
+                    f"grouping overlay active on development_cv_policy ({cvp.grouping_overlay_version!r}) "
+                    f"but selection_policy.grouping_overlay_version={selp.grouping_overlay_version!r}"
+                )
+            if selp.primary_metric != "within_xc_macro_average_precision":
+                cp_issues.append(
+                    "grouping overlay v2 policy requires selection_policy.primary_metric='within_xc_macro_average_precision'"
+                )
+            if selp.threshold_source != "xeno-canto_oof_only":
+                cp_issues.append(
+                    "grouping overlay v2 policy requires selection_policy.threshold_source='xeno-canto_oof_only'"
+                )
+            if selp.pooled_is_headline_metric is not False:
+                cp_issues.append(
+                    "grouping overlay v2 policy requires selection_policy.pooled_is_headline_metric=false"
+                )
+            if selp.shortcut_gate.baseline == "metadata_plus_duration":
+                cp_issues.append(
+                    "grouping overlay v2 policy requires an XC-only selection_policy.shortcut_gate.baseline"
+                )
+            if not cvp.v1_locked_test_contaminated:
+                cp_issues.append(
+                    "grouping overlay v2 policy should explicitly record development_cv_policy.v1_locked_test_contaminated=true"
+                )
+        elif selp.primary_metric == "within_xc_macro_average_precision":
+            cp_issues.append(
+                "within_xc_macro_average_precision requires development_cv_policy configured with grouping overlay v2"
             )
     release_ids = {
         k: v.metadata.source_release_id

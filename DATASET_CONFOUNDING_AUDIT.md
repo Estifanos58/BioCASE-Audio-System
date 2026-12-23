@@ -294,8 +294,8 @@ python -m biocase_training run-confounding-audit `
   --bootstrap-replicates 300 `
   --seed 202604
 
-# 3. Run regression tests
-python -m pytest -v tests/training/test_confounding_fixes.py
+# 3. Run regression tests (confounding fixes + v2 end-to-end Phase 4->6->7->8)
+python -m pytest -v tests/training/test_confounding_fixes.py tests/training/test_v2_end_to_end_regressions.py
 ```
 
 ### Verification Metadata
@@ -304,3 +304,10 @@ python -m pytest -v tests/training/test_confounding_fixes.py
 - `rw_token_verification.json` SHA-256: `ed271906dc69f13ff542f8cd2fbcc3a46490f652187176cf97d7f237fd57be8f`
 - `rw_cohort_adequacy.json` SHA-256: `f90825e97006a0f97b960157fea3750d341710dce091a19efe6ac5c24693affd2`
 - `leakage_comparison.json` SHA-256: `6844d892a18f475f5eb38f2882c8bc0c80d611a12d94e05ad44da8f26e84d076`
+
+### Codebase Integration Status (2026-12-23)
+- Phases 4, 5, 6, 7, and 8 are unified on grouping overlay v2.0.0 (`overlay_group_id` / `overlay_development_fold`) with original Dataset v1 fields (`v1_split_group_id` / `v1_development_fold`) preserved separately and zero silent fallback when an overlay policy is active.
+- Under v2, Xeno-canto-only OOF thresholds are canonical (`thresholds_oof`, `deployment_thresholds_oof`); pooled thresholds are demoted to `pooled_diagnostic_thresholds_oof`.
+- `training_cohort_scope` (`"xeno_canto_only"` vs `"all_permitted_with_rw_domain_disclosed"`) is explicitly enforced in `derive_training_masks`.
+- Kaggle Notebooks 01–06 all pass `--overlay-dir "$OVERLAY_DIR"`, and Notebook 04 uses `within_xc_metadata_plus_duration_oof.parquet` with its matching audit JSON.
+- Owner approval metadata in `configs/training/*.yaml` remains unmodified (Dataset v1 approvals only). Full v2 training remains **BLOCKED** pending explicit fresh owner sign-off on the v2 policy YAMLs and regenerated Phase 1.5 / baseline artifacts.

@@ -127,6 +127,8 @@ def select_research_teacher(
     selection_policy_sha256: str | None = None,
     candidate_sources: list[dict[str, str]] | None = None,
     shortcut_policy: ShortcutPolicy | None = None,
+    expected_grouping_overlay_version: str | None = None,
+    expected_overlay_manifest_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Select the research teacher using strictly pre-registered development-only rules (Phase 6).
 
@@ -199,6 +201,10 @@ def select_research_teacher(
                 reasons.append("unverified_multi_seed_count_missing_seed_summaries")
         if bool(c.get("has_locked_test_leakage", False)):
             reasons.append("locked_test_leakage_detected")
+        if expected_grouping_overlay_version is not None and str(c.get("grouping_overlay_version") or "") != str(expected_grouping_overlay_version):
+            reasons.append("grouping_overlay_version_mismatch")
+        if expected_overlay_manifest_sha256 is not None and str(c.get("overlay_manifest_sha256") or "") != str(expected_overlay_manifest_sha256):
+            reasons.append("overlay_manifest_sha256_mismatch")
         architecture = str(c.get("architecture") or "")
         model_family = str(c.get("model_family") or "")
         model_config = c.get("model_config")
@@ -248,6 +254,14 @@ def select_research_teacher(
                                 or ck_meta.get("model_config") != model_config
                                 or ck_meta.get("preprocessing_config") != c.get("preprocessing_config")
                                 or ck_meta.get("outer_val_used_for_selection") is not False
+                                or (
+                                    expected_overlay_manifest_sha256 is not None
+                                    and ck_meta.get("overlay_manifest_sha256") != expected_overlay_manifest_sha256
+                                )
+                                or (
+                                    expected_grouping_overlay_version is not None
+                                    and ck_meta.get("grouping_overlay_version") != expected_grouping_overlay_version
+                                )
                             ):
                                 reasons.append(f"checkpoint_provenance_mismatch:{artifact_key}")
                     except Exception:
@@ -454,6 +468,8 @@ def select_research_teacher(
         "dataset_release_id": dataset_release_id,
         "dataset_manifest_sha256": dataset_manifest_sha256,
         "dataset_schema_version": dataset_schema_version,
+        "grouping_overlay_version": expected_grouping_overlay_version or (selected.get("grouping_overlay_version") if selected else None),
+        "overlay_manifest_sha256": expected_overlay_manifest_sha256 or (selected.get("overlay_manifest_sha256") if selected else None),
         "selection_policy_sha256": selection_policy_sha256,
         "candidate_sources": list(candidate_sources) if candidate_sources else [],
         "selection_criteria": {
@@ -502,6 +518,10 @@ def package_and_audit_oof_teacher_predictions(
     dataset_manifest_sha256: str | None = None,
     dataset_release_id: str | None = None,
     dataset_schema_version: str | None = None,
+    group_key: str = "split_group_id",
+    fold_col: str = "development_fold",
+    grouping_overlay_version: str | None = None,
+    overlay_manifest_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Attach provenance hashes, audit OOF teacher separation, and persist checksummed targets (Phase 7)."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -516,6 +536,7 @@ def package_and_audit_oof_teacher_predictions(
         split_assignments_df,
         teacher_fit_groups_by_fold=fit_groups_by_fold,
         is_zero_shot_native=is_zero_shot_native,
+        group_key=group_key,
     )
     out_p = output_dir / "oof_teacher_predictions.parquet"
     df.to_parquet(out_p, index=False)
@@ -526,6 +547,10 @@ def package_and_audit_oof_teacher_predictions(
         "dataset_release_id": str(dataset_release_id) if dataset_release_id else None,
         "dataset_manifest_sha256": str(dataset_manifest_sha256) if dataset_manifest_sha256 else None,
         "dataset_schema_version": str(dataset_schema_version) if dataset_schema_version else None,
+        "group_key": group_key,
+        "fold_col": fold_col,
+        "grouping_overlay_version": grouping_overlay_version,
+        "overlay_manifest_sha256": overlay_manifest_sha256,
         "teacher_checkpoint_sha256": str(teacher_checkpoint_sha256),
         "fitted_head_sha256": str(fitted_head_sha256) if not is_zero_shot_native else None,
         "fit_groups_source": "external_supplied_verified_against_split_assignments",
@@ -547,11 +572,15 @@ def generate_fitted_teacher_oof_from_folds(
     dataset_schema_version: str | None = None,
     target_ids: tuple[str, ...] = DEFAULT_TARGETS,
     batch_size: int = 8,
+    group_key: str = "split_group_id",
+    fold_col: str = "development_fold",
+    grouping_overlay_version: str | None = None,
+    overlay_manifest_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Generate genuine OOF window predictions directly from each fold's verified best_model.pt (Phase 7).
 
     - Derives expected training/held-out groups directly from frozen `split_assignments_df` folds
-      (NEVER trusts an external JSON file alone).
+      (using `group_key` and `fold_col`, e.g. `overlay_group_id` / `overlay_development_fold`).
     - Verifies each fold's `best_model.pt` SHA-256 AND compares the checkpoint's recorded
       `train_split_groups` / `val_split_groups` / `held_out_fold` metadata against the frozen folds.
     - Cross-checks optional `fit_groups_by_fold` if supplied and rejects any mismatch.
@@ -561,13 +590,15 @@ def generate_fitted_teacher_oof_from_folds(
     import torch
 
     from biocase_training.evaluation.metrics import assert_locked_test_excluded
-    from biocase_training.training.mil_runner import _predict_bags
+    from biocase_training.training.mil_runner import _predict_bags, _sample_fold, _sample_group_id
 
     output_dir.mkdir(parents=True, exist_ok=True)
     assert_locked_test_excluded(pd.Series([b.split_role for b in samples]), "generate_fitted_teacher_oof_from_folds")
 
-    expected_fit_by_fold, expected_val_by_fold = derive_expected_fit_groups_by_fold(split_assignments_df)
-    folds = sorted({int(b.development_fold) for b in samples if int(b.development_fold) >= 0})
+    expected_fit_by_fold, expected_val_by_fold = derive_expected_fit_groups_by_fold(
+        split_assignments_df, group_key=group_key, fold_col=fold_col
+    )
+    folds = sorted({_sample_fold(b, fold_col) for b in samples if _sample_fold(b, fold_col) >= 0})
     all_rows: list[dict[str, Any]] = []
     head_shas_by_fold: dict[str, str] = {}
     verified_fit_groups: dict[int, set[str]] = {}
@@ -619,8 +650,8 @@ def generate_fitted_teacher_oof_from_folds(
                 f"Fold {f} checkpoint train_split_groups contains {len(unexpected_groups)} unexpected/forbidden "
                 f"group(s) outside frozen fold fit set: {sorted(unexpected_groups)[:5]}"
             )
-        tr_samples = [b for b in samples if int(b.development_fold) != f]
-        va_samples = [b for b in samples if int(b.development_fold) == f]
+        tr_samples = [b for b in samples if _sample_fold(b, fold_col) != f]
+        va_samples = [b for b in samples if _sample_fold(b, fold_col) == f]
         if not va_samples:
             continue
 
@@ -655,14 +686,14 @@ def generate_fitted_teacher_oof_from_folds(
                 f"Fold {f} checkpoint val_split_groups contains {len(unexpected_val_groups)} unexpected/forbidden "
                 f"group(s) outside frozen held-out fold: {sorted(unexpected_val_groups)[:5]}"
             )
-        expected_sample_val_groups = {str(b.split_group_id) for b in va_samples}
+        expected_sample_val_groups = {_sample_group_id(b, group_key) for b in va_samples}
         if ck_val_groups != expected_sample_val_groups:
             raise OOFLeakageError(
                 f"Fold {f} checkpoint val_split_groups disagrees with expected validation samples "
                 f"(checkpoint={len(ck_val_groups)} vs expected={len(expected_sample_val_groups)})."
             )
 
-        expected_sample_fit_groups = {str(b.split_group_id) for b in tr_samples}
+        expected_sample_fit_groups = {_sample_group_id(b, group_key) for b in tr_samples}
         if ck_fit_groups != expected_sample_fit_groups:
             raise OOFLeakageError(
                 f"Fold {f} checkpoint train_split_groups disagrees with expected training samples "
@@ -716,6 +747,7 @@ def generate_fitted_teacher_oof_from_folds(
         split_assignments_df,
         teacher_fit_groups_by_fold=verified_fit_groups,
         is_zero_shot_native=False,
+        group_key=group_key,
     )
     out_p = output_dir / "oof_teacher_predictions.parquet"
     oof_df.to_parquet(out_p, index=False)
@@ -726,6 +758,10 @@ def generate_fitted_teacher_oof_from_folds(
         "dataset_release_id": str(dataset_release_id) if dataset_release_id else None,
         "dataset_manifest_sha256": str(dataset_manifest_sha256) if dataset_manifest_sha256 else None,
         "dataset_schema_version": str(dataset_schema_version) if dataset_schema_version else None,
+        "group_key": group_key,
+        "fold_col": fold_col,
+        "grouping_overlay_version": grouping_overlay_version,
+        "overlay_manifest_sha256": overlay_manifest_sha256,
         "teacher_checkpoint_sha256": str(teacher_checkpoint_sha256),
         "fitted_head_sha256_by_fold": head_shas_by_fold,
         "fit_groups_source": "frozen_split_assignments_verified_against_checkpoint_metadata",
@@ -740,6 +776,9 @@ def verify_teacher_oof_artifact(
     split_assignments_df: pd.DataFrame,
     expected_dataset_manifest_sha256: str | None = None,
     require_fitted_oof: bool = True,
+    group_key: str = "split_group_id",
+    fold_col: str = "development_fold",
+    expected_overlay_manifest_sha256: str | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Verify OOF teacher audit report, parquet SHA-256, release match, fold provenance & zero leakage."""
     import json
@@ -783,12 +822,20 @@ def verify_teacher_oof_artifact(
         raise OOFLeakageError("OOF teacher predictions table is empty.")
 
     # Verify per-row provenance & fold alignment against frozen split_assignments_df
-    expected_fit_by_fold, _ = derive_expected_fit_groups_by_fold(split_assignments_df)
+    if expected_overlay_manifest_sha256 is not None and str(audit.get("overlay_manifest_sha256") or "") != str(expected_overlay_manifest_sha256):
+        raise OOFLeakageError(
+            f"OOF teacher overlay_manifest_sha256 mismatch: audit={audit.get('overlay_manifest_sha256')!r}, "
+            f"expected={expected_overlay_manifest_sha256!r}."
+        )
+    expected_fit_by_fold, _ = derive_expected_fit_groups_by_fold(
+        split_assignments_df, group_key=group_key, fold_col=fold_col
+    )
     audit_oof_teacher_predictions(
         oof_df,
         split_assignments_df,
         teacher_fit_groups_by_fold=expected_fit_by_fold,
         is_zero_shot_native=is_zs,
+        group_key=group_key,
     )
 
     if not is_zs:
@@ -817,9 +864,9 @@ def verify_teacher_oof_artifact(
         raise OOFLeakageError(
             f"OOF teacher folds_present mismatch: audit={audit.get('folds_present')}, parquet={actual_folds}."
         )
-    if "development_fold" in split_assignments_df.columns:
-        sa_folds = split_assignments_df[["instance_id", "development_fold"]].rename(
-            columns={"development_fold": "frozen_fold"}
+    if fold_col in split_assignments_df.columns:
+        sa_folds = split_assignments_df[["instance_id", fold_col]].rename(
+            columns={fold_col: "frozen_fold"}
         )
         chk = oof_df[["instance_id", "development_fold"]].merge(sa_folds, on="instance_id", how="left", validate="many_to_one")
         if (chk["development_fold"].astype(int) != chk["frozen_fold"].astype(int)).any():
@@ -837,6 +884,8 @@ def verify_teacher_freeze_artifact(
     expected_schema_version: str,
     expected_selection_policy_sha256: str | None = None,
     expected_policy_hashes: dict[str, str] | None = None,
+    expected_grouping_overlay_version: str | None = None,
+    expected_overlay_manifest_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Fail-closed check ensuring Phase 6 selected and froze a qualified teacher for this release."""
     import json
@@ -918,6 +967,16 @@ def verify_teacher_freeze_artifact(
             )
     if expected_policy_hashes is not None and selected.get("policy_versions_and_hashes") != expected_policy_hashes:
         raise OOFLeakageError("teacher_freeze.json selected teacher policy hashes do not match the active policy set.")
+    if expected_grouping_overlay_version is not None and str(data.get("grouping_overlay_version") or "") != str(expected_grouping_overlay_version):
+        raise OOFLeakageError(
+            f"teacher_freeze.json grouping_overlay_version mismatch: freeze={data.get('grouping_overlay_version')!r}, "
+            f"expected={expected_grouping_overlay_version!r}."
+        )
+    if expected_overlay_manifest_sha256 is not None and str(data.get("overlay_manifest_sha256") or "") != str(expected_overlay_manifest_sha256):
+        raise OOFLeakageError(
+            f"teacher_freeze.json overlay_manifest_sha256 mismatch: freeze={data.get('overlay_manifest_sha256')!r}, "
+            f"expected={expected_overlay_manifest_sha256!r}."
+        )
     return data
 
 
@@ -943,8 +1002,10 @@ def generate_nested_teacher_oof_for_distillation(
     import torch
 
     from biocase_training.evaluation.metrics import assert_locked_test_excluded
-    from biocase_training.training.mil_runner import _predict_bags
+    from biocase_training.training.mil_runner import _predict_bags, _sample_fold, _sample_group_id
 
+    eff_group_key = str(base_cfg.group_key or "split_group_id")
+    eff_fold_col = str(base_cfg.fold_col or "development_fold")
     output_dir.mkdir(parents=True, exist_ok=True)
     assert_locked_test_excluded(pd.Series([b.split_role for b in samples]), "generate_nested_teacher_oof_for_distillation")
     teacher_freeze = verify_teacher_freeze_artifact(
@@ -956,6 +1017,8 @@ def generate_nested_teacher_oof_for_distillation(
             base_cfg.policy_versions_and_hashes.get("selection_policy") or ""
         ),
         expected_policy_hashes={str(k): str(v) for k, v in base_cfg.policy_versions_and_hashes.items()},
+        expected_grouping_overlay_version=base_cfg.grouping_overlay_version,
+        expected_overlay_manifest_sha256=base_cfg.overlay_manifest_sha256,
     )
     selected = teacher_freeze["selected_teacher"]
     frozen_model_config = selected.get("model_config")
@@ -1004,8 +1067,10 @@ def generate_nested_teacher_oof_for_distillation(
         digest = str(checkpoint_hashes[key])
         if not artifact_path.is_file() or sha256_file(artifact_path) != digest or str(artifact.get("sha256")) != digest:
             raise OOFLeakageError(f"Phase 6 selected teacher checkpoint is missing or hash-mismatched for '{key}'.")
-    expected_nested = derive_expected_nested_fold_sets(split_assignments_df)
-    outer_folds = sorted({int(b.development_fold) for b in samples if int(b.development_fold) >= 0})
+    expected_nested = derive_expected_nested_fold_sets(
+        split_assignments_df, group_key=eff_group_key, fold_col=eff_fold_col
+    )
+    outer_folds = sorted({_sample_fold(b, eff_fold_col) for b in samples if _sample_fold(b, eff_fold_col) >= 0})
     if len(outer_folds) < 3:
         raise ValueError(
             f"Nested teacher OOF distillation requires >= 3 development folds "
@@ -1024,8 +1089,8 @@ def generate_nested_teacher_oof_for_distillation(
     audits_by_outer: dict[str, Any] = {}
 
     for outer_f in outer_folds:
-        outer_pool = [b for b in samples if int(b.development_fold) != outer_f]
-        inner_folds = sorted({int(b.development_fold) for b in outer_pool if int(b.development_fold) >= 0})
+        outer_pool = [b for b in samples if _sample_fold(b, eff_fold_col) != outer_f]
+        inner_folds = sorted({_sample_fold(b, eff_fold_col) for b in outer_pool if _sample_fold(b, eff_fold_col) >= 0})
         fg_inner: dict[int, set[str]] = {}
         fit_groups_by_outer_inner[str(outer_f)] = {}
         head_shas_by_outer_inner[str(outer_f)] = {}
@@ -1033,8 +1098,8 @@ def generate_nested_teacher_oof_for_distillation(
         outer_rows: list[dict[str, Any]] = []
 
         for inner_f in inner_folds:
-            tr_in = [b for b in outer_pool if int(b.development_fold) != inner_f]
-            va_in = [b for b in outer_pool if int(b.development_fold) == inner_f]
+            tr_in = [b for b in outer_pool if _sample_fold(b, eff_fold_col) != inner_f]
+            va_in = [b for b in outer_pool if _sample_fold(b, eff_fold_col) == inner_f]
             expected_fit_groups = expected_nested["fit_groups_by_oi"][outer_f][inner_f]
             expected_val_groups = expected_nested["val_groups_by_oi"][outer_f][inner_f]
             expected_fit_ids = expected_nested["fit_instances_by_oi"][outer_f][inner_f]
@@ -1042,8 +1107,8 @@ def generate_nested_teacher_oof_for_distillation(
             if (
                 {str(b.instance_id) for b in tr_in} != expected_fit_ids
                 or {str(b.instance_id) for b in va_in} != expected_val_ids
-                or {str(b.split_group_id) for b in tr_in} != expected_fit_groups
-                or {str(b.split_group_id) for b in va_in} != expected_val_groups
+                or {_sample_group_id(b, eff_group_key) for b in tr_in} != expected_fit_groups
+                or {_sample_group_id(b, eff_group_key) for b in va_in} != expected_val_groups
             ):
                 raise OOFLeakageError(
                     f"Nested OOF sample split disagrees with independently reconstructed frozen assignments "
@@ -1162,6 +1227,8 @@ def generate_nested_teacher_oof_for_distillation(
             split_assignments_df,
             outer_fold=outer_f,
             teacher_fit_groups_by_inner_fold=fg_inner,
+            group_key=eff_group_key,
+            fold_col=eff_fold_col,
         )
         audits_by_outer[str(outer_f)] = aud
         rows.extend(outer_rows)
@@ -1178,6 +1245,10 @@ def generate_nested_teacher_oof_for_distillation(
         "dataset_release_id": base_cfg.dataset_release_id,
         "dataset_manifest_sha256": base_cfg.dataset_manifest_sha256,
         "dataset_schema_version": base_cfg.dataset_schema_version,
+        "group_key": eff_group_key,
+        "fold_col": eff_fold_col,
+        "grouping_overlay_version": base_cfg.grouping_overlay_version,
+        "overlay_manifest_sha256": base_cfg.overlay_manifest_sha256,
         "policy_versions_and_hashes": dict(base_cfg.policy_versions_and_hashes),
         "model_family": base_cfg.model_family,
         "architecture": selected["architecture"],
@@ -1211,6 +1282,10 @@ def verify_nested_teacher_oof_artifact(
     expected_window_df: pd.DataFrame | None = None,
     expected_policy_hashes: dict[str, str] | None = None,
     expected_teacher_freeze_sha256: str | None = None,
+    group_key: str = "split_group_id",
+    fold_col: str = "development_fold",
+    expected_grouping_overlay_version: str | None = None,
+    expected_overlay_manifest_sha256: str | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Verify nested OOF teacher audit, SHA-256, release provenance, and zero cross-fold leakage."""
     import json
@@ -1240,6 +1315,16 @@ def verify_nested_teacher_oof_artifact(
         raise OOFLeakageError("Nested OOF teacher policy hashes do not match the current approved policy set.")
     if expected_teacher_freeze_sha256 is not None and str(audit.get("teacher_freeze_sha256") or "") != str(expected_teacher_freeze_sha256):
         raise OOFLeakageError("Nested OOF teacher freeze hash does not match the active Phase 6 freeze.")
+    if expected_grouping_overlay_version is not None and str(audit.get("grouping_overlay_version") or "") != str(expected_grouping_overlay_version):
+        raise OOFLeakageError(
+            f"Nested OOF teacher grouping_overlay_version mismatch: audit={audit.get('grouping_overlay_version')!r}, "
+            f"expected={expected_grouping_overlay_version!r}."
+        )
+    if expected_overlay_manifest_sha256 is not None and str(audit.get("overlay_manifest_sha256") or "") != str(expected_overlay_manifest_sha256):
+        raise OOFLeakageError(
+            f"Nested OOF teacher overlay_manifest_sha256 mismatch: audit={audit.get('overlay_manifest_sha256')!r}, "
+            f"expected={expected_overlay_manifest_sha256!r}."
+        )
 
     nested_df = pd.read_parquet(nested_oof_path)
     if expected_window_df is None:
@@ -1248,7 +1333,9 @@ def verify_nested_teacher_oof_artifact(
         raise OOFLeakageError("Nested OOF teacher predictions are empty.")
     if not {"window_id", "instance_id", "development_fold", "start_s", "end_s"}.issubset(expected_window_df.columns):
         raise OOFLeakageError("Expected development window index is missing exact window identity/timestamp columns.")
-    expected_nested = derive_expected_nested_fold_sets(split_assignments_df)
+    expected_nested = derive_expected_nested_fold_sets(
+        split_assignments_df, group_key=group_key, fold_col=fold_col
+    )
     expected_outer_folds = expected_nested["folds"]
     if len(expected_outer_folds) < 3:
         raise OOFLeakageError(
@@ -1324,7 +1411,14 @@ def verify_nested_teacher_oof_artifact(
                 f"Nested OOF inner checkpoint artifact bindings are incomplete or mismatched for outer_fold={outer_f}."
             )
         inner_map = {int(k): {str(g) for g in v} for k, v in inner_map_raw.items()}
-        audit_nested_oof_teacher_predictions(nested_df, split_assignments_df, outer_fold=outer_f, teacher_fit_groups_by_inner_fold=inner_map)
+        audit_nested_oof_teacher_predictions(
+            nested_df,
+            split_assignments_df,
+            outer_fold=outer_f,
+            teacher_fit_groups_by_inner_fold=inner_map,
+            group_key=group_key,
+            fold_col=fold_col,
+        )
         for inner_f in sorted(expected_inner_folds):
             inner_key = str(inner_f)
             expected_fit_groups = expected_nested["fit_groups_by_oi"][outer_f][inner_f]
@@ -1505,6 +1599,9 @@ def attach_aligned_teacher_targets_to_student_bags(
                 raw_windows=b.raw_windows,
                 sample_rate_hz=b.sample_rate_hz,
                 feature_cfg_for_aug=b.feature_cfg_for_aug,
+                overlay_group_id=b.overlay_group_id,
+                overlay_development_fold=b.overlay_development_fold,
+                rw_stream_key=b.rw_stream_key,
             )
         )
     cov_frac = float(covered_cnt / total_cnt) if total_cnt else 0.0
@@ -1575,6 +1672,14 @@ def compare_direct_vs_distilled_student(
         preprocessing_config=dict(base_cfg.preprocessing_config),
         model_config=dict(base_cfg.model_config),
         source_teacher_oof_sha256=None,
+        training_windows_per_bag=base_cfg.training_windows_per_bag,
+        device=base_cfg.device,
+        grouping_overlay_version=base_cfg.grouping_overlay_version,
+        overlay_manifest_sha256=base_cfg.overlay_manifest_sha256,
+        group_key=base_cfg.group_key,
+        fold_col=base_cfg.fold_col,
+        primary_metric=base_cfg.primary_metric,
+        threshold_source=base_cfg.threshold_source,
     )
     kd_cfg = MILTrainConfig(
         experiment_id=f"{base_cfg.experiment_id}_distilled",
@@ -1603,6 +1708,14 @@ def compare_direct_vs_distilled_student(
         preprocessing_config=dict(base_cfg.preprocessing_config),
         model_config=dict(base_cfg.model_config),
         source_teacher_oof_sha256=base_cfg.source_teacher_oof_sha256,
+        training_windows_per_bag=base_cfg.training_windows_per_bag,
+        device=base_cfg.device,
+        grouping_overlay_version=base_cfg.grouping_overlay_version,
+        overlay_manifest_sha256=base_cfg.overlay_manifest_sha256,
+        group_key=base_cfg.group_key,
+        fold_col=base_cfg.fold_col,
+        primary_metric=base_cfg.primary_metric,
+        threshold_source=base_cfg.threshold_source,
     )
 
     seed_list = [int(s) for s in seeds] if seeds else [int(base_cfg.seed)]
@@ -1655,6 +1768,12 @@ def compare_direct_vs_distilled_student(
     comp = {
         "direct_macro_ap": direct_res["macro_average_precision"],
         "distilled_macro_ap": kd_res["macro_average_precision"],
+        "direct_within_xc_macro_ap": direct_res.get("within_xc_macro_average_precision"),
+        "distilled_within_xc_macro_ap": kd_res.get("within_xc_macro_average_precision"),
+        "direct_thresholds_oof": direct_res.get("deployment_thresholds_oof", direct_res.get("thresholds_oof")),
+        "distilled_thresholds_oof": kd_res.get("deployment_thresholds_oof", kd_res.get("thresholds_oof")),
+        "threshold_source": direct_res.get("threshold_source"),
+        "pooled_is_headline_metric": False,
         "folds": direct_res["folds"],
         "seeds": seed_list,
         "n_seeds": len(seed_list),
@@ -1662,6 +1781,10 @@ def compare_direct_vs_distilled_student(
         "dataset_release_id": base_cfg.dataset_release_id,
         "dataset_manifest_sha256": base_cfg.dataset_manifest_sha256,
         "dataset_schema_version": base_cfg.dataset_schema_version,
+        "grouping_overlay_version": base_cfg.grouping_overlay_version,
+        "overlay_manifest_sha256": base_cfg.overlay_manifest_sha256,
+        "group_key": base_cfg.group_key,
+        "fold_col": base_cfg.fold_col,
         "source_teacher_oof_sha256": base_cfg.source_teacher_oof_sha256,
         "paired_delta_distilled_minus_direct": paired,
         "distillation_statistically_supported": distill_supported,

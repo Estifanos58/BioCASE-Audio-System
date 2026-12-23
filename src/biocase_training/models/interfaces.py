@@ -223,6 +223,14 @@ def build_feature_config_from_preprocessing(pp_cfg: Any) -> tuple[Any, float, in
     if f_min >= f_max or f_max > sr / 2.0:
         raise ModelContractError(f"{ctx} invalid frequency bounds: f_min_hz={f_min}, f_max_hz={f_max}, sample_rate_hz={sr}.")
     eps = _require_strict_float(pp_cfg, "eps", min_value=0.0, strict_min=True, context=ctx) if "eps" in pp_cfg else 1e-6
+    raw_cbw = pp_cfg.get("common_bandwidth_hz")
+    common_bw_hz: float | None = None
+    if raw_cbw is not None:
+        common_bw_hz = _require_strict_float(pp_cfg, "common_bandwidth_hz", min_value=0.0, strict_min=True, context=ctx)
+        if common_bw_hz > sr / 2.0:
+            raise ModelContractError(
+                f"{ctx} invalid common_bandwidth_hz={common_bw_hz} above Nyquist ({sr / 2.0})."
+            )
     pre_emphasis = _require_strict_float(pp_cfg, "pre_emphasis", min_value=0.0, max_value=1.0, context=ctx) if "pre_emphasis" in pp_cfg else 0.0
     ei_nf = _require_strict_float(pp_cfg, "ei_noise_floor_db", context=ctx) if "ei_noise_floor_db" in pp_cfg else -52.0
     fcfg = FeatureConfig(
@@ -236,6 +244,7 @@ def build_feature_config_from_preprocessing(pp_cfg: Any) -> tuple[Any, float, in
         f_min_hz=f_min,
         f_max_hz=f_max,
         eps=eps,
+        common_bandwidth_hz=common_bw_hz,
         pre_emphasis=pre_emphasis,
         ei_noise_floor_db=ei_nf,
     )

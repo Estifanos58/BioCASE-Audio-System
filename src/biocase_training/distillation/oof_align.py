@@ -34,12 +34,17 @@ def _is_valid_sha256_hex(value: Any) -> bool:
 def derive_expected_nested_fold_sets(
     split_assignments_df: pd.DataFrame,
     allowed_roles: set[str] | None = None,
+    *,
+    group_key: str = "split_group_id",
+    fold_col: str = "development_fold",
 ) -> dict[str, Any]:
-    """Independently reconstruct expected outer/inner fit and validation sets from frozen Dataset v1 folds.
+    """Independently reconstruct expected outer/inner fit and validation sets from frozen folds.
 
+    Respects `group_key` (e.g. `overlay_group_id`) and `fold_col` (e.g. `overlay_development_fold`)
+    without mutating or overwriting original Dataset v1 grouping fields.
     Strictly excludes `locked_test`, `excluded`, and non-permitted rows (when `formal_use_status` is present).
     """
-    required = {"instance_id", "split_group_id", "split_role", "development_fold"}
+    required = {"instance_id", group_key, "split_role", fold_col}
     missing = [c for c in required if c not in split_assignments_df.columns]
     if missing:
         raise ValueError(f"split_assignments_df missing required columns to derive nested fold sets: {missing}")
@@ -47,23 +52,23 @@ def derive_expected_nested_fold_sets(
     df = split_assignments_df[split_assignments_df["split_role"].astype(str).isin(roles)].copy()
     if "formal_use_status" in df.columns:
         df = df[df["formal_use_status"].astype(str) == "permitted"].copy()
-    fold_num = pd.to_numeric(df["development_fold"], errors="coerce")
+    fold_num = pd.to_numeric(df[fold_col], errors="coerce")
     if fold_num.isna().any() or not fold_num.eq(np.floor(fold_num)).all():
-        raise ValueError("split_assignments_df contains non-integer or missing development_fold values.")
-    df["development_fold"] = fold_num.astype(int)
-    df = df[df["development_fold"] >= 0].copy()
+        raise ValueError(f"split_assignments_df contains non-integer or missing {fold_col} values.")
+    df[fold_col] = fold_num.astype(int)
+    df = df[df[fold_col] >= 0].copy()
     df["instance_id"] = df["instance_id"].astype(str)
-    df["split_group_id"] = df["split_group_id"].astype(str)
+    df[group_key] = df[group_key].astype(str)
     if df["instance_id"].duplicated().any():
         raise OOFLeakageError("split_assignments_df contains duplicate permitted development instance_id rows.")
 
-    folds = sorted(int(f) for f in df["development_fold"].unique())
+    folds = sorted(int(f) for f in df[fold_col].unique())
     instances_by_fold: dict[int, set[str]] = {}
     groups_by_fold: dict[int, set[str]] = {}
     for f in folds:
-        f_rows = df[df["development_fold"] == f]
+        f_rows = df[df[fold_col] == f]
         instances_by_fold[f] = set(f_rows["instance_id"])
-        groups_by_fold[f] = set(f_rows["split_group_id"])
+        groups_by_fold[f] = set(f_rows[group_key])
 
     fit_groups_by_oi: dict[int, dict[int, set[str]]] = {}
     val_groups_by_oi: dict[int, dict[int, set[str]]] = {}
@@ -77,16 +82,18 @@ def derive_expected_nested_fold_sets(
         for inner_f in folds:
             if inner_f == outer_f:
                 continue
-            fit_rows = df[(df["development_fold"] != outer_f) & (df["development_fold"] != inner_f)]
-            val_rows = df[df["development_fold"] == inner_f]
-            fit_groups_by_oi[outer_f][inner_f] = set(fit_rows["split_group_id"])
-            val_groups_by_oi[outer_f][inner_f] = set(val_rows["split_group_id"])
+            fit_rows = df[(df[fold_col] != outer_f) & (df[fold_col] != inner_f)]
+            val_rows = df[df[fold_col] == inner_f]
+            fit_groups_by_oi[outer_f][inner_f] = set(fit_rows[group_key])
+            val_groups_by_oi[outer_f][inner_f] = set(val_rows[group_key])
             fit_instances_by_oi[outer_f][inner_f] = set(fit_rows["instance_id"])
             val_instances_by_oi[outer_f][inner_f] = set(val_rows["instance_id"])
 
     return {
         "filtered_df": df,
         "folds": folds,
+        "group_key": group_key,
+        "fold_col": fold_col,
         "instances_by_fold": instances_by_fold,
         "groups_by_fold": groups_by_fold,
         "fit_groups_by_oi": fit_groups_by_oi,
@@ -99,12 +106,15 @@ def derive_expected_nested_fold_sets(
 def derive_expected_fit_groups_by_fold(
     split_assignments_df: pd.DataFrame,
     allowed_roles: set[str] | None = None,
+    *,
+    group_key: str = "split_group_id",
+    fold_col: str = "development_fold",
 ) -> tuple[dict[int, set[str]], dict[int, set[str]]]:
-    """Derive expected (fit_groups_by_fold, held_out_groups_by_fold) directly from frozen Dataset v1 folds.
+    """Derive expected (fit_groups_by_fold, held_out_groups_by_fold) directly from frozen folds.
 
     Strictly excludes `locked_test` and `excluded` (and non-permitted rows when `formal_use_status` is present).
     """
-    required = {"split_group_id", "split_role", "development_fold"}
+    required = {group_key, "split_role", fold_col}
     missing = [c for c in required if c not in split_assignments_df.columns]
     if missing:
         raise ValueError(f"split_assignments_df missing required columns to derive fold groups: {missing}")
@@ -112,15 +122,15 @@ def derive_expected_fit_groups_by_fold(
     df = split_assignments_df[split_assignments_df["split_role"].astype(str).isin(roles)].copy()
     if "formal_use_status" in df.columns:
         df = df[df["formal_use_status"].astype(str) == "permitted"].copy()
-    df["development_fold"] = df["development_fold"].astype(int)
-    df = df[df["development_fold"] >= 0].copy()
+    df[fold_col] = df[fold_col].astype(int)
+    df = df[df[fold_col] >= 0].copy()
 
-    folds = sorted(int(f) for f in df["development_fold"].unique())
+    folds = sorted(int(f) for f in df[fold_col].unique())
     fit_by_fold: dict[int, set[str]] = {}
     val_by_fold: dict[int, set[str]] = {}
     for f in folds:
-        fit_by_fold[f] = set(df.loc[df["development_fold"] != f, "split_group_id"].astype(str))
-        val_by_fold[f] = set(df.loc[df["development_fold"] == f, "split_group_id"].astype(str))
+        fit_by_fold[f] = set(df.loc[df[fold_col] != f, group_key].astype(str))
+        val_by_fold[f] = set(df.loc[df[fold_col] == f, group_key].astype(str))
     return fit_by_fold, val_by_fold
 
 
@@ -129,12 +139,14 @@ def audit_oof_teacher_predictions(
     split_assignments_df: pd.DataFrame,
     teacher_fit_groups_by_fold: dict[int, set[str]],
     is_zero_shot_native: bool = False,
+    *,
+    group_key: str = "split_group_id",
 ) -> dict[str, Any]:
     """Verify OOF teacher prediction integrity (Master Plan Section 10.3).
 
     - Zero-shot native scores from an untouched pretrained model are exempt from Dataset-v1 OOF fitting.
     - ANY teacher with a component fitted on Dataset v1 (including a MIL head on frozen embeddings!)
-      MUST have zero split_group_id overlap with the fold fit set that generated each prediction.
+      MUST have zero `group_key` overlap with the fold fit set that generated each prediction.
     - locked_test predictions MUST NEVER be used as distillation targets for fitting a student.
     """
     required_cols = {"instance_id", "development_fold", "start_s", "end_s", "teacher_checkpoint_sha256"}
@@ -142,9 +154,11 @@ def audit_oof_teacher_predictions(
     if missing:
         raise ValueError(f"OOF teacher table missing required columns: {missing}")
 
-    sa_sub = split_assignments_df[["instance_id", "split_group_id", "split_role"]]
+    if group_key not in split_assignments_df.columns:
+        raise OOFLeakageError(f"split_assignments_df missing required group_key column '{group_key}'.")
+    sa_sub = split_assignments_df[["instance_id", group_key, "split_role"]].rename(columns={group_key: "_audit_group_id"})
     joined = oof_df.merge(sa_sub, on="instance_id", how="left", validate="many_to_one")
-    if joined["split_group_id"].isna().any():
+    if joined["_audit_group_id"].isna().any():
         raise OOFLeakageError("OOF teacher table contains instance_id(s) absent from split_assignments.")
     if (joined["split_role"] == "locked_test").any():
         raise OOFLeakageError("locked_test rows detected in OOF teacher distillation targets!")
@@ -152,21 +166,24 @@ def audit_oof_teacher_predictions(
     if not is_zero_shot_native:
         if "fitted_head_sha256" not in oof_df.columns:
             raise ValueError("Fitted teacher OOF predictions must record fitted_head_sha256.")
-        for r in joined.itertuples(index=False):
-            fold = int(r.development_fold)
-            sg = str(r.split_group_id)
-            fit_groups = teacher_fit_groups_by_fold.get(fold)
+        for iid_v, fold_v, sg_v in zip(
+            joined["instance_id"].astype(str),
+            joined["development_fold"].astype(int),
+            joined["_audit_group_id"].astype(str),
+        ):
+            fit_groups = teacher_fit_groups_by_fold.get(fold_v)
             if fit_groups is None:
-                raise OOFLeakageError(f"Missing teacher fit group record for fold {fold}.")
-            if sg in fit_groups:
+                raise OOFLeakageError(f"Missing teacher fit group record for fold {fold_v}.")
+            if sg_v in fit_groups:
                 raise OOFLeakageError(
-                    f"In-sample teacher leakage! instance_id={r.instance_id} (split_group_id={sg}) "
-                    f"was inside fold {fold} teacher fit set."
+                    f"In-sample teacher leakage! instance_id={iid_v} ({group_key}={sg_v}) "
+                    f"was inside fold {fold_v} teacher fit set."
                 )
 
     return {
         "status": "passed",
         "is_zero_shot_native": bool(is_zero_shot_native),
+        "group_key": group_key,
         "rows_audited": int(len(joined)),
         "unique_instances": int(joined["instance_id"].nunique()),
         "folds_present": sorted(int(f) for f in joined["development_fold"].unique()),
@@ -293,13 +310,16 @@ def audit_nested_oof_teacher_predictions(
     split_assignments_df: pd.DataFrame,
     outer_fold: int,
     teacher_fit_groups_by_inner_fold: dict[int, set[str]],
+    *,
+    group_key: str = "split_group_id",
+    fold_col: str = "development_fold",
 ) -> dict[str, Any]:
     """Verify nested teacher OOF predictions for student outer fold `outer_fold` have zero cross-fold leakage.
 
     Guarantees:
     1. Zero `locked_test` rows anywhere.
     2. Every teacher fit set used to generate soft targets for student outer fold `outer_fold`
-       excludes ALL `split_group_id`, `hard_group_id`, and `session_cluster_id` values belonging
+       excludes ALL `group_key`, `hard_group_id`, and `session_cluster_id` values belonging
        to `outer_fold` (the student's held-out evaluation fold).
     3. Every predicted row is out-of-sample with respect to the inner teacher fit set that produced it.
     """
@@ -312,19 +332,25 @@ def audit_nested_oof_teacher_predictions(
     if sub.empty:
         raise OOFLeakageError(f"No nested teacher OOF predictions found for student outer_fold={outer_fold}.")
 
-    sa_cols = ["instance_id", "split_group_id", "split_role", "development_fold"]
+    if group_key not in split_assignments_df.columns or fold_col not in split_assignments_df.columns:
+        raise OOFLeakageError(
+            f"split_assignments_df missing required overlay/grouping columns: ({group_key!r}, {fold_col!r})."
+        )
+    sa_cols = ["instance_id", group_key, "split_role", fold_col]
     if "formal_use_status" in split_assignments_df.columns:
         sa_cols.append("formal_use_status")
-    for opt in ("hard_group_id", "session_cluster_id"):
-        if opt in split_assignments_df.columns:
+    for opt in ("hard_group_id", "session_cluster_id", "overlay_group_id"):
+        if opt in split_assignments_df.columns and opt not in sa_cols:
             sa_cols.append(opt)
-    sa_sub = split_assignments_df[sa_cols].rename(columns={"development_fold": "_sa_development_fold"}).copy()
+    sa_sub = split_assignments_df[sa_cols].rename(
+        columns={fold_col: "_sa_development_fold", group_key: "_sa_group_id"}
+    ).copy()
     if "formal_use_status" in sa_sub.columns:
         sa_sub = sa_sub[sa_sub["formal_use_status"].astype(str) == "permitted"].copy()
     sa_sub = sa_sub[sa_sub["split_role"].astype(str).isin({"train", "validation"})].copy()
     sa_sub = sa_sub[sa_sub["_sa_development_fold"].astype(int) >= 0]
     joined = sub.merge(sa_sub, on="instance_id", how="left", validate="many_to_one")
-    if joined["split_group_id"].isna().any():
+    if joined["_sa_group_id"].isna().any():
         raise OOFLeakageError("Nested OOF teacher table contains instance_id(s) absent from split_assignments.")
     if (joined["split_role"].astype(str) == "locked_test").any():
         raise OOFLeakageError("locked_test rows detected in nested OOF teacher distillation targets!")
@@ -361,8 +387,8 @@ def audit_nested_oof_teacher_predictions(
         raise OOFLeakageError("Nested OOF teacher table contains duplicate window_id rows within an outer fold.")
 
     outer_rows = sa_sub[sa_sub["_sa_development_fold"].astype(int) == int(outer_fold)]
-    outer_split_groups = set(outer_rows["split_group_id"].astype(str))
-    sa_by_sg = sa_sub.groupby("split_group_id", sort=False)
+    outer_split_groups = set(outer_rows["_sa_group_id"].astype(str))
+    sa_by_sg = sa_sub.groupby("_sa_group_id", sort=False)
     outer_hard_groups = set(outer_rows["hard_group_id"].astype(str)) if "hard_group_id" in outer_rows.columns else set()
     outer_session_groups = set(outer_rows["session_cluster_id"].astype(str)) if "session_cluster_id" in outer_rows.columns else set()
 
@@ -371,7 +397,7 @@ def audit_nested_oof_teacher_predictions(
             sa_sub.loc[
                 (sa_sub["_sa_development_fold"].astype(int) != int(outer_fold))
                 & (sa_sub["_sa_development_fold"].astype(int) != int(inner_f)),
-                "split_group_id",
+                "_sa_group_id",
             ].astype(str)
         )
         fg = {str(g) for g in fit_groups}
@@ -379,7 +405,7 @@ def audit_nested_oof_teacher_predictions(
         if ov_sg:
             raise OOFLeakageError(
                 f"Cross-fold teacher leakage! outer_fold={outer_fold}, inner_fold={inner_f} fit set contains "
-                f"{len(ov_sg)} held-out outer split_group_id(s): {sorted(ov_sg)[:5]}"
+                f"{len(ov_sg)} held-out outer {group_key}(s): {sorted(ov_sg)[:5]}"
             )
         if fg != expected_fit:
             raise OOFLeakageError(
@@ -425,21 +451,25 @@ def audit_nested_oof_teacher_predictions(
                 f"Nested OOF inner fold {inner_f} must bind exactly one valid teacher_checkpoint_sha256."
             )
 
-    for r in joined.itertuples(index=False):
-        inf_f = int(r.inner_fold)
-        sg = str(r.split_group_id)
+    for iid_v, inf_f, sg_v in zip(
+        joined["instance_id"].astype(str),
+        joined["inner_fold"].astype(int),
+        joined["_sa_group_id"].astype(str),
+    ):
         fg = teacher_fit_groups_by_inner_fold.get(inf_f)
         if fg is None:
             raise OOFLeakageError(f"Missing nested teacher fit group record for (outer_fold={outer_fold}, inner_fold={inf_f}).")
-        if sg in fg:
+        if sg_v in fg:
             raise OOFLeakageError(
-                f"In-sample nested teacher leakage! instance_id={r.instance_id} (split_group_id={sg}) "
+                f"In-sample nested teacher leakage! instance_id={iid_v} ({group_key}={sg_v}) "
                 f"was inside fit set for (outer_fold={outer_fold}, inner_fold={inf_f})."
             )
 
     return {
         "status": "passed",
         "outer_fold": int(outer_fold),
+        "group_key": group_key,
+        "fold_col": fold_col,
         "rows_audited": int(len(joined)),
         "unique_instances": int(joined["instance_id"].nunique()),
         "inner_folds_present": sorted(int(f) for f in joined["inner_fold"].unique()),
