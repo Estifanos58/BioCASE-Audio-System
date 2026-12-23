@@ -142,15 +142,21 @@ def select_oof_threshold(
         return 0.5
     grid = np.linspace(0.05, 0.95, 91)
     best_t, best_s = 0.5, -1.0
+    pos_mask = y == 1
+    neg_mask = ~pos_mask
     for t in grid:
-        pred = (p >= t).astype(np.int64)
+        pred_pos = p >= t
         if method == "max_f1":
-            score = float(f1_score(y, pred, zero_division=0))
+            tp = float((pred_pos & pos_mask).sum())
+            fp = float((pred_pos & neg_mask).sum())
+            fn = float((~pred_pos & pos_mask).sum())
+            denom = 2.0 * tp + fp + fn
+            score = (2.0 * tp / denom) if denom > 0.0 else 0.0
         elif method == "youden_j":
-            tp = float(((pred == 1) & (y == 1)).sum())
-            fn = float(((pred == 0) & (y == 1)).sum())
-            tn = float(((pred == 0) & (y == 0)).sum())
-            fp = float(((pred == 1) & (y == 0)).sum())
+            tp = float((pred_pos & pos_mask).sum())
+            fn = float((~pred_pos & pos_mask).sum())
+            tn = float((~pred_pos & neg_mask).sum())
+            fp = float((pred_pos & neg_mask).sum())
             tpr = tp / max(1.0, tp + fn)
             fpr = fp / max(1.0, fp + tn)
             score = tpr - fpr
@@ -270,6 +276,25 @@ def compute_nested_oof_threshold_metrics(
     }
 
 
+def _fast_average_precision_np(y_true: np.ndarray, y_score: np.ndarray) -> float:
+    """Exact tie-aware match to sklearn.metrics.average_precision_score without wrapper overhead."""
+    y = np.asarray(y_true, dtype=np.float64)
+    s = np.asarray(y_score, dtype=np.float64)
+    total_pos = float(y.sum())
+    if total_pos <= 0.0:
+        return 0.0
+    desc = np.argsort(s, kind="mergesort")[::-1]
+    s_sorted = s[desc]
+    y_sorted = y[desc]
+    distinct = np.r_[np.where(np.diff(s_sorted) != 0)[0], y_sorted.size - 1]
+    tps = np.cumsum(y_sorted)[distinct]
+    fps = (1.0 + distinct) - tps
+    prec = tps / (tps + fps)
+    rec = tps / total_pos
+    rec_prev = np.r_[0.0, rec[:-1]]
+    return float(np.sum((rec - rec_prev) * prec))
+
+
 def cluster_bootstrap_macro_ap(
     df: pd.DataFrame,
     prob_col: str,
@@ -316,7 +341,7 @@ def cluster_bootstrap_macro_ap(
             p_all = np.concatenate(ps)
             if (y_all == 1).sum() == 0 or (y_all == 0).sum() == 0:
                 continue
-            ap = float(average_precision_score(y_all, p_all))
+            ap = _fast_average_precision_np(y_all, p_all)
             t_aps.append(ap)
             per_t_samples[t].append(ap)
         if len(t_aps) == len(targets):
@@ -393,8 +418,8 @@ def paired_cluster_bootstrap_delta_ap(
             y_all = np.concatenate(ys)
             if (y_all == 1).sum() == 0 or (y_all == 0).sum() == 0:
                 continue
-            m_aps.append(float(average_precision_score(y_all, np.concatenate(pm))))
-            b_aps.append(float(average_precision_score(y_all, np.concatenate(pb))))
+            m_aps.append(_fast_average_precision_np(y_all, np.concatenate(pm)))
+            b_aps.append(_fast_average_precision_np(y_all, np.concatenate(pb)))
         if len(m_aps) == len(targets) and len(b_aps) == len(targets):
             deltas.append(float(np.mean(m_aps) - np.mean(b_aps)))
 

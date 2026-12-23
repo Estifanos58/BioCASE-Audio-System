@@ -1,0 +1,96 @@
+{
+  "grouping_overlay_version": "2.0.0",
+  "overlay_schema_version": "1.0",
+  "parent_dataset_release_id": "run_20261220T071549Z",
+  "parent_dataset_manifest_sha256": "bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f",
+  "parent_dataset_schema_version": "1.4",
+  "xc_grouping_mode": "recordist_and_session",
+  "n_folds": 5,
+  "random_seed": 202604,
+  "total_instances": 5445,
+  "locked_test_labels_accessed": false,
+  "original_audio_modified": false,
+  "parent_release_modified": false,
+  "folder_labels_modified": false,
+  "rw_tail_token_verification_status": "unverified_filename_token_no_source_metadata",
+  "unique_v1_split_groups": 5046,
+  "unique_overlay_groups": 1365,
+  "unique_overlay_xc_session_groups": 1841,
+  "unique_overlay_date_groups": 1349,
+  "dev_instances_sharing_overlay_group_with_v1_locked_test": 3249,
+  "proposed_v2_cohort_role_counts": {
+    "esc50": {
+      "background": {
+        "locked_test": 138,
+        "train": 644,
+        "validation": 138
+      }
+    },
+    "other_untagged": {
+      "others": {
+        "locked_test": 12,
+        "train": 56,
+        "validation": 12
+      }
+    },
+    "rwtest": {
+      "common_bulbul": {
+        "locked_test": 32,
+        "train": 96,
+        "validation": 17
+      },
+      "red_billed_quelea": {
+        "locked_test": 37,
+        "train": 172,
+        "validation": 36
+      },
+      "village_weaver": {
+        "train": 210
+      }
+    },
+    "rwtrain": {
+      "common_bulbul": {
+        "locked_test": 107,
+        "train": 404,
+        "validation": 73
+      },
+      "red_billed_quelea": {
+        "locked_test": 151,
+        "train": 694,
+        "validation": 147
+      },
+      "village_weaver": {
+        "train": 854,
+        "validation": 1
+      }
+    },
+    "xeno-canto": {
+      "common_bulbul": {
+        "locked_test": 59,
+        "train": 204,
+        "validation": 57
+      },
+      "others": {
+        "locked_test": 126,
+        "train": 598,
+        "validation": 131
+      },
+      "red_billed_quelea": {
+        "locked_test": 4,
+        "train": 42,
+        "validation": 3
+      },
+      "village_weaver": {
+        "locked_test": 19,
+        "train": 133,
+        "validation": 19
+      }
+    }
+  },
+  "artifacts_sha256": {
+    "overlay_group_assignments.parquet": "00f5c2d63d83e082ee8bc3ba378becca58059928885f1e2332605d3887357161",
+    "rw_token_verification.json": "ed271906dc69f13ff542f8cd2fbcc3a46490f652187176cf97d7f237fd57be8f",
+    "rw_cohort_adequacy.json": "f90825e97006a0f97b960157fea3750d41710dce091a19efe6ac5c24693affd2",
+    "leakage_comparison.json": "6844d892a18f475f5eb38f2882c8bc0c80d611a12d94e05ad44da8f26e84d076"
+  }
+}

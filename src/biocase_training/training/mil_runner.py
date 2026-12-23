@@ -16,6 +16,10 @@ from biocase_training.augmentation.fold_pool import (
     apply_small_time_shift,
     apply_spec_augment,
 )
+from biocase_training.evaluation.confounding_eval import (
+    evaluate_xc_primary_and_cross_source,
+    make_xc_primary_headline_summary,
+)
 from biocase_training.evaluation.metrics import (
     assert_locked_test_excluded,
     cluster_bootstrap_macro_ap,
@@ -1171,6 +1175,19 @@ def run_mil_cross_validation(
             "cohort": "xeno-canto",
         }
 
+    xc_primary_eval: dict[str, Any] | None = None
+    xc_primary_headline: dict[str, Any] | None = None
+    if "source_cohort" in oof_df.columns and (oof_df["source_cohort"].astype(str) == "xeno-canto").any():
+        xc_primary_eval = evaluate_xc_primary_and_cross_source(
+            oof_df,
+            threshold_method=str(cfg.threshold_method),
+            fold_col="development_fold",
+            cluster_col="split_group_id",
+            bootstrap_replicates=cfg.bootstrap_replicates,
+            seed=cfg.seed,
+        )
+        xc_primary_headline = make_xc_primary_headline_summary(xc_primary_eval)
+
     summary = {
         "experiment_id": cfg.experiment_id,
         "model_family": cfg.model_family,
@@ -1183,6 +1200,12 @@ def run_mil_cross_validation(
         "balancing_strategy": str(cfg.balancing_strategy),
         "threshold_method": str(cfg.threshold_method),
         "threshold_eval_mode": "nested_out_of_fold",
+        "headline_evaluation_protocol": (
+            "within_xc_primary_separate_cross_source_v2" if xc_primary_eval is not None else "legacy_pooled_no_xc_cohort"
+        ),
+        "primary_within_xc_headline": xc_primary_headline,
+        "xc_primary_and_cross_source": xc_primary_eval,
+        "pooled_is_headline_metric": False,
         "dataset_release_id": cfg.dataset_release_id,
         "dataset_manifest_sha256": cfg.dataset_manifest_sha256,
         "dataset_schema_version": cfg.dataset_schema_version,
@@ -1223,7 +1246,19 @@ def run_mil_cross_validation(
         "",
         f"- **Model Family:** `{cfg.model_family}` | **Pooling:** `{cfg.pooling_mode}` | **Seed:** `{cfg.seed}` | **KD Weight:** `{cfg.kd_weight}`",
         f"- **Threshold Evaluation Mode:** `nested_out_of_fold` (`method={cfg.threshold_method}`)",
-        f"- **Macro-AP:** `{summary['macro_average_precision']}` (95% cluster-bootstrap CI: `[{ci.get('macro_ap', {}).get('ci_low')}, {ci.get('macro_ap', {}).get('ci_high')}]`)",
+        *(
+            [
+                f"- **HEADLINE — Within-Xeno-canto Macro-AP:** `{xc_primary_headline['primary_xc_macro_ap']}` "
+                f"(95% CI: `[{xc_primary_headline['primary_xc_ci_low']}, {xc_primary_headline['primary_xc_ci_high']}]`, XC-only thresholds: `{xc_primary_headline['xc_thresholds']}`)",
+                f"- **Cross-Source Rwandan Recall (at XC thresholds):** `{xc_primary_headline['rw_recall_by_target']}`",
+                f"- **Cross-Source ESC-50 FPR / FP-per-hour (at XC thresholds):** `{xc_primary_headline['esc50_fpr_by_target']}` / `{xc_primary_headline['esc50_fp_per_hour_by_target']}`",
+                f"- **Secondary Pooled Diagnostic Macro-AP (NOT headline, source-confounded):** `{summary['macro_average_precision']}`",
+            ]
+            if xc_primary_headline is not None
+            else [
+                f"- **Pooled Diagnostic Macro-AP (NOT headline):** `{summary['macro_average_precision']}` (95% cluster-bootstrap CI: `[{ci.get('macro_ap', {}).get('ci_low')}, {ci.get('macro_ap', {}).get('ci_high')}]`)",
+            ]
+        ),
         f"- **Shortcut Gate:** `{shortcut_gate.get('status')}` (`passed={shortcut_gate.get('passed')}`)",
         f"- **Locked Test Accessed:** `False`",
         "",
@@ -1382,12 +1417,31 @@ def run_multi_seed_mil_cv(
             "cohort": "xeno-canto",
         }
 
+    ms_xc_primary_eval: dict[str, Any] | None = None
+    ms_xc_primary_headline: dict[str, Any] | None = None
+    if "source_cohort" in agg_oof.columns and (agg_oof["source_cohort"].astype(str) == "xeno-canto").any():
+        ms_xc_primary_eval = evaluate_xc_primary_and_cross_source(
+            agg_oof,
+            threshold_method=str(base_cfg.threshold_method),
+            fold_col="development_fold",
+            cluster_col="split_group_id",
+            bootstrap_replicates=base_cfg.bootstrap_replicates,
+            seed=clean_seeds[0],
+        )
+        ms_xc_primary_headline = make_xc_primary_headline_summary(ms_xc_primary_eval)
+
     summary = {
         "experiment_id": base_cfg.experiment_id,
         "model_family": base_cfg.model_family,
         "pooling_mode": base_cfg.pooling_mode,
         "seeds": clean_seeds,
         "n_seeds": len(clean_seeds),
+        "headline_evaluation_protocol": (
+            "within_xc_primary_separate_cross_source_v2" if ms_xc_primary_eval is not None else "legacy_pooled_no_xc_cohort"
+        ),
+        "primary_within_xc_headline": ms_xc_primary_headline,
+        "xc_primary_and_cross_source": ms_xc_primary_eval,
+        "pooled_is_headline_metric": False,
         "cohort_metrics": compute_cohort_metrics(agg_oof, prob_col="prob"),
         "cross_target_diagnostics": cross_target_diagnostics(agg_oof),
         "seed_summaries": seed_results,

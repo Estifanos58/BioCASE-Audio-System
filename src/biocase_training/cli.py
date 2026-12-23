@@ -2812,3 +2812,73 @@ def eval_locked_test_cmd(
         f"Phase 10 one-shot locked-test evaluation complete: "
         f"full_macro_ap={res['full_and_candidate_overlap_sensitivity']['full_set']['macro_average_precision']}"
     )
+
+
+@main.command("build-grouping-overlay")
+@click.option("--release-root", type=click.Path(path_type=Path), required=True)
+@click.option("--output-dir", type=click.Path(path_type=Path), default=Path("releases/grouping_overlay_v2_0_0"))
+@click.option(
+    "--xc-grouping-mode",
+    type=click.Choice(["recordist_and_session", "session_iso_only"]),
+    default="recordist_and_session",
+)
+@click.option("--n-folds", type=int, default=5)
+@click.option("--seed", type=int, default=202604)
+def build_grouping_overlay_cmd(
+    release_root: Path,
+    output_dir: Path,
+    xc_grouping_mode: str,
+    n_folds: int,
+    seed: int,
+) -> None:
+    """Build a versioned metadata-only grouping overlay fixing RW stream/burst and XC session/recordist leakage."""
+    from biocase_training.data.grouping_overlay import write_grouping_overlay_release
+
+    reader = DatasetV1Reader(release_root)
+    manifest = write_grouping_overlay_release(
+        reader,
+        output_dir,
+        xc_grouping_mode=xc_grouping_mode,
+        n_folds=n_folds,
+        seed=seed,
+    )
+    click.echo(
+        f"Grouping overlay v{manifest['grouping_overlay_version']} written to {output_dir}: "
+        f"{manifest['unique_v1_split_groups']} v1 groups -> {manifest['unique_overlay_groups']} overlay groups "
+        f"(manifest_sha256={manifest['overlay_manifest_sha256'][:16]}...)."
+    )
+
+
+@main.command("run-confounding-audit")
+@click.option("--release-root", type=click.Path(path_type=Path), required=True)
+@click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"))
+@click.option("--overlay-dir", type=click.Path(path_type=Path), default=Path("releases/grouping_overlay_v2_0_0"))
+@click.option("--output-dir", type=click.Path(path_type=Path), default=Path("reports/model_training/confounding_audit"))
+@click.option("--bootstrap-replicates", type=int, default=300)
+@click.option("--seed", type=int, default=202604)
+def run_confounding_audit_cmd(
+    release_root: Path,
+    policy_dir: Path,
+    overlay_dir: Path,
+    output_dir: Path,
+    bootstrap_replicates: int,
+    seed: int,
+) -> None:
+    """Run the full reproducible confounding, leakage, and XC-primary shortcut audit (dev pool only)."""
+    from biocase_training.shortcuts.confounding_audit import run_full_confounding_audit
+
+    assert_output_outside_release(output_dir, release_root)
+    reader = DatasetV1Reader(release_root)
+    payload = run_full_confounding_audit(
+        reader,
+        policy_dir=policy_dir,
+        overlay_dir=overlay_dir,
+        output_dir=output_dir,
+        bootstrap_replicates=bootstrap_replicates,
+        seed=seed,
+    )
+    click.echo(
+        f"Confounding audit v{payload['audit_version']} complete: "
+        f"output={output_dir / 'confounding_audit_full.json'} "
+        f"(locked_test_labels_accessed={payload['locked_test_labels_accessed']})."
+    )

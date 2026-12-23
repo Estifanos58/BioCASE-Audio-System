@@ -1,0 +1,76 @@
+{
+  "status": "assessed_unverified_tokens",
+  "any_species_supports_verified_leave_node_out": false,
+  "per_species": {
+    "common_bulbul": {
+      "n_instances": 729,
+      "rwtrain_count": 584,
+      "rwtest_count": 145,
+      "unique_dates": [
+        "240629"
+      ],
+      "n_unique_dates": 1,
+      "n_stream_groups_total": 9,
+      "n_bulk_streams_ge_10": 7,
+      "dominant_stream_key": "rw_stream:common_bulbul:tail=44",
+      "dominant_stream_count": 192,
+      "dominant_stream_fraction": 0.2634,
+      "shared_rwtrain_rwtest_streams": 8,
+      "n_non_32khz_anomalies": 0,
+      "n_non_3s_duration_anomalies": 5,
+      "leave_node_out_supported": false,
+      "leave_stream_out_exploratory_supported": true,
+      "leave_date_out_supported": false,
+      "adequacy_tier": "single_date_multi_stream_exploratory_only",
+      "claim_limitation": "All 729 instances come from a single capture date (240629); leave-date-out and leave-node-out generalization are NOT supported. Only exploratory leave-stream-out within one date is feasible."
+    },
+    "red_billed_quelea": {
+      "n_instances": 1237,
+      "rwtrain_count": 992,
+      "rwtest_count": 245,
+      "unique_dates": [
+        "240629",
+        "240630",
+        "240719",
+        "240720"
+      ],
+      "n_unique_dates": 4,
+      "n_stream_groups_total": 10,
+      "n_bulk_streams_ge_10": 10,
+      "dominant_stream_key": "rw_stream:red_billed_quelea:tail=52",
+      "dominant_stream_count": 294,
+      "dominant_stream_fraction": 0.2377,
+      "shared_rwtrain_rwtest_streams": 10,
+      "n_non_32khz_anomalies": 0,
+      "n_non_3s_duration_anomalies": 0,
+      "leave_node_out_supported": false,
+      "leave_stream_out_exploratory_supported": true,
+      "leave_date_out_supported": false,
+      "adequacy_tier": "multi_stream_two_or_more_dates_unverified_tokens",
+      "claim_limitation": "Spans 4 dates and 10 bulk streams (>=10 clips), but node IDs are unverified filename tokens with zero metadata confirmation; leave-node-out generalization is NOT verified."
+    },
+    "village_weaver": {
+      "n_instances": 1065,
+      "rwtrain_count": 855,
+      "rwtest_count": 210,
+      "unique_dates": [
+        "240502",
+        "240625"
+      ],
+      "n_unique_dates": 2,
+      "n_stream_groups_total": 2,
+      "n_bulk_streams_ge_10": 1,
+      "dominant_stream_key": "rw_stream:village_weaver:tail=56",
+      "dominant_stream_count": 1064,
+      "dominant_stream_fraction": 0.9991,
+      "shared_rwtrain_rwtest_streams": 1,
+      "n_non_32khz_anomalies": 1,
+      "n_non_3s_duration_anomalies": 0,
+      "leave_node_out_supported": false,
+      "leave_stream_out_exploratory_supported": false,
+      "leave_date_out_supported": false,
+      "adequacy_tier": "single_bulk_stream_insufficient_for_lno",
+      "claim_limitation": "Cannot claim leave-node-out or leave-date-out generalization: 1064/1065 (99.9%) instances belong to a single unverified stream (rw_stream:village_weaver:tail=56)."
+    }
+  }
+}

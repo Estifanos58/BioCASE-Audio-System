@@ -1,0 +1,282 @@
+{
+  "before_v1_split_measured_on_overlay_group": {
+    "label": "v1_frozen_split_vs_overlay_v2_groups",
+    "group_col": "overlay_group_id",
+    "formal_instances": 5426,
+    "unique_groups": 1363,
+    "multi_member_groups": 236,
+    "max_group_size": 1064,
+    "groups_crossing_split_role": 105,
+    "instances_in_cross_role_groups": 3937,
+    "groups_crossing_dev_fold": 110,
+    "instances_in_cross_fold_groups": 3418,
+    "dev_groups_overlapping_locked_test": 80,
+    "dev_instances_overlapping_locked_test": 3249,
+    "by_cohort": {
+      "esc50": {
+        "instances": 920,
+        "unique_groups": 795,
+        "groups_crossing_split_role": 0,
+        "instances_in_cross_role_groups": 0,
+        "groups_crossing_dev_fold": 0,
+        "instances_in_cross_fold_groups": 0
+      },
+      "other_untagged": {
+        "instances": 80,
+        "unique_groups": 80,
+        "groups_crossing_split_role": 0,
+        "instances_in_cross_role_groups": 0,
+        "groups_crossing_dev_fold": 0,
+        "instances_in_cross_fold_groups": 0
+      },
+      "rwtest": {
+        "instances": 600,
+        "unique_groups": 19,
+        "groups_crossing_split_role": 17,
+        "instances_in_cross_role_groups": 594,
+        "groups_crossing_dev_fold": 18,
+        "instances_in_cross_fold_groups": 519
+      },
+      "rwtrain": {
+        "instances": 2431,
+        "unique_groups": 21,
+        "groups_crossing_split_role": 20,
+        "instances_in_cross_role_groups": 2430,
+        "groups_crossing_dev_fold": 20,
+        "instances_in_cross_fold_groups": 2057
+      },
+      "xeno-canto": {
+        "instances": 1395,
+        "unique_groups": 467,
+        "groups_crossing_split_role": 85,
+        "instances_in_cross_role_groups": 907,
+        "groups_crossing_dev_fold": 90,
+        "instances_in_cross_fold_groups": 842
+      }
+    }
+  },
+  "before_v1_split_measured_on_xc_session_group": {
+    "label": "v1_frozen_split_vs_xc_session_groups",
+    "group_col": "overlay_xc_session_group_id",
+    "formal_instances": 5426,
+    "unique_groups": 1830,
+    "multi_member_groups": 322,
+    "max_group_size": 1064,
+    "groups_crossing_split_role": 86,
+    "instances_in_cross_role_groups": 3279,
+    "groups_crossing_dev_fold": 99,
+    "instances_in_cross_fold_groups": 2889,
+    "dev_groups_overlapping_locked_test": 58,
+    "dev_instances_overlapping_locked_test": 2684,
+    "by_cohort": {
+      "esc50": {
+        "instances": 920,
+        "unique_groups": 795,
+        "groups_crossing_split_role": 0,
+        "instances_in_cross_role_groups": 0,
+        "groups_crossing_dev_fold": 0,
+        "instances_in_cross_fold_groups": 0
+      },
+      "other_untagged": {
+        "instances": 80,
+        "unique_groups": 80,
+        "groups_crossing_split_role": 0,
+        "instances_in_cross_role_groups": 0,
+        "groups_crossing_dev_fold": 0,
+        "instances_in_cross_fold_groups": 0
+      },
+      "rwtest": {
+        "instances": 600,
+        "unique_groups": 19,
+        "groups_crossing_split_role": 17,
+        "instances_in_cross_role_groups": 594,
+        "groups_crossing_dev_fold": 18,
+        "instances_in_cross_fold_groups": 519
+      },
+      "rwtrain": {
+        "instances": 2431,
+        "unique_groups": 21,
+        "groups_crossing_split_role": 20,
+        "instances_in_cross_role_groups": 2430,
+        "groups_crossing_dev_fold": 20,
+        "instances_in_cross_fold_groups": 2057
+      },
+      "xeno-canto": {
+        "instances": 1395,
+        "unique_groups": 934,
+        "groups_crossing_split_role": 66,
+        "instances_in_cross_role_groups": 249,
+        "groups_crossing_dev_fold": 79,
+        "instances_in_cross_fold_groups": 313
+      }
+    }
+  },
+  "before_v1_split_measured_on_rw_date_group": {
+    "label": "v1_frozen_split_vs_date_groups",
+    "group_col": "overlay_date_group_id",
+    "formal_instances": 5426,
+    "unique_groups": 1347,
+    "multi_member_groups": 220,
+    "max_group_size": 1064,
+    "groups_crossing_split_role": 89,
+    "instances_in_cross_role_groups": 3937,
+    "groups_crossing_dev_fold": 94,
+    "instances_in_cross_fold_groups": 3418,
+    "dev_groups_overlapping_locked_test": 64,
+    "dev_instances_overlapping_locked_test": 3249,
+    "by_cohort": {
+      "esc50": {
+        "instances": 920,
+        "unique_groups": 795,
+        "groups_crossing_split_role": 0,
+        "instances_in_cross_role_groups": 0,
+        "groups_crossing_dev_fold": 0,
+        "instances_in_cross_fold_groups": 0
+      },
+      "other_untagged": {
+        "instances": 80,
+        "unique_groups": 80,
+        "groups_crossing_split_role": 0,
+        "instances_in_cross_role_groups": 0,
+        "groups_crossing_dev_fold": 0,
+        "instances_in_cross_fold_groups": 0
+      },
+      "rwtest": {
+        "instances": 600,
+        "unique_groups": 4,
+        "groups_crossing_split_role": 4,
+        "instances_in_cross_role_groups": 600,
+        "groups_crossing_dev_fold": 4,
+        "instances_in_cross_fold_groups": 519
+      },
+      "rwtrain": {
+        "instances": 2431,
+        "unique_groups": 5,
+        "groups_crossing_split_role": 4,
+        "instances_in_cross_role_groups": 2430,
+        "groups_crossing_dev_fold": 4,
+        "instances_in_cross_fold_groups": 2057
+      },
+      "xeno-canto": {
+        "instances": 1395,
+        "unique_groups": 467,
+        "groups_crossing_split_role": 85,
+        "instances_in_cross_role_groups": 907,
+        "groups_crossing_dev_fold": 90,
+        "instances_in_cross_fold_groups": 842
+      }
+    }
+  },
+  "after_dev_overlay_folds_measured_on_overlay_group": {
+    "label": "dev_overlay_v2_folds_vs_overlay_v2_groups",
+    "group_col": "overlay_group_id",
+    "formal_instances": 5426,
+    "unique_groups": 1363,
+    "multi_member_groups": 236,
+    "max_group_size": 1064,
+    "groups_crossing_split_role": 105,
+    "instances_in_cross_role_groups": 3937,
+    "groups_crossing_dev_fold": 0,
+    "instances_in_cross_fold_groups": 0,
+    "dev_groups_overlapping_locked_test": 80,
+    "dev_instances_overlapping_locked_test": 3249,
+    "by_cohort": {
+      "esc50": {
+        "instances": 920,
+        "unique_groups": 795,
+        "groups_crossing_split_role": 0,
+        "instances_in_cross_role_groups": 0,
+        "groups_crossing_dev_fold": 0,
+        "instances_in_cross_fold_groups": 0
+      },
+      "other_untagged": {
+        "instances": 80,
+        "unique_groups": 80,
+        "groups_crossing_split_role": 0,
+        "instances_in_cross_role_groups": 0,
+        "groups_crossing_dev_fold": 0,
+        "instances_in_cross_fold_groups": 0
+      },
+      "rwtest": {
+        "instances": 600,
+        "unique_groups": 19,
+        "groups_crossing_split_role": 17,
+        "instances_in_cross_role_groups": 594,
+        "groups_crossing_dev_fold": 0,
+        "instances_in_cross_fold_groups": 0
+      },
+      "rwtrain": {
+        "instances": 2431,
+        "unique_groups": 21,
+        "groups_crossing_split_role": 20,
+        "instances_in_cross_role_groups": 2430,
+        "groups_crossing_dev_fold": 0,
+        "instances_in_cross_fold_groups": 0
+      },
+      "xeno-canto": {
+        "instances": 1395,
+        "unique_groups": 467,
+        "groups_crossing_split_role": 85,
+        "instances_in_cross_role_groups": 907,
+        "groups_crossing_dev_fold": 0,
+        "instances_in_cross_fold_groups": 0
+      }
+    }
+  },
+  "after_proposed_v2_split_measured_on_overlay_group": {
+    "label": "proposed_v2_split_vs_overlay_v2_groups",
+    "group_col": "overlay_group_id",
+    "formal_instances": 5426,
+    "unique_groups": 1363,
+    "multi_member_groups": 236,
+    "max_group_size": 1064,
+    "groups_crossing_split_role": 0,
+    "instances_in_cross_role_groups": 0,
+    "groups_crossing_dev_fold": 0,
+    "instances_in_cross_fold_groups": 0,
+    "dev_groups_overlapping_locked_test": 0,
+    "dev_instances_overlapping_locked_test": 0,
+    "by_cohort": {
+      "esc50": {
+        "instances": 920,
+        "unique_groups": 795,
+        "groups_crossing_split_role": 0,
+        "instances_in_cross_role_groups": 0,
+        "groups_crossing_dev_fold": 0,
+        "instances_in_cross_fold_groups": 0
+      },
+      "other_untagged": {
+        "instances": 80,
+        "unique_groups": 80,
+        "groups_crossing_split_role": 0,
+        "instances_in_cross_role_groups": 0,
+        "groups_crossing_dev_fold": 0,
+        "instances_in_cross_fold_groups": 0
+      },
+      "rwtest": {
+        "instances": 600,
+        "unique_groups": 19,
+        "groups_crossing_split_role": 0,
+        "instances_in_cross_role_groups": 0,
+        "groups_crossing_dev_fold": 0,
+        "instances_in_cross_fold_groups": 0
+      },
+      "rwtrain": {
+        "instances": 2431,
+        "unique_groups": 21,
+        "groups_crossing_split_role": 0,
+        "instances_in_cross_role_groups": 0,
+        "groups_crossing_dev_fold": 0,
+        "instances_in_cross_fold_groups": 0
+      },
+      "xeno-canto": {
+        "instances": 1395,
+        "unique_groups": 467,
+        "groups_crossing_split_role": 0,
+        "instances_in_cross_role_groups": 0,
+        "groups_crossing_dev_fold": 0,
+        "instances_in_cross_fold_groups": 0
+      }
+    }
+  }
+}
