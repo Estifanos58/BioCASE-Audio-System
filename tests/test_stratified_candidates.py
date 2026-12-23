@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -8,6 +9,7 @@ from biocase_training.data.stratified_candidates import allocate_stratified, dev
 from biocase_training.labels.policy import DEFAULT_TARGETS
 from biocase_training.registry.run_registry import sha256_file
 from biocase_training.shortcuts.baselines import check_xc_fold_support, xc_fold_support
+from scripts.generate_stratified_candidates import phase15_global_support
 
 
 def fixture():
@@ -66,3 +68,22 @@ def test_approved_policy_and_overlay_hashes_remain_pinned():
     for name, digest in inventory["policy_versions_and_hashes"].items():
         assert sha256_file(Path("configs/training/v2_xc_primary") / f"{name}.yaml") == digest
     assert sha256_file(Path("releases/grouping_overlay_v2_0_0/overlay_manifest.json")) == inventory["overlay_manifest_sha256"]
+
+
+def test_global_support_uses_phase15_screen_and_duration_rules():
+    rows = []
+    for target in DEFAULT_TARGETS:
+        for fold in range(5):
+            for y in (0, 1):
+                rows.append(dict(target_id=target, candidate_fold=fold, overlay_group_id=f"{fold}-{y}",
+                                 split_role="train", formal_use_status="permitted",
+                                 contamination_screen_complete=True, target_state=str(y), bag_state=str(y),
+                                 clean_negative_eligible=not y, decoded_duration_s=3600,
+                                 hard_group_rep_duration_s=1))
+    lp = SimpleNamespace(incomplete_screen_policy="exclude", unknown_provenance_policy="retain_disclose",
+                         cross_split_overlap_policy="flag_and_sensitivity")
+    cv = SimpleNamespace(minimum_positive_groups_per_target_fold=1, minimum_negative_groups_per_target_fold=1,
+                         minimum_positive_hours_per_target_fold=.01, minimum_negative_hours_per_target_fold=.1)
+    support, failures = phase15_global_support(pd.DataFrame(rows), "candidate_fold", 5, lp, cv)
+    assert len(support) == 30 and len(failures) == 15
+    assert all("validation" in failure for failure in failures)

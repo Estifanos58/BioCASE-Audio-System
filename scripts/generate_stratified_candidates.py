@@ -18,6 +18,38 @@ def write_json(path: Path, value: dict) -> None:
     path.write_bytes((json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf8"))
 
 
+def phase15_global_support(manifest, fold_col, n_folds, label_policy, cv_policy):
+    """Reproduce the Phase 1.5 all-cohort support filters and hour accounting."""
+    dev = manifest[manifest["split_role"].isin(["train", "validation"])
+                   & manifest["formal_use_status"].eq("permitted")].copy()
+    if label_policy.incomplete_screen_policy != "retain_disclose":
+        dev = dev[dev["contamination_screen_complete"].astype(bool)]
+    if label_policy.unknown_provenance_policy == "exclude":
+        dev = dev[~dev["provenance_is_unknown"].astype(bool)]
+    if label_policy.cross_split_overlap_policy == "exclude":
+        dev = dev[~dev["possible_overlap_cross_split"].astype(bool)]
+    rows, failures = [], []
+    for target in DEFAULT_TARGETS:
+        target_rows = dev[dev["target_id"].eq(target)]
+        for fold in range(n_folds):
+            for partition, part in (("validation", target_rows[target_rows[fold_col].eq(fold)]),
+                                    ("training", target_rows[~target_rows[fold_col].eq(fold)])):
+                pos = part[part["target_state"].eq("1")]
+                neg = part[part["bag_state"].eq("0") & part["clean_negative_eligible"]]
+                row = {"target_id": target, "fold": fold, "partition": partition,
+                       "pos_groups": int(pos["overlay_group_id"].nunique()),
+                       "clean_neg_groups": int(neg["overlay_group_id"].nunique()),
+                       "pos_hours": float(pos["decoded_duration_s"].fillna(0).sum() / 3600),
+                       "clean_neg_hours": float(neg["hard_group_rep_duration_s"].fillna(0).sum() / 3600)}
+                rows.append(row)
+                if (row["pos_groups"] < cv_policy.minimum_positive_groups_per_target_fold
+                        or row["clean_neg_groups"] < cv_policy.minimum_negative_groups_per_target_fold
+                        or row["pos_hours"] < cv_policy.minimum_positive_hours_per_target_fold
+                        or row["clean_neg_hours"] < cv_policy.minimum_negative_hours_per_target_fold):
+                    failures.append(f"Phase 1.5 global support below floor: {target} fold {fold} {partition}")
+    return rows, failures
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--release-root", type=Path, required=True)
@@ -85,12 +117,14 @@ def main():
                 raise ValueError("Candidate coverage or group integrity failed.")
             support = xc_fold_support(joined, "overlay_group_id", "candidate_fold", DEFAULT_TARGETS, n_folds=k)
             failures = check_xc_fold_support(support, p, n, DEFAULT_TARGETS, n_folds=k)
+            global_support, global_failures = phase15_global_support(all_records, "candidate_fold", k, lp, cv)
+            failures.extend(global_failures)
             for row in support:
                 if (row["pos_hours"] < cv.minimum_positive_hours_per_target_fold
                         or row["clean_neg_hours"] < cv.minimum_negative_hours_per_target_fold):
                     failures.append(f"Hours below approved floors: {row['target_id']} fold {row['development_fold']} {row['partition']}")
             support_path = folder / "support.json"
-            write_json(support_path, {"support": support, "failures": failures})
+            write_json(support_path, {"support": support, "global_support": global_support, "failures": failures})
             entry.update(group_folds_sha256=sha256_file(path), support_sha256=sha256_file(support_path),
                          groups_total=len(mapping), group_splits=0, support=support, failures=failures,
                          groups_moved=int(mapping["overlay_development_fold"].ne(mapping["candidate_fold"]).sum()),
