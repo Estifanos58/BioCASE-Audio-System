@@ -178,15 +178,23 @@ def test_hardware_optional_transformer_and_locked_test_gates() -> None:
         ).validate()
 
 
-def test_cli_train_mil_blocks_cleanly_without_traceback() -> None:
+def test_cli_train_mil_blocks_cleanly_without_traceback(tmp_path: Path) -> None:
     from click.testing import CliRunner
 
     from biocase_training.cli import main
 
+    import shutil
+    import yaml
+    policy_dir = tmp_path / "policies"
+    shutil.copytree("configs/training", policy_dir)
+    policy_path = policy_dir / "training_label_policy.yaml"
+    policy = yaml.safe_load(policy_path.read_text(encoding="utf-8"))
+    policy["metadata"]["owner_approved"] = False
+    policy_path.write_text(yaml.safe_dump(policy), encoding="utf-8")
     runner = CliRunner()
     res = runner.invoke(
         main,
-        ["train-mil", "--release-root", "nonexistent_rel", "--policy-dir", "configs/training"],
+        ["train-mil", "--release-root", "nonexistent_rel", "--policy-dir", str(policy_dir)],
     )
     assert res.exit_code != 0
     assert "blocked by fail-closed policy gate" in res.output
