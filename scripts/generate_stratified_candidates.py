@@ -7,10 +7,15 @@ from pathlib import Path
 from biocase_training.data.manifests import build_recording_target_manifest
 from biocase_training.data.stratified_candidates import allocate_stratified, development_groups
 from biocase_training.labels.policy import DEFAULT_TARGETS, derive_training_masks, load_development_cv_policy, load_training_label_policy
-from biocase_training.registry.run_registry import atomic_write_json, get_git_commit, get_training_code_fingerprint, is_git_dirty, sha256_file
+from biocase_training.registry.run_registry import get_git_commit, get_training_code_fingerprint, is_git_dirty, sha256_file
 from biocase_training.release.development_reader import DevelopmentAuditReader
 from biocase_training.shortcuts.baselines import check_xc_fold_support, xc_fold_support
 from biocase_training.training.trainer import resolve_effective_overlay_dir, verify_all_training_gates
+
+
+def write_json(path: Path, value: dict) -> None:
+    """Use identical UTF-8 bytes on all operating systems."""
+    path.write_bytes((json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf8"))
 
 
 def main():
@@ -85,7 +90,7 @@ def main():
                         or row["clean_neg_hours"] < cv.minimum_negative_hours_per_target_fold):
                     failures.append(f"Hours below approved floors: {row['target_id']} fold {row['development_fold']} {row['partition']}")
             support_path = folder / "support.json"
-            atomic_write_json(support_path, {"support": support, "failures": failures})
+            write_json(support_path, {"support": support, "failures": failures})
             entry.update(group_folds_sha256=sha256_file(path), support_sha256=sha256_file(support_path),
                          groups_total=len(mapping), group_splits=0, support=support, failures=failures,
                          groups_moved=int(mapping["overlay_development_fold"].ne(mapping["candidate_fold"]).sum()),
@@ -98,13 +103,13 @@ def main():
                               "algorithm": "signature_integer_balance_lexicographic_v1",
                               **{key: entry[key] for key in ("group_folds_sha256", "support_sha256", "passes_support", "failures") if key in entry}}
         mp = folder / "candidate_manifest.json"
-        atomic_write_json(mp, candidate_manifest)
+        write_json(mp, candidate_manifest)
         entry["candidate_manifest_sha256"] = sha256_file(mp)
         report["candidates"][str(k)] = entry
     report["recommendation"] = ("five_fold_candidate_for_owner_review" if report["candidates"]["5"]["passes_support"]
                                  else "four_fold_candidate_for_owner_review" if report["candidates"]["4"]["passes_support"]
                                  else "two_species_fallback_for_owner_review")
-    atomic_write_json(output / "comparison.json", report)
+    write_json(output / "comparison.json", report)
     lines = ["# Unapproved development fold comparison", "", f"Recommendation: **{report['recommendation']}**.",
              "", "All counts use policy-eligible XC groups. Each row lists positive and clean-negative groups. "
              "Training is the complement of the indicated validation fold.", "",
@@ -120,7 +125,7 @@ def main():
             t = by_key[(r["target_id"], r["development_fold"], "training")]
             lines.append(f"| {name} | {r['target_id']} | {r['development_fold']} | {r['pos_groups']} / {r['clean_neg_groups']} "
                          f"| {t['pos_groups']} / {t['clean_neg_groups']} | {r['pos_hours']:.4f} / {r['clean_neg_hours']:.4f} |")
-    (output / "comparison.md").write_text("\n".join(lines) + "\n", encoding="utf8")
+    (output / "comparison.md").write_bytes(("\n".join(lines) + "\n").encode("utf8"))
     print(report["recommendation"])
 
 
