@@ -11,3 +11,4 @@ reports/model_training/data_adequacy/artifact_inventory_v2.json -text
 reports/model_training/shortcut_baselines/*.parquet -text
 reports/model_training/fold_reallocation_audit/* -text
 reports/model_training/stratified_candidates/** -text
+proposals/** -text

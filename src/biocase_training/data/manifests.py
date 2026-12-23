@@ -42,6 +42,7 @@ def build_recording_target_manifest(
     allowed_roles: set[str] | None = None,
     overlay_dir: str | Path | None = None,
     expected_parent_manifest_sha256: str | None = None,
+    allow_unapproved_candidate: bool = False,
 ) -> pd.DataFrame:
     """Build deterministic per-(instance_id, target_id) manifest obeying exact Dataset v1 joins.
 
@@ -285,6 +286,7 @@ def build_recording_target_manifest(
             expected_parent_manifest_sha256=exp_sha,
             require_parent_match=True,
             development_only=bool(getattr(reader, "development_only", False)),
+            allow_unapproved_candidate=allow_unapproved_candidate,
         )
         df = apply_grouping_overlay_to_manifest(df, ov_df, ov_manifest, require_full_coverage=True)
     return df

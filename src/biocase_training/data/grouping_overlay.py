@@ -554,6 +554,7 @@ def load_grouping_overlay(
     expected_parent_manifest_sha256: str | None = None,
     require_parent_match: bool = False,
     development_only: bool = False,
+    allow_unapproved_candidate: bool = False,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Load and SHA-256 verify a versioned grouping overlay release (fail-closed)."""
     overlay_dir = Path(overlay_dir)
@@ -561,6 +562,11 @@ def load_grouping_overlay(
     if not man_p.exists():
         raise FileNotFoundError(f"Grouping overlay manifest missing: {man_p}")
     manifest = json.loads(man_p.read_text(encoding="utf-8"))
+    if manifest.get("active") is False or manifest.get("owner_approved") is False or manifest.get("status") == "UNAPPROVED":
+        if not allow_unapproved_candidate:
+            raise PermissionError("Unapproved grouping overlay is restricted to explicit candidate audits.")
+        if not development_only:
+            raise PermissionError("Candidate overlay audits must load development rows only.")
     if require_parent_match and not expected_parent_manifest_sha256:
         raise ValueError("expected_parent_manifest_sha256 is required to verify grouping overlay provenance.")
     if expected_parent_manifest_sha256 and manifest.get("parent_dataset_manifest_sha256") != expected_parent_manifest_sha256:
