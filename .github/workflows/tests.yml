@@ -13,6 +13,7 @@ jobs:
           cache: pip
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: python -m pip install -e ".[dev,ml,birdnet]"
+      - run: python scripts/install_ci_birdnet_fixture.py
       - run: python -m pytest
         env:
           OMP_NUM_THREADS: "1"
