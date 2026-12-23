@@ -1,0 +1,28 @@
+metadata:
+  version: 2.1.0
+  owner_approved: false
+  approved_by: null
+  approval_date: null
+  rationale: Unapproved proposal for label-stratified five-fold development CV over
+    unchanged indivisible overlay groups. All other policy decisions remain as in
+    v2.0.0.
+  source_release_id: run_20261220T071549Z
+  dataset_schema_version: '1.4'
+protocol: option_a_five_fold_combined_train_validation
+use_frozen_stage6_folds: false
+group_key: overlay_group_id
+fold_col: overlay_development_fold
+grouping_overlay_path: proposals/biocase_v2_1_0/grouping_overlay
+grouping_overlay_version: 2.1.0
+overlay_manifest_sha256: 88d3f8ab2322ed3204cb27cd67de449ae32dfcf7eda0e676c22fe545d9344381
+xc_grouping_mode: recordist_and_session
+v1_locked_test_contaminated: true
+validation_role_is_untouched_holdout: false
+allow_validation_role_in_augmentation_pool: false
+fold_specific_augmentation_required: true
+minimum_positive_groups_per_target_fold: 1
+minimum_negative_groups_per_target_fold: 1
+minimum_within_xc_positive_groups_per_target_fold: 4
+minimum_within_xc_negative_groups_per_target_fold: 20
+minimum_positive_hours_per_target_fold: 0.01
+minimum_negative_hours_per_target_fold: 0.1

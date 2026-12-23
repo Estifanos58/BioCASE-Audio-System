@@ -315,6 +315,8 @@ def resolve_effective_overlay_dir(
                 f"policy={ov_sha!r}, disk={actual_sha!r} ({man_p})."
             )
         disk_meta = json.loads(man_p.read_text(encoding="utf-8"))
+        if disk_meta.get("active") is False or disk_meta.get("owner_approved") is False or disk_meta.get("status") == "UNAPPROVED":
+            raise PolicyBlockedError(f"{ctx}unapproved grouping overlay cannot be used for training.")
         if str(disk_meta.get("grouping_overlay_version") or "") != str(ov_ver):
             raise PolicyBlockedError(
                 f"{ctx}grouping overlay version mismatch: "
