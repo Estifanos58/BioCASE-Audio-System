@@ -85,5 +85,6 @@ def test_global_support_uses_phase15_screen_and_duration_rules():
     cv = SimpleNamespace(minimum_positive_groups_per_target_fold=1, minimum_negative_groups_per_target_fold=1,
                          minimum_positive_hours_per_target_fold=.01, minimum_negative_hours_per_target_fold=.1)
     support, failures = phase15_global_support(pd.DataFrame(rows), "candidate_fold", 5, lp, cv)
-    assert len(support) == 30 and len(failures) == 15
-    assert all("validation" in failure for failure in failures)
+    assert len(support) == 30 and len(failures) == 30
+    assert any("validation" in failure for failure in failures)
+    assert any("training" in failure for failure in failures)

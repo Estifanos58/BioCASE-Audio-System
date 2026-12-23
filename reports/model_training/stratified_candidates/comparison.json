@@ -1,0 +1,1411 @@
+{
+  "active": false,
+  "approved_cohort_distribution": [
+    {
+      "groups": 131,
+      "overlay_development_fold": 0,
+      "recordings": 157,
+      "source_cohort": "esc50"
+    },
+    {
+      "groups": 13,
+      "overlay_development_fold": 0,
+      "recordings": 13,
+      "source_cohort": "other_untagged"
+    },
+    {
+      "groups": 4,
+      "overlay_development_fold": 0,
+      "recordings": 68,
+      "source_cohort": "rwtest"
+    },
+    {
+      "groups": 4,
+      "overlay_development_fold": 0,
+      "recordings": 289,
+      "source_cohort": "rwtrain"
+    },
+    {
+      "groups": 88,
+      "overlay_development_fold": 0,
+      "recordings": 230,
+      "source_cohort": "xeno-canto"
+    },
+    {
+      "groups": 132,
+      "overlay_development_fold": 1,
+      "recordings": 157,
+      "source_cohort": "esc50"
+    },
+    {
+      "groups": 13,
+      "overlay_development_fold": 1,
+      "recordings": 13,
+      "source_cohort": "other_untagged"
+    },
+    {
+      "groups": 3,
+      "overlay_development_fold": 1,
+      "recordings": 66,
+      "source_cohort": "rwtest"
+    },
+    {
+      "groups": 3,
+      "overlay_development_fold": 1,
+      "recordings": 272,
+      "source_cohort": "rwtrain"
+    },
+    {
+      "groups": 72,
+      "overlay_development_fold": 1,
+      "recordings": 244,
+      "source_cohort": "xeno-canto"
+    },
+    {
+      "groups": 131,
+      "overlay_development_fold": 2,
+      "recordings": 156,
+      "source_cohort": "esc50"
+    },
+    {
+      "groups": 14,
+      "overlay_development_fold": 2,
+      "recordings": 14,
+      "source_cohort": "other_untagged"
+    },
+    {
+      "groups": 2,
+      "overlay_development_fold": 2,
+      "recordings": 69,
+      "source_cohort": "rwtest"
+    },
+    {
+      "groups": 5,
+      "overlay_development_fold": 2,
+      "recordings": 263,
+      "source_cohort": "rwtrain"
+    },
+    {
+      "groups": 56,
+      "overlay_development_fold": 2,
+      "recordings": 248,
+      "source_cohort": "xeno-canto"
+    },
+    {
+      "groups": 131,
+      "overlay_development_fold": 3,
+      "recordings": 156,
+      "source_cohort": "esc50"
+    },
+    {
+      "groups": 14,
+      "overlay_development_fold": 3,
+      "recordings": 14,
+      "source_cohort": "other_untagged"
+    },
+    {
+      "groups": 4,
+      "overlay_development_fold": 3,
+      "recordings": 243,
+      "source_cohort": "rwtest"
+    },
+    {
+      "groups": 4,
+      "overlay_development_fold": 3,
+      "recordings": 969,
+      "source_cohort": "rwtrain"
+    },
+    {
+      "groups": 88,
+      "overlay_development_fold": 3,
+      "recordings": 230,
+      "source_cohort": "xeno-canto"
+    },
+    {
+      "groups": 132,
+      "overlay_development_fold": 4,
+      "recordings": 156,
+      "source_cohort": "esc50"
+    },
+    {
+      "groups": 14,
+      "overlay_development_fold": 4,
+      "recordings": 14,
+      "source_cohort": "other_untagged"
+    },
+    {
+      "groups": 5,
+      "overlay_development_fold": 4,
+      "recordings": 73,
+      "source_cohort": "rwtest"
+    },
+    {
+      "groups": 5,
+      "overlay_development_fold": 4,
+      "recordings": 265,
+      "source_cohort": "rwtrain"
+    },
+    {
+      "groups": 82,
+      "overlay_development_fold": 4,
+      "recordings": 233,
+      "source_cohort": "xeno-canto"
+    }
+  ],
+  "approved_failures": [
+    "('red_billed_quelea', 3, 'validation'): positive groups 3/4, negative groups 26/20"
+  ],
+  "approved_support": [
+    {
+      "clean_neg_groups": 30,
+      "clean_neg_hours": 1.0425097806043715,
+      "clean_neg_instances": 97,
+      "development_fold": 0,
+      "partition": "validation",
+      "pos_groups": 5,
+      "pos_hours": 0.09261922008849835,
+      "pos_instances": 5,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 108,
+      "clean_neg_hours": 5.570317704199735,
+      "clean_neg_instances": 451,
+      "development_fold": 0,
+      "partition": "training",
+      "pos_groups": 19,
+      "pos_hours": 0.4768011537855883,
+      "pos_instances": 36,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 24,
+      "clean_neg_hours": 0.8028478822593854,
+      "clean_neg_instances": 93,
+      "development_fold": 1,
+      "partition": "validation",
+      "pos_groups": 6,
+      "pos_hours": 0.1206571804138322,
+      "pos_instances": 12,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 114,
+      "clean_neg_hours": 5.809979602544722,
+      "clean_neg_instances": 455,
+      "development_fold": 1,
+      "partition": "training",
+      "pos_groups": 18,
+      "pos_hours": 0.44876319346025456,
+      "pos_instances": 29,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 30,
+      "clean_neg_hours": 2.0501547270644367,
+      "clean_neg_instances": 123,
+      "development_fold": 2,
+      "partition": "validation",
+      "pos_groups": 5,
+      "pos_hours": 0.17993200806248427,
+      "pos_instances": 12,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 108,
+      "clean_neg_hours": 4.56267275773967,
+      "clean_neg_instances": 425,
+      "development_fold": 2,
+      "partition": "training",
+      "pos_groups": 19,
+      "pos_hours": 0.38948836581160245,
+      "pos_instances": 29,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 26,
+      "clean_neg_hours": 1.423139972915092,
+      "clean_neg_instances": 122,
+      "development_fold": 3,
+      "partition": "validation",
+      "pos_groups": 3,
+      "pos_hours": 0.14212727143172083,
+      "pos_instances": 7,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 112,
+      "clean_neg_hours": 5.189687511889015,
+      "clean_neg_instances": 426,
+      "development_fold": 3,
+      "partition": "training",
+      "pos_groups": 21,
+      "pos_hours": 0.42729310244236585,
+      "pos_instances": 34,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 28,
+      "clean_neg_hours": 1.2941751219608215,
+      "clean_neg_instances": 113,
+      "development_fold": 4,
+      "partition": "validation",
+      "pos_groups": 5,
+      "pos_hours": 0.03408469387755102,
+      "pos_instances": 5,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 110,
+      "clean_neg_hours": 5.318652362843286,
+      "clean_neg_instances": 435,
+      "development_fold": 4,
+      "partition": "training",
+      "pos_groups": 19,
+      "pos_hours": 0.5353356799965356,
+      "pos_instances": 36,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 30,
+      "clean_neg_hours": 1.0425097806043715,
+      "clean_neg_instances": 97,
+      "development_fold": 0,
+      "partition": "validation",
+      "pos_groups": 22,
+      "pos_hours": 0.40108553236803984,
+      "pos_instances": 36,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 108,
+      "clean_neg_hours": 5.570317704199735,
+      "clean_neg_instances": 451,
+      "development_fold": 0,
+      "partition": "training",
+      "pos_groups": 46,
+      "pos_hours": 1.3871576995543589,
+      "pos_instances": 110,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 24,
+      "clean_neg_hours": 0.8028478822593854,
+      "clean_neg_instances": 93,
+      "development_fold": 1,
+      "partition": "validation",
+      "pos_groups": 5,
+      "pos_hours": 0.2934089698680398,
+      "pos_instances": 30,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 114,
+      "clean_neg_hours": 5.809979602544722,
+      "clean_neg_instances": 455,
+      "development_fold": 1,
+      "partition": "training",
+      "pos_groups": 63,
+      "pos_hours": 1.4948342620543587,
+      "pos_instances": 116,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 30,
+      "clean_neg_hours": 2.0501547270644367,
+      "clean_neg_instances": 123,
+      "development_fold": 2,
+      "partition": "validation",
+      "pos_groups": 12,
+      "pos_hours": 0.48324277872260013,
+      "pos_instances": 31,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 108,
+      "clean_neg_hours": 4.56267275773967,
+      "clean_neg_instances": 425,
+      "development_fold": 2,
+      "partition": "training",
+      "pos_groups": 56,
+      "pos_hours": 1.3050004531997985,
+      "pos_instances": 115,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 26,
+      "clean_neg_hours": 1.423139972915092,
+      "clean_neg_instances": 122,
+      "development_fold": 3,
+      "partition": "validation",
+      "pos_groups": 20,
+      "pos_hours": 0.3552128885975686,
+      "pos_instances": 27,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 112,
+      "clean_neg_hours": 5.189687511889015,
+      "clean_neg_instances": 426,
+      "development_fold": 3,
+      "partition": "training",
+      "pos_groups": 48,
+      "pos_hours": 1.43303034332483,
+      "pos_instances": 119,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 28,
+      "clean_neg_hours": 1.2941751219608215,
+      "clean_neg_instances": 113,
+      "development_fold": 4,
+      "partition": "validation",
+      "pos_groups": 9,
+      "pos_hours": 0.2552930623661502,
+      "pos_instances": 22,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 110,
+      "clean_neg_hours": 5.318652362843286,
+      "clean_neg_instances": 435,
+      "development_fold": 4,
+      "partition": "training",
+      "pos_groups": 59,
+      "pos_hours": 1.5329501695562484,
+      "pos_instances": 124,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 30,
+      "clean_neg_hours": 1.0425097806043715,
+      "clean_neg_instances": 97,
+      "development_fold": 0,
+      "partition": "validation",
+      "pos_groups": 35,
+      "pos_hours": 0.5554962332294029,
+      "pos_instances": 55,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 108,
+      "clean_neg_hours": 5.570317704199735,
+      "clean_neg_instances": 451,
+      "development_fold": 0,
+      "partition": "training",
+      "pos_groups": 106,
+      "pos_hours": 2.8802619000409586,
+      "pos_instances": 220,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 24,
+      "clean_neg_hours": 0.8028478822593854,
+      "clean_neg_instances": 93,
+      "development_fold": 1,
+      "partition": "validation",
+      "pos_groups": 32,
+      "pos_hours": 0.7407628308287832,
+      "pos_instances": 66,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 114,
+      "clean_neg_hours": 5.809979602544722,
+      "clean_neg_instances": 455,
+      "development_fold": 1,
+      "partition": "training",
+      "pos_groups": 109,
+      "pos_hours": 2.6949953024415785,
+      "pos_instances": 209,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 30,
+      "clean_neg_hours": 2.0501547270644367,
+      "clean_neg_instances": 123,
+      "development_fold": 2,
+      "partition": "validation",
+      "pos_groups": 5,
+      "pos_hours": 0.6457257621567146,
+      "pos_instances": 45,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 108,
+      "clean_neg_hours": 4.56267275773967,
+      "clean_neg_instances": 425,
+      "development_fold": 2,
+      "partition": "training",
+      "pos_groups": 136,
+      "pos_hours": 2.790032371113647,
+      "pos_instances": 230,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 26,
+      "clean_neg_hours": 1.423139972915092,
+      "clean_neg_instances": 122,
+      "development_fold": 3,
+      "partition": "validation",
+      "pos_groups": 31,
+      "pos_hours": 0.7085259835994581,
+      "pos_instances": 47,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 112,
+      "clean_neg_hours": 5.189687511889015,
+      "clean_neg_instances": 426,
+      "development_fold": 3,
+      "partition": "training",
+      "pos_groups": 110,
+      "pos_hours": 2.727232149670903,
+      "pos_instances": 228,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 28,
+      "clean_neg_hours": 1.2941751219608215,
+      "clean_neg_instances": 113,
+      "development_fold": 4,
+      "partition": "validation",
+      "pos_groups": 38,
+      "pos_hours": 0.7852473234560028,
+      "pos_instances": 62,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 110,
+      "clean_neg_hours": 5.318652362843286,
+      "clean_neg_instances": 435,
+      "development_fold": 4,
+      "partition": "training",
+      "pos_groups": 103,
+      "pos_hours": 2.6505108098143593,
+      "pos_instances": 213,
+      "target_id": "common_bulbul"
+    }
+  ],
+  "candidates": {
+    "4": {
+      "active": false,
+      "candidate_manifest_sha256": "1fab216d8640eb59b8b1397814fcca7aed1d16a2f2ea687aec3582bb65c184d8",
+      "cohort_distribution": [
+        {
+          "candidate_fold": 0,
+          "groups": 156,
+          "recordings": 189,
+          "source_cohort": "esc50"
+        },
+        {
+          "candidate_fold": 0,
+          "groups": 14,
+          "recordings": 14,
+          "source_cohort": "other_untagged"
+        },
+        {
+          "candidate_fold": 0,
+          "groups": 2,
+          "recordings": 207,
+          "source_cohort": "rwtest"
+        },
+        {
+          "candidate_fold": 0,
+          "groups": 2,
+          "recordings": 821,
+          "source_cohort": "rwtrain"
+        },
+        {
+          "candidate_fold": 0,
+          "groups": 111,
+          "recordings": 202,
+          "source_cohort": "xeno-canto"
+        },
+        {
+          "candidate_fold": 1,
+          "groups": 137,
+          "recordings": 159,
+          "source_cohort": "esc50"
+        },
+        {
+          "candidate_fold": 1,
+          "groups": 17,
+          "recordings": 17,
+          "source_cohort": "other_untagged"
+        },
+        {
+          "candidate_fold": 1,
+          "groups": 7,
+          "recordings": 97,
+          "source_cohort": "rwtest"
+        },
+        {
+          "candidate_fold": 1,
+          "groups": 8,
+          "recordings": 392,
+          "source_cohort": "rwtrain"
+        },
+        {
+          "candidate_fold": 1,
+          "groups": 121,
+          "recordings": 224,
+          "source_cohort": "xeno-canto"
+        },
+        {
+          "candidate_fold": 2,
+          "groups": 169,
+          "recordings": 193,
+          "source_cohort": "esc50"
+        },
+        {
+          "candidate_fold": 2,
+          "groups": 18,
+          "recordings": 18,
+          "source_cohort": "other_untagged"
+        },
+        {
+          "candidate_fold": 2,
+          "groups": 6,
+          "recordings": 125,
+          "source_cohort": "rwtest"
+        },
+        {
+          "candidate_fold": 2,
+          "groups": 6,
+          "recordings": 480,
+          "source_cohort": "rwtrain"
+        },
+        {
+          "candidate_fold": 2,
+          "groups": 90,
+          "recordings": 260,
+          "source_cohort": "xeno-canto"
+        },
+        {
+          "candidate_fold": 3,
+          "groups": 195,
+          "recordings": 241,
+          "source_cohort": "esc50"
+        },
+        {
+          "candidate_fold": 3,
+          "groups": 19,
+          "recordings": 19,
+          "source_cohort": "other_untagged"
+        },
+        {
+          "candidate_fold": 3,
+          "groups": 3,
+          "recordings": 90,
+          "source_cohort": "rwtest"
+        },
+        {
+          "candidate_fold": 3,
+          "groups": 5,
+          "recordings": 365,
+          "source_cohort": "rwtrain"
+        },
+        {
+          "candidate_fold": 3,
+          "groups": 64,
+          "recordings": 499,
+          "source_cohort": "xeno-canto"
+        }
+      ],
+      "failures": [],
+      "group_folds_sha256": "b2f0712e2d418a1f41634b63afb801e40f7317d1a2cc5745525b72bb1d830a9e",
+      "group_splits": 0,
+      "groups_moved": 917,
+      "groups_total": 1132,
+      "n_folds": 4,
+      "passes_support": true,
+      "seed": 202604,
+      "status": "UNAPPROVED",
+      "support": [
+        {
+          "clean_neg_groups": 35,
+          "clean_neg_hours": 1.1667858741181658,
+          "clean_neg_instances": 98,
+          "development_fold": 0,
+          "partition": "validation",
+          "pos_groups": 6,
+          "pos_hours": 0.10098521179768205,
+          "pos_instances": 6,
+          "target_id": "red_billed_quelea"
+        },
+        {
+          "clean_neg_groups": 103,
+          "clean_neg_hours": 5.446041610685942,
+          "clean_neg_instances": 450,
+          "development_fold": 0,
+          "partition": "training",
+          "pos_groups": 18,
+          "pos_hours": 0.4684351620764047,
+          "pos_instances": 35,
+          "target_id": "red_billed_quelea"
+        },
+        {
+          "clean_neg_groups": 35,
+          "clean_neg_hours": 1.3172095573113505,
+          "clean_neg_instances": 122,
+          "development_fold": 1,
+          "partition": "validation",
+          "pos_groups": 6,
+          "pos_hours": 0.061876776266061986,
+          "pos_instances": 6,
+          "target_id": "red_billed_quelea"
+        },
+        {
+          "clean_neg_groups": 103,
+          "clean_neg_hours": 5.295617927492757,
+          "clean_neg_instances": 426,
+          "development_fold": 1,
+          "partition": "training",
+          "pos_groups": 18,
+          "pos_hours": 0.5075435976080247,
+          "pos_instances": 35,
+          "target_id": "red_billed_quelea"
+        },
+        {
+          "clean_neg_groups": 34,
+          "clean_neg_hours": 0.9815414579396574,
+          "clean_neg_instances": 109,
+          "development_fold": 2,
+          "partition": "validation",
+          "pos_groups": 6,
+          "pos_hours": 0.19514929283982108,
+          "pos_instances": 13,
+          "target_id": "red_billed_quelea"
+        },
+        {
+          "clean_neg_groups": 104,
+          "clean_neg_hours": 5.63128602686445,
+          "clean_neg_instances": 439,
+          "development_fold": 2,
+          "partition": "training",
+          "pos_groups": 18,
+          "pos_hours": 0.37427108103426565,
+          "pos_instances": 28,
+          "target_id": "red_billed_quelea"
+        },
+        {
+          "clean_neg_groups": 34,
+          "clean_neg_hours": 3.1472905954349333,
+          "clean_neg_instances": 219,
+          "development_fold": 3,
+          "partition": "validation",
+          "pos_groups": 6,
+          "pos_hours": 0.21140909297052154,
+          "pos_instances": 16,
+          "target_id": "red_billed_quelea"
+        },
+        {
+          "clean_neg_groups": 104,
+          "clean_neg_hours": 3.465536889369174,
+          "clean_neg_instances": 329,
+          "development_fold": 3,
+          "partition": "training",
+          "pos_groups": 18,
+          "pos_hours": 0.35801128090356515,
+          "pos_instances": 25,
+          "target_id": "red_billed_quelea"
+        },
+        {
+          "clean_neg_groups": 35,
+          "clean_neg_hours": 1.1667858741181658,
+          "clean_neg_instances": 98,
+          "development_fold": 0,
+          "partition": "validation",
+          "pos_groups": 17,
+          "pos_hours": 0.20206426303854874,
+          "pos_instances": 17,
+          "target_id": "village_weaver"
+        },
+        {
+          "clean_neg_groups": 103,
+          "clean_neg_hours": 5.446041610685942,
+          "clean_neg_instances": 450,
+          "development_fold": 0,
+          "partition": "training",
+          "pos_groups": 51,
+          "pos_hours": 1.5861789688838497,
+          "pos_instances": 129,
+          "target_id": "village_weaver"
+        },
+        {
+          "clean_neg_groups": 35,
+          "clean_neg_hours": 1.3172095573113505,
+          "clean_neg_instances": 122,
+          "development_fold": 1,
+          "partition": "validation",
+          "pos_groups": 17,
+          "pos_hours": 0.19963607178287984,
+          "pos_instances": 18,
+          "target_id": "village_weaver"
+        },
+        {
+          "clean_neg_groups": 103,
+          "clean_neg_hours": 5.295617927492757,
+          "clean_neg_instances": 426,
+          "development_fold": 1,
+          "partition": "training",
+          "pos_groups": 51,
+          "pos_hours": 1.5886071601395189,
+          "pos_instances": 128,
+          "target_id": "village_weaver"
+        },
+        {
+          "clean_neg_groups": 34,
+          "clean_neg_hours": 0.9815414579396574,
+          "clean_neg_instances": 109,
+          "development_fold": 2,
+          "partition": "validation",
+          "pos_groups": 17,
+          "pos_hours": 0.6553352559287604,
+          "pos_instances": 51,
+          "target_id": "village_weaver"
+        },
+        {
+          "clean_neg_groups": 104,
+          "clean_neg_hours": 5.63128602686445,
+          "clean_neg_instances": 439,
+          "development_fold": 2,
+          "partition": "training",
+          "pos_groups": 51,
+          "pos_hours": 1.1329079759936385,
+          "pos_instances": 95,
+          "target_id": "village_weaver"
+        },
+        {
+          "clean_neg_groups": 34,
+          "clean_neg_hours": 3.1472905954349333,
+          "clean_neg_instances": 219,
+          "development_fold": 3,
+          "partition": "validation",
+          "pos_groups": 17,
+          "pos_hours": 0.7312076411722098,
+          "pos_instances": 60,
+          "target_id": "village_weaver"
+        },
+        {
+          "clean_neg_groups": 104,
+          "clean_neg_hours": 3.465536889369174,
+          "clean_neg_instances": 329,
+          "development_fold": 3,
+          "partition": "training",
+          "pos_groups": 51,
+          "pos_hours": 1.057035590750189,
+          "pos_instances": 86,
+          "target_id": "village_weaver"
+        },
+        {
+          "clean_neg_groups": 35,
+          "clean_neg_hours": 1.1667858741181658,
+          "clean_neg_instances": 98,
+          "development_fold": 0,
+          "partition": "validation",
+          "pos_groups": 36,
+          "pos_hours": 0.6263791473206577,
+          "pos_instances": 49,
+          "target_id": "common_bulbul"
+        },
+        {
+          "clean_neg_groups": 103,
+          "clean_neg_hours": 5.446041610685942,
+          "clean_neg_instances": 450,
+          "development_fold": 0,
+          "partition": "training",
+          "pos_groups": 105,
+          "pos_hours": 2.809378985949704,
+          "pos_instances": 226,
+          "target_id": "common_bulbul"
+        },
+        {
+          "clean_neg_groups": 35,
+          "clean_neg_hours": 1.3172095573113505,
+          "clean_neg_instances": 122,
+          "development_fold": 1,
+          "partition": "validation",
+          "pos_groups": 35,
+          "pos_hours": 0.47098370915611615,
+          "pos_instances": 40,
+          "target_id": "common_bulbul"
+        },
+        {
+          "clean_neg_groups": 103,
+          "clean_neg_hours": 5.295617927492757,
+          "clean_neg_instances": 426,
+          "development_fold": 1,
+          "partition": "training",
+          "pos_groups": 106,
+          "pos_hours": 2.9647744241142453,
+          "pos_instances": 235,
+          "target_id": "common_bulbul"
+        },
+        {
+          "clean_neg_groups": 34,
+          "clean_neg_hours": 0.9815414579396574,
+          "clean_neg_instances": 109,
+          "development_fold": 2,
+          "partition": "validation",
+          "pos_groups": 35,
+          "pos_hours": 0.6144659758834089,
+          "pos_instances": 51,
+          "target_id": "common_bulbul"
+        },
+        {
+          "clean_neg_groups": 104,
+          "clean_neg_hours": 5.63128602686445,
+          "clean_neg_instances": 439,
+          "development_fold": 2,
+          "partition": "training",
+          "pos_groups": 106,
+          "pos_hours": 2.8212921573869525,
+          "pos_instances": 224,
+          "target_id": "common_bulbul"
+        },
+        {
+          "clean_neg_groups": 34,
+          "clean_neg_hours": 3.1472905954349333,
+          "clean_neg_instances": 219,
+          "development_fold": 3,
+          "partition": "validation",
+          "pos_groups": 35,
+          "pos_hours": 1.7239293009101788,
+          "pos_instances": 135,
+          "target_id": "common_bulbul"
+        },
+        {
+          "clean_neg_groups": 104,
+          "clean_neg_hours": 3.465536889369174,
+          "clean_neg_instances": 329,
+          "development_fold": 3,
+          "partition": "training",
+          "pos_groups": 106,
+          "pos_hours": 1.7118288323601827,
+          "pos_instances": 140,
+          "target_id": "common_bulbul"
+        }
+      ],
+      "support_sha256": "33c17748324d22f0bcd4258735bfa055c206e03b3287bd295d0b0ffce8b70b84"
+    },
+    "5": {
+      "active": false,
+      "candidate_manifest_sha256": "3a8dcb4b19233a0663f9842c90f41b74f61bf8c6af707e6753ac912d7d84bdcf",
+      "cohort_distribution": [
+        {
+          "candidate_fold": 0,
+          "groups": 121,
+          "recordings": 148,
+          "source_cohort": "esc50"
+        },
+        {
+          "candidate_fold": 0,
+          "groups": 12,
+          "recordings": 12,
+          "source_cohort": "other_untagged"
+        },
+        {
+          "candidate_fold": 0,
+          "groups": 2,
+          "recordings": 207,
+          "source_cohort": "rwtest"
+        },
+        {
+          "candidate_fold": 0,
+          "groups": 2,
+          "recordings": 821,
+          "source_cohort": "rwtrain"
+        },
+        {
+          "candidate_fold": 0,
+          "groups": 91,
+          "recordings": 170,
+          "source_cohort": "xeno-canto"
+        },
+        {
+          "candidate_fold": 1,
+          "groups": 118,
+          "recordings": 139,
+          "source_cohort": "esc50"
+        },
+        {
+          "candidate_fold": 1,
+          "groups": 9,
+          "recordings": 9,
+          "source_cohort": "other_untagged"
+        },
+        {
+          "candidate_fold": 1,
+          "groups": 6,
+          "recordings": 87,
+          "source_cohort": "rwtest"
+        },
+        {
+          "candidate_fold": 1,
+          "groups": 6,
+          "recordings": 347,
+          "source_cohort": "rwtrain"
+        },
+        {
+          "candidate_fold": 1,
+          "groups": 93,
+          "recordings": 169,
+          "source_cohort": "xeno-canto"
+        },
+        {
+          "candidate_fold": 2,
+          "groups": 119,
+          "recordings": 136,
+          "source_cohort": "esc50"
+        },
+        {
+          "candidate_fold": 2,
+          "groups": 18,
+          "recordings": 18,
+          "source_cohort": "other_untagged"
+        },
+        {
+          "candidate_fold": 2,
+          "groups": 4,
+          "recordings": 69,
+          "source_cohort": "rwtest"
+        },
+        {
+          "candidate_fold": 2,
+          "groups": 5,
+          "recordings": 278,
+          "source_cohort": "rwtrain"
+        },
+        {
+          "candidate_fold": 2,
+          "groups": 84,
+          "recordings": 190,
+          "source_cohort": "xeno-canto"
+        },
+        {
+          "candidate_fold": 3,
+          "groups": 137,
+          "recordings": 163,
+          "source_cohort": "esc50"
+        },
+        {
+          "candidate_fold": 3,
+          "groups": 14,
+          "recordings": 14,
+          "source_cohort": "other_untagged"
+        },
+        {
+          "candidate_fold": 3,
+          "groups": 3,
+          "recordings": 66,
+          "source_cohort": "rwtest"
+        },
+        {
+          "candidate_fold": 3,
+          "groups": 3,
+          "recordings": 247,
+          "source_cohort": "rwtrain"
+        },
+        {
+          "candidate_fold": 3,
+          "groups": 73,
+          "recordings": 290,
+          "source_cohort": "xeno-canto"
+        },
+        {
+          "candidate_fold": 4,
+          "groups": 162,
+          "recordings": 196,
+          "source_cohort": "esc50"
+        },
+        {
+          "candidate_fold": 4,
+          "groups": 15,
+          "recordings": 15,
+          "source_cohort": "other_untagged"
+        },
+        {
+          "candidate_fold": 4,
+          "groups": 3,
+          "recordings": 90,
+          "source_cohort": "rwtest"
+        },
+        {
+          "candidate_fold": 4,
+          "groups": 5,
+          "recordings": 365,
+          "source_cohort": "rwtrain"
+        },
+        {
+          "candidate_fold": 4,
+          "groups": 45,
+          "recordings": 366,
+          "source_cohort": "xeno-canto"
+        }
+      ],
+      "failures": [],
+      "group_folds_sha256": "b5fe9115d022c62f8c78adef38fe8a88abf47fdee71eabd16c0294867cdaf15e",
+      "group_splits": 0,
+      "groups_moved": 885,
+      "groups_total": 1132,
+      "n_folds": 5,
+      "passes_support": true,
+      "seed": 202604,
+      "status": "UNAPPROVED",
+      "support": [
+        {
+          "clean_neg_groups": 28,
+          "clean_neg_hours": 1.0296974712616527,
+          "clean_neg_instances": 85,
+          "development_fold": 0,
+          "partition": "validation",
+          "pos_groups": 5,
+          "pos_hours": 0.09199473560720585,
+          "pos_instances": 5,
+          "target_id": "red_billed_quelea"
+        },
+        {
+          "clean_neg_groups": 110,
+          "clean_neg_hours": 5.583130013542454,
+          "clean_neg_instances": 463,
+          "development_fold": 0,
+          "partition": "training",
+          "pos_groups": 19,
+          "pos_hours": 0.47742563826688084,
+          "pos_instances": 36,
+          "target_id": "red_billed_quelea"
+        },
+        {
+          "clean_neg_groups": 28,
+          "clean_neg_hours": 1.014788976718002,
+          "clean_neg_instances": 85,
+          "development_fold": 1,
+          "partition": "validation",
+          "pos_groups": 5,
+          "pos_hours": 0.05712650289745528,
+          "pos_instances": 5,
+          "target_id": "red_billed_quelea"
+        },
+        {
+          "clean_neg_groups": 110,
+          "clean_neg_hours": 5.598038508086105,
+          "clean_neg_instances": 463,
+          "development_fold": 1,
+          "partition": "training",
+          "pos_groups": 19,
+          "pos_hours": 0.5122938709766315,
+          "pos_instances": 36,
+          "target_id": "red_billed_quelea"
+        },
+        {
+          "clean_neg_groups": 28,
+          "clean_neg_hours": 0.7920537046485262,
+          "clean_neg_instances": 84,
+          "development_fold": 2,
+          "partition": "validation",
+          "pos_groups": 4,
+          "pos_hours": 0.030416686704774504,
+          "pos_instances": 4,
+          "target_id": "red_billed_quelea"
+        },
+        {
+          "clean_neg_groups": 110,
+          "clean_neg_hours": 5.820773780155581,
+          "clean_neg_instances": 464,
+          "development_fold": 2,
+          "partition": "training",
+          "pos_groups": 20,
+          "pos_hours": 0.5390036871693121,
+          "pos_instances": 37,
+          "target_id": "red_billed_quelea"
+        },
+        {
+          "clean_neg_groups": 27,
+          "clean_neg_hours": 1.3118050281478333,
+          "clean_neg_instances": 137,
+          "development_fold": 3,
+          "partition": "validation",
+          "pos_groups": 5,
+          "pos_hours": 0.21186388227513225,
+          "pos_instances": 15,
+          "target_id": "red_billed_quelea"
+        },
+        {
+          "clean_neg_groups": 111,
+          "clean_neg_hours": 5.301022456656273,
+          "clean_neg_instances": 411,
+          "development_fold": 3,
+          "partition": "training",
+          "pos_groups": 19,
+          "pos_hours": 0.3575564915989545,
+          "pos_instances": 26,
+          "target_id": "red_billed_quelea"
+        },
+        {
+          "clean_neg_groups": 27,
+          "clean_neg_hours": 2.4644823040280928,
+          "clean_neg_instances": 157,
+          "development_fold": 4,
+          "partition": "validation",
+          "pos_groups": 5,
+          "pos_hours": 0.1780185663895188,
+          "pos_instances": 12,
+          "target_id": "red_billed_quelea"
+        },
+        {
+          "clean_neg_groups": 111,
+          "clean_neg_hours": 4.148345180776014,
+          "clean_neg_instances": 391,
+          "development_fold": 4,
+          "partition": "training",
+          "pos_groups": 19,
+          "pos_hours": 0.3914018074845679,
+          "pos_instances": 29,
+          "target_id": "red_billed_quelea"
+        },
+        {
+          "clean_neg_groups": 28,
+          "clean_neg_hours": 1.0296974712616527,
+          "clean_neg_instances": 85,
+          "development_fold": 0,
+          "partition": "validation",
+          "pos_groups": 14,
+          "pos_hours": 0.16802537414965987,
+          "pos_instances": 14,
+          "target_id": "village_weaver"
+        },
+        {
+          "clean_neg_groups": 110,
+          "clean_neg_hours": 5.583130013542454,
+          "clean_neg_instances": 463,
+          "development_fold": 0,
+          "partition": "training",
+          "pos_groups": 54,
+          "pos_hours": 1.6202178577727389,
+          "pos_instances": 132,
+          "target_id": "village_weaver"
+        },
+        {
+          "clean_neg_groups": 28,
+          "clean_neg_hours": 1.014788976718002,
+          "clean_neg_instances": 85,
+          "development_fold": 1,
+          "partition": "validation",
+          "pos_groups": 14,
+          "pos_hours": 0.16343930673658352,
+          "pos_instances": 15,
+          "target_id": "village_weaver"
+        },
+        {
+          "clean_neg_groups": 110,
+          "clean_neg_hours": 5.598038508086105,
+          "clean_neg_instances": 463,
+          "development_fold": 1,
+          "partition": "training",
+          "pos_groups": 54,
+          "pos_hours": 1.624803925185815,
+          "pos_instances": 131,
+          "target_id": "village_weaver"
+        },
+        {
+          "clean_neg_groups": 28,
+          "clean_neg_hours": 0.7920537046485262,
+          "clean_neg_instances": 84,
+          "development_fold": 2,
+          "partition": "validation",
+          "pos_groups": 14,
+          "pos_hours": 0.43568112197656844,
+          "pos_instances": 33,
+          "target_id": "village_weaver"
+        },
+        {
+          "clean_neg_groups": 110,
+          "clean_neg_hours": 5.820773780155581,
+          "clean_neg_instances": 464,
+          "development_fold": 2,
+          "partition": "training",
+          "pos_groups": 54,
+          "pos_hours": 1.35256210994583,
+          "pos_instances": 113,
+          "target_id": "village_weaver"
+        },
+        {
+          "clean_neg_groups": 27,
+          "clean_neg_hours": 1.3118050281478333,
+          "clean_neg_instances": 137,
+          "development_fold": 3,
+          "partition": "validation",
+          "pos_groups": 13,
+          "pos_hours": 0.4019933555366591,
+          "pos_instances": 35,
+          "target_id": "village_weaver"
+        },
+        {
+          "clean_neg_groups": 111,
+          "clean_neg_hours": 5.301022456656273,
+          "clean_neg_instances": 411,
+          "development_fold": 3,
+          "partition": "training",
+          "pos_groups": 55,
+          "pos_hours": 1.3862498763857392,
+          "pos_instances": 111,
+          "target_id": "village_weaver"
+        },
+        {
+          "clean_neg_groups": 27,
+          "clean_neg_hours": 2.4644823040280928,
+          "clean_neg_instances": 157,
+          "development_fold": 4,
+          "partition": "validation",
+          "pos_groups": 13,
+          "pos_hours": 0.6191040735229276,
+          "pos_instances": 49,
+          "target_id": "village_weaver"
+        },
+        {
+          "clean_neg_groups": 111,
+          "clean_neg_hours": 4.148345180776014,
+          "clean_neg_instances": 391,
+          "development_fold": 4,
+          "partition": "training",
+          "pos_groups": 55,
+          "pos_hours": 1.169139158399471,
+          "pos_instances": 97,
+          "target_id": "village_weaver"
+        },
+        {
+          "clean_neg_groups": 28,
+          "clean_neg_hours": 1.0296974712616527,
+          "clean_neg_instances": 85,
+          "development_fold": 0,
+          "partition": "validation",
+          "pos_groups": 29,
+          "pos_hours": 0.39018849926776267,
+          "pos_instances": 37,
+          "target_id": "common_bulbul"
+        },
+        {
+          "clean_neg_groups": 110,
+          "clean_neg_hours": 5.583130013542454,
+          "clean_neg_instances": 463,
+          "development_fold": 0,
+          "partition": "training",
+          "pos_groups": 112,
+          "pos_hours": 3.045569634002599,
+          "pos_instances": 238,
+          "target_id": "common_bulbul"
+        },
+        {
+          "clean_neg_groups": 28,
+          "clean_neg_hours": 1.014788976718002,
+          "clean_neg_instances": 85,
+          "development_fold": 1,
+          "partition": "validation",
+          "pos_groups": 28,
+          "pos_hours": 0.5146161348135715,
+          "pos_instances": 37,
+          "target_id": "common_bulbul"
+        },
+        {
+          "clean_neg_groups": 110,
+          "clean_neg_hours": 5.598038508086105,
+          "clean_neg_instances": 463,
+          "development_fold": 1,
+          "partition": "training",
+          "pos_groups": 113,
+          "pos_hours": 2.92114199845679,
+          "pos_instances": 238,
+          "target_id": "common_bulbul"
+        },
+        {
+          "clean_neg_groups": 28,
+          "clean_neg_hours": 0.7920537046485262,
+          "clean_neg_instances": 84,
+          "development_fold": 2,
+          "partition": "validation",
+          "pos_groups": 28,
+          "pos_hours": 0.6011341790674604,
+          "pos_instances": 44,
+          "target_id": "common_bulbul"
+        },
+        {
+          "clean_neg_groups": 110,
+          "clean_neg_hours": 5.820773780155581,
+          "clean_neg_instances": 464,
+          "development_fold": 2,
+          "partition": "training",
+          "pos_groups": 113,
+          "pos_hours": 2.834623954202901,
+          "pos_instances": 231,
+          "target_id": "common_bulbul"
+        },
+        {
+          "clean_neg_groups": 27,
+          "clean_neg_hours": 1.3118050281478333,
+          "clean_neg_instances": 137,
+          "development_fold": 3,
+          "partition": "validation",
+          "pos_groups": 28,
+          "pos_hours": 0.3505077164430587,
+          "pos_instances": 43,
+          "target_id": "common_bulbul"
+        },
+        {
+          "clean_neg_groups": 111,
+          "clean_neg_hours": 5.301022456656273,
+          "clean_neg_instances": 411,
+          "development_fold": 3,
+          "partition": "training",
+          "pos_groups": 113,
+          "pos_hours": 3.085250416827303,
+          "pos_instances": 232,
+          "target_id": "common_bulbul"
+        },
+        {
+          "clean_neg_groups": 27,
+          "clean_neg_hours": 2.4644823040280928,
+          "clean_neg_instances": 157,
+          "development_fold": 4,
+          "partition": "validation",
+          "pos_groups": 28,
+          "pos_hours": 1.5793116036785086,
+          "pos_instances": 114,
+          "target_id": "common_bulbul"
+        },
+        {
+          "clean_neg_groups": 111,
+          "clean_neg_hours": 4.148345180776014,
+          "clean_neg_instances": 391,
+          "development_fold": 4,
+          "partition": "training",
+          "pos_groups": 113,
+          "pos_hours": 1.8564465295918533,
+          "pos_instances": 161,
+          "target_id": "common_bulbul"
+        }
+      ],
+      "support_sha256": "eaad46036c0dd614129710ae8a7bc183aacc8a287ee6b5089273fb7506e0671a"
+    }
+  },
+  "provenance": {
+    "approved_overlay_sha256": "3cdd1da14a428fad4acd57e8008fdb8a5a1293d6804e1d9228a5344d18f40f86",
+    "code_fingerprint": "fc53b216d7874c17",
+    "dataset_manifest_sha256": "bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f",
+    "dataset_release_id": "run_20261220T071549Z",
+    "dataset_schema_version": "1.4",
+    "method_document_sha256_normalized_lf": "379b971a4658c7ac34ce04817046d457a9620d0719557dd7585f13317ca66f54",
+    "policy_versions_and_hashes": {
+      "development_cv_policy": "cc2b65483255e56eba9ccd1c63412d68e45430f431f5f3f6abdc147b76510b05",
+      "exposure_policy": "7f01c46ff2466e968bfeb3968f01076280a887095b233fde10858a241caca523",
+      "selection_policy": "f860444e426dd1ee336e3a1b2436885509ddac575c828e5c6216c05a74057716",
+      "shortcut_policy": "aa5207354e6924802743ea6840eba2b6bb755e38d6d030500ced36d1757f15be",
+      "training_label_policy": "50acae088ae7ec1f405782286561dea98b48d45f6b51692baa92ee10d350cd54"
+    },
+    "source_git_commit": "eabeaf7fb031072bf84032432e1f951492bebf98",
+    "source_git_dirty": false
+  },
+  "recommendation": "five_fold_candidate_for_owner_review",
+  "status": "UNAPPROVED"
+}

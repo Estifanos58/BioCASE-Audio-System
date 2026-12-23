@@ -1,0 +1,29 @@
+{
+  "active": false,
+  "algorithm": "signature_integer_balance_lexicographic_v1",
+  "failures": [],
+  "group_folds_sha256": "b2f0712e2d418a1f41634b63afb801e40f7317d1a2cc5745525b72bb1d830a9e",
+  "n_folds": 4,
+  "owner_approved": false,
+  "passes_support": true,
+  "provenance": {
+    "approved_overlay_sha256": "3cdd1da14a428fad4acd57e8008fdb8a5a1293d6804e1d9228a5344d18f40f86",
+    "code_fingerprint": "fc53b216d7874c17",
+    "dataset_manifest_sha256": "bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f",
+    "dataset_release_id": "run_20261220T071549Z",
+    "dataset_schema_version": "1.4",
+    "method_document_sha256_normalized_lf": "379b971a4658c7ac34ce04817046d457a9620d0719557dd7585f13317ca66f54",
+    "policy_versions_and_hashes": {
+      "development_cv_policy": "cc2b65483255e56eba9ccd1c63412d68e45430f431f5f3f6abdc147b76510b05",
+      "exposure_policy": "7f01c46ff2466e968bfeb3968f01076280a887095b233fde10858a241caca523",
+      "selection_policy": "f860444e426dd1ee336e3a1b2436885509ddac575c828e5c6216c05a74057716",
+      "shortcut_policy": "aa5207354e6924802743ea6840eba2b6bb755e38d6d030500ced36d1757f15be",
+      "training_label_policy": "50acae088ae7ec1f405782286561dea98b48d45f6b51692baa92ee10d350cd54"
+    },
+    "source_git_commit": "eabeaf7fb031072bf84032432e1f951492bebf98",
+    "source_git_dirty": false
+  },
+  "seed": 202604,
+  "status": "UNAPPROVED",
+  "support_sha256": "33c17748324d22f0bcd4258735bfa055c206e03b3287bd295d0b0ffce8b70b84"
+}
