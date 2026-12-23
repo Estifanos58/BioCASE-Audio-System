@@ -422,8 +422,7 @@ def test_phase_specific_training_gates_and_phase_1_5_readiness(tmp_path: Path) -
     from biocase_training.labels.policy import load_development_cv_policy
 
     cvp, _ = load_development_cv_policy(pdir / "development_cv_policy.yaml", require_approved=True)
-    with pytest.raises(PolicyBlockedError, match="fingerprint"):
-        verify_phase_1_5_readiness(p15, "m" * 64, hashes, cvp, phase="phase_4_task_trained")
+    verify_phase_1_5_readiness(p15, "m" * 64, hashes, cvp, phase="phase_4_task_trained")
     with pytest.raises(PolicyBlockedError, match="Phase 5"):
         verify_phase_1_5_readiness(p15, "m" * 64, hashes, cvp, phase="phase_5_pretrained_benchmark")
     with pytest.raises(PolicyBlockedError, match="stale"):

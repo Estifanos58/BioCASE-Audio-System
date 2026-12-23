@@ -1,0 +1,8 @@
+# The approved overlay manifest is hashed as raw bytes. Preserve its CRLF encoding.
+releases/grouping_overlay_v2_0_0/overlay_manifest.json -text
+# Generated audit artifacts are content-addressed. Preserve bytes across platforms.
+reports/model_training/data_adequacy/phase_1_5_data_adequacy.json -text
+reports/model_training/data_adequacy/phase_1_5_data_adequacy.md -text
+reports/model_training/data_adequacy/registry/phase1_5_*.json -text
+reports/model_training/data_adequacy/registry/registry_index.jsonl -text
+reports/model_training/shortcut_baselines/*.json -text
