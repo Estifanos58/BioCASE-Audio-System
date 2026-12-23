@@ -11,8 +11,8 @@
   "artifact_count": 10949,
   "verified_tables": 19,
   "verified_non_audio_checksums": 111,
-  "verified_audio_checksums": 10838,
-  "all_checksums_verified": true,
+  "verified_audio_checksums": 0,
+  "all_checksums_verified": false,
   "gates": {
     "source_immutability": {
       "passed": true,
@@ -48,14 +48,14 @@
     }
   },
   "runtime": {
-    "timestamp_utc": "2026-12-20T14:22:28.517915+00:00",
+    "timestamp_utc": "2026-12-23T12:18:27.156183+00:00",
     "is_kaggle": false,
     "platform": "Windows-11-10.0.26300-SP0",
     "python": "3.14.7",
     "cpu_count": 4,
     "ram_total_gb": 7.88,
-    "ram_available_gb": 2.01,
-    "disk_free_gb": 52.86,
+    "ram_available_gb": 1.11,
+    "disk_free_gb": 60.22,
     "gpu": {
       "available": false,
       "backend": null,
@@ -70,8 +70,11 @@
       "soundfile": "0.14.0",
       "soxr": "1.1.0",
       "torch": "2.15.0+cpu",
+      "librosa": "1.0.1",
       "tensorflow": "2.22.0-rc1",
-      "onnxruntime": null
+      "onnxruntime": null,
+      "google.cloud.storage": "3.17.1",
+      "boto3": null
     }
   }
 }

@@ -180,6 +180,43 @@ def audit_oof_teacher_predictions(
                     f"was inside fold {fold_v} teacher fit set."
                 )
 
+    if group_key == "overlay_group_id":
+        for req_ov in ("overlay_group_id", "overlay_development_fold", "v1_split_group_id", "v1_development_fold"):
+            if req_ov not in oof_df.columns:
+                raise OOFLeakageError(
+                    f"OOF teacher table under overlay v2 is missing required provenance column '{req_ov}'."
+                )
+        if "split_group_id" not in split_assignments_df.columns or "development_fold" not in split_assignments_df.columns:
+            raise OOFLeakageError(
+                "split_assignments_df missing original Dataset v1 columns ('split_group_id', 'development_fold') "
+                "required to verify overlay v2 OOF provenance."
+            )
+        prov_chk = oof_df[
+            ["instance_id", "overlay_group_id", "overlay_development_fold", "v1_split_group_id", "v1_development_fold"]
+        ].merge(
+            split_assignments_df[
+                ["instance_id", "overlay_group_id", "overlay_development_fold", "split_group_id", "development_fold"]
+            ].rename(
+                columns={
+                    "overlay_group_id": "_exp_ov_gid",
+                    "overlay_development_fold": "_exp_ov_fold",
+                    "split_group_id": "_exp_v1_gid",
+                    "development_fold": "_exp_v1_fold",
+                }
+            ),
+            on="instance_id",
+            how="left",
+            validate="many_to_one",
+        )
+        for act_c, exp_c, lbl in (
+            ("overlay_group_id", "_exp_ov_gid", "overlay_group_id"),
+            ("overlay_development_fold", "_exp_ov_fold", "overlay_development_fold"),
+            ("v1_split_group_id", "_exp_v1_gid", "v1_split_group_id"),
+            ("v1_development_fold", "_exp_v1_fold", "v1_development_fold"),
+        ):
+            if prov_chk[exp_c].isna().any() or not (prov_chk[act_c].astype(str) == prov_chk[exp_c].astype(str)).all():
+                raise OOFLeakageError(f"OOF teacher provenance mismatch against frozen assignments on '{lbl}'.")
+
     return {
         "status": "passed",
         "is_zero_shot_native": bool(is_zero_shot_native),
@@ -464,6 +501,43 @@ def audit_nested_oof_teacher_predictions(
                 f"In-sample nested teacher leakage! instance_id={iid_v} ({group_key}={sg_v}) "
                 f"was inside fit set for (outer_fold={outer_fold}, inner_fold={inf_f})."
             )
+
+    if group_key == "overlay_group_id" or fold_col == "overlay_development_fold":
+        for req_ov in ("overlay_group_id", "overlay_development_fold", "v1_split_group_id", "v1_development_fold"):
+            if req_ov not in sub.columns:
+                raise OOFLeakageError(
+                    f"Nested OOF teacher table under overlay v2 is missing required provenance column '{req_ov}'."
+                )
+        if "split_group_id" not in split_assignments_df.columns or "development_fold" not in split_assignments_df.columns:
+            raise OOFLeakageError(
+                "split_assignments_df missing original Dataset v1 columns ('split_group_id', 'development_fold') "
+                "required to verify nested OOF v2 provenance."
+            )
+        prov_chk = sub[
+            ["instance_id", "overlay_group_id", "overlay_development_fold", "v1_split_group_id", "v1_development_fold"]
+        ].merge(
+            split_assignments_df[
+                ["instance_id", "overlay_group_id", "overlay_development_fold", "split_group_id", "development_fold"]
+            ].rename(
+                columns={
+                    "overlay_group_id": "_exp_ov_gid",
+                    "overlay_development_fold": "_exp_ov_fold",
+                    "split_group_id": "_exp_v1_gid",
+                    "development_fold": "_exp_v1_fold",
+                }
+            ),
+            on="instance_id",
+            how="left",
+            validate="many_to_one",
+        )
+        for act_c, exp_c, lbl in (
+            ("overlay_group_id", "_exp_ov_gid", "overlay_group_id"),
+            ("overlay_development_fold", "_exp_ov_fold", "overlay_development_fold"),
+            ("v1_split_group_id", "_exp_v1_gid", "v1_split_group_id"),
+            ("v1_development_fold", "_exp_v1_fold", "v1_development_fold"),
+        ):
+            if prov_chk[exp_c].isna().any() or not (prov_chk[act_c].astype(str) == prov_chk[exp_c].astype(str)).all():
+                raise OOFLeakageError(f"Nested OOF teacher provenance mismatch against frozen assignments on '{lbl}'.")
 
     return {
         "status": "passed",

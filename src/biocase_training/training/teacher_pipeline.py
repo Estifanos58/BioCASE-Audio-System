@@ -736,6 +736,10 @@ def generate_fitted_teacher_oof_from_folds(
                     "fitted_head_sha256": actual_sha,
                     "is_zero_shot_native": False,
                 }
+                if group_key == "overlay_group_id":
+                    row_w["overlay_group_id"] = _sample_group_id(b, group_key)
+                if fold_col == "overlay_development_fold":
+                    row_w["overlay_development_fold"] = int(f)
                 for c, tid in enumerate(target_ids):
                     row_w[f"prob_{tid}"] = float(wp[w_i, c])
                 all_rows.append(row_w)
@@ -1221,6 +1225,10 @@ def generate_nested_teacher_oof_for_distillation(
                         "fitted_head_sha256": head_sha,
                         "is_zero_shot_native": False,
                     }
+                    if eff_group_key == "overlay_group_id":
+                        rw["overlay_group_id"] = _sample_group_id(b, eff_group_key)
+                    if eff_fold_col == "overlay_development_fold":
+                        rw["overlay_development_fold"] = int(inner_f)
                     for c, tid in enumerate(target_ids):
                         rw[f"prob_{tid}"] = float(wp[w_i, c])
                     outer_rows.append(rw)

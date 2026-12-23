@@ -1690,13 +1690,25 @@ def select_teacher_cmd(policy_dir: Path, overlay_dir: Path | None, release_root:
             if not (compare[col].astype(str) == compare[f"{col}_expected"].astype(str)).all():
                 raise click.ClickException(f"Candidate OOF {col} assignments mismatch against frozen Dataset v1.")
         if eff_overlay_dir is not None:
+            for req_v2_col in ("overlay_group_id", "overlay_development_fold", "v1_split_group_id", "v1_development_fold"):
+                if req_v2_col not in compare.columns:
+                    raise click.ClickException(
+                        f"Candidate OOF under overlay v2 is missing required provenance column '{req_v2_col}'."
+                    )
             for v1_col in ("v1_split_group_id", "v1_development_fold"):
-                if v1_col in compare.columns and v1_col in expected_keyed.columns:
-                    v1_exp = expected_keyed[v1_col].reindex(compare.index)
-                    if not (compare[v1_col].astype(str) == v1_exp.astype(str)).all():
-                        raise click.ClickException(
-                            f"Candidate OOF {v1_col} provenance mismatch against original Dataset v1."
-                        )
+                if v1_col not in expected_keyed.columns:
+                    raise click.ClickException(f"Expected manifest missing original Dataset v1 column '{v1_col}'.")
+                v1_exp = expected_keyed[v1_col].reindex(compare.index)
+                if not (compare[v1_col].astype(str) == v1_exp.astype(str)).all():
+                    raise click.ClickException(
+                        f"Candidate OOF {v1_col} provenance mismatch against original Dataset v1."
+                    )
+            for ov_col in ("overlay_group_id", "overlay_development_fold"):
+                ov_exp = expected_keyed[ov_col].reindex(compare.index)
+                if not (compare[ov_col].astype(str) == ov_exp.astype(str)).all():
+                    raise click.ClickException(
+                        f"Candidate OOF {ov_col} provenance mismatch against grouping overlay v2."
+                    )
         if not np.array_equal(
             pd.to_numeric(compare["y"], errors="coerce").to_numpy(dtype=np.float64),
             compare["training_y"].to_numpy(dtype=np.float64),

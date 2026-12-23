@@ -2,39 +2,16 @@
 
 | Policy | Exists | Owner Approved | Unresolved (All) | Unresolved (Phase 4) | SHA-256 (prefix) |
 |---|---|---|---:|---:|---|
-| `training_label_policy.yaml` | `True` | `False` | 3 | 3 | `f62e51ee8316` |
-| `cross_target_experiment_policy.yaml` | `True` | `False` | 0 | 0 | `a791f1ca771c` |
-| `development_cv_policy.yaml` | `True` | `False` | 3 | 3 | `951c44e185ce` |
-| `selection_policy.yaml` | `True` | `False` | 3 | 3 | `6a2b214da314` |
-| `shortcut_policy.yaml` | `True` | `False` | 3 | 3 | `2da5dc2e27c0` |
-| `exposure_policy.yaml` | `True` | `False` | 4 | 3 | `fcaf16f0e888` |
+| `training_label_policy.yaml` | `True` | `True` | 0 | 0 | `50acae088ae7` |
+| `cross_target_experiment_policy.yaml` | `True` | `False` | 0 | 0 | `29a8b4659b54` |
+| `development_cv_policy.yaml` | `True` | `True` | 0 | 0 | `cc2b65483255` |
+| `selection_policy.yaml` | `True` | `True` | 0 | 0 | `f860444e426d` |
+| `shortcut_policy.yaml` | `True` | `True` | 0 | 0 | `aa5207354e69` |
+| `exposure_policy.yaml` | `True` | `True` | 1 | 0 | `7f01c46ff246` |
 
 ## Unresolved Owner Decisions
 
-### `training_label_policy`
-- metadata.owner_approved is false
-- metadata.approved_by is unset
-- metadata.approval_date is unset
-
-### `development_cv_policy`
-- metadata.owner_approved is false
-- metadata.approved_by is unset
-- metadata.approval_date is unset
-
-### `selection_policy`
-- metadata.owner_approved is false
-- metadata.approved_by is unset
-- metadata.approval_date is unset
-
-### `shortcut_policy`
-- metadata.owner_approved is false
-- metadata.approved_by is unset
-- metadata.approval_date is unset
-
 ### `exposure_policy`
-- metadata.owner_approved is false
-- metadata.approved_by is unset
-- metadata.approval_date is unset
 - [phase_5_pretrained_only] approved_pretrained_checkpoints must pin at least one approved checkpoint SHA-256
 
 ### `phase_5_pretrained_benchmark_notes`

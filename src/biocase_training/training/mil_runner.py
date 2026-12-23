@@ -832,16 +832,24 @@ def train_single_fold_mil(
                 f"(got window_ids={len(b.window_ids)}, starts={len(b.window_starts_s)}, ends={len(b.window_ends_s)}, "
                 f"expected {n_w}). Refusing to fabricate artificial timestamps."
             )
+        v1_gid = str(b.v1_split_group_id) if b.v1_split_group_id is not None else str(b.split_group_id)
+        v1_fld = int(b.v1_development_fold) if b.v1_development_fold is not None else int(b.development_fold)
         for w_i in range(n_w):
             row_w: dict[str, Any] = {
                 "window_id": str(b.window_ids[w_i]),
                 "instance_id": b.instance_id,
                 "development_fold": int(held_out_fold),
+                "v1_split_group_id": v1_gid,
+                "v1_development_fold": v1_fld,
                 "window_index": int(w_i),
                 "start_s": float(b.window_starts_s[w_i]),
                 "end_s": float(b.window_ends_s[w_i]),
                 "is_zero_shot_native": False,
             }
+            if cfg.group_key == "overlay_group_id":
+                row_w["overlay_group_id"] = eff_gid
+            if cfg.fold_col == "overlay_development_fold":
+                row_w["overlay_development_fold"] = int(held_out_fold)
             for c, tid in enumerate(cfg.target_ids):
                 row_w[f"prob_{tid}"] = float(wp[w_i, c])
             win_rows.append(row_w)

@@ -1,8 +1,8 @@
 # BioCASE Phase 1.5 — Data Adequacy, Fold Support & Shortcut Baseline Report
 
-- **Gate Status:** `blocked_incomplete_or_unapproved_policies`
-- **Phase 4 Ready:** `False` | **Phase 5 Pretrained Ready:** `False`
-- **Label Policy Approved:** `False` | **Phase 4 Policies Approved:** `False` (unresolved=`15`) | **All Policies Approved (incl. Phase 5 checkpoints):** `False` (unresolved=`16`)
+- **Gate Status:** `ready_for_supervised_phase_4`
+- **Phase 4 Ready:** `True` | **Phase 5 Pretrained Ready:** `False`
+- **Label Policy Approved:** `True` | **Phase 4 Policies Approved:** `True` (unresolved=`0`) | **All Policies Approved (incl. Phase 5 checkpoints):** `False` (unresolved=`1`)
 - **Support Filter:** `exclude_incomplete_screen=True` (`excluded_rows=60`), `exclude_unknown_provenance=False`, `exclude_cross_split_overlap=False`
 - **Locked Test Excluded From All Diagnostics:** `True`
 - **All Target x Fold Have Both Classes:** `True` | **Support Threshold Failures:** `0`
@@ -25,21 +25,21 @@
 
 | Target | Fold | Pos (Inst/Grp/h) | Clean Neg (Inst/Grp/h) | Both Classes |
 |---|---:|---|---|---|
-| `common_bulbul` | 0 | 183 / 171 / 0.653 | 273 / 215 / 2.492 | `True` |
-| `common_bulbul` | 1 | 173 / 171 / 0.754 | 254 / 214 / 1.361 | `True` |
-| `common_bulbul` | 2 | 184 / 170 / 1.068 | 264 / 216 / 1.172 | `True` |
-| `common_bulbul` | 3 | 176 / 170 / 0.749 | 268 / 214 / 1.174 | `True` |
-| `common_bulbul` | 4 | 179 / 171 / 0.728 | 271 / 211 / 1.500 | `True` |
-| `red_billed_quelea` | 0 | 220 / 218 / 0.318 | 273 / 215 / 2.492 | `True` |
-| `red_billed_quelea` | 1 | 217 / 217 / 0.234 | 254 / 214 / 1.361 | `True` |
-| `red_billed_quelea` | 2 | 219 / 218 / 0.299 | 264 / 216 / 1.172 | `True` |
-| `red_billed_quelea` | 3 | 218 / 217 / 0.287 | 268 / 214 / 1.174 | `True` |
-| `red_billed_quelea` | 4 | 219 / 218 / 0.307 | 271 / 211 / 1.500 | `True` |
-| `village_weaver` | 0 | 208 / 204 / 0.472 | 273 / 215 / 2.492 | `True` |
-| `village_weaver` | 1 | 206 / 203 / 0.413 | 254 / 214 / 1.361 | `True` |
-| `village_weaver` | 2 | 216 / 203 / 0.637 | 264 / 216 / 1.172 | `True` |
-| `village_weaver` | 3 | 207 / 203 / 0.456 | 268 / 214 / 1.174 | `True` |
-| `village_weaver` | 4 | 214 / 202 / 0.564 | 271 / 211 / 1.500 | `True` |
+| `common_bulbul` | 0 | 215 / 36 / 0.689 | 254 / 161 / 1.261 | `True` |
+| `common_bulbul` | 1 | 194 / 33 / 0.847 | 250 / 156 / 1.021 | `True` |
+| `common_bulbul` | 2 | 122 / 8 / 0.709 | 279 / 161 / 2.267 | `True` |
+| `common_bulbul` | 3 | 171 / 33 / 0.812 | 278 / 157 / 1.640 | `True` |
+| `common_bulbul` | 4 | 193 / 40 / 0.894 | 269 / 160 / 1.511 | `True` |
+| `red_billed_quelea` | 0 | 202 / 8 / 0.257 | 254 / 161 / 1.261 | `True` |
+| `red_billed_quelea` | 1 | 222 / 8 / 0.296 | 250 / 156 / 1.021 | `True` |
+| `red_billed_quelea` | 2 | 266 / 6 / 0.392 | 279 / 161 / 2.267 | `True` |
+| `red_billed_quelea` | 3 | 191 / 4 / 0.295 | 278 / 157 / 1.640 | `True` |
+| `red_billed_quelea` | 4 | 212 / 8 / 0.207 | 269 / 160 / 1.511 | `True` |
+| `village_weaver` | 0 | 36 / 22 / 0.401 | 254 / 161 / 1.261 | `True` |
+| `village_weaver` | 1 | 30 / 5 / 0.293 | 250 / 156 / 1.021 | `True` |
+| `village_weaver` | 2 | 32 / 13 / 0.484 | 279 / 161 / 2.267 | `True` |
+| `village_weaver` | 3 | 931 / 21 / 1.109 | 278 / 157 / 1.640 | `True` |
+| `village_weaver` | 4 | 22 / 9 / 0.255 | 269 / 160 / 1.511 | `True` |
 
 ## 3. Source Cohort x Target Label Cross-Tab (Dev Pool)
 
@@ -79,17 +79,17 @@
 
 | Diagnostic Probe | Scope | Macro-AP | 95% Cluster-Bootstrap CI | OOF Rows |
 |---|---|---:|---|---:|
-| `duration_only` | pooled dev | `0.84137` | `[0.83003, 0.85407]` | 7029 |
-| `source_only` | pooled dev | `0.95622` | `[0.94993, 0.96287]` | 7029 |
-| `codec_format_only` | pooled dev | `0.94597` | `[0.93494, 0.95628]` | 7029 |
-| `signal_chain_no_source_no_duration` | pooled dev | `0.76077` | `[0.73276, 0.79007]` | 7029 |
-| `metadata_plus_duration` | pooled dev | `0.97718` | `[0.97261, 0.98153]` | 7029 |
-| `low_activity_ltas` | pooled dev | `0.87232` | `[0.8542, 0.89233]` | 7029 |
-| `within_xc_metadata_plus_duration` | within `xeno-canto` | `0.35484` | `[0.30428, 0.43459]` | 2106 |
-| `within_xc_duration_only` | within `xeno-canto` | `0.19035` | `[0.16444, 0.24144]` | 2106 |
-| `within_xc_low_activity_ltas` | within `xeno-canto` | `0.44665` | `[0.38012, 0.51821]` | 2106 |
+| `duration_only` | pooled dev | `0.6064` | `[0.45678, 0.72642]` | 7029 |
+| `source_only` | pooled dev | `0.88682` | `[0.66133, 0.95064]` | 7029 |
+| `codec_format_only` | pooled dev | `0.76659` | `[0.67382, 0.8584]` | 7029 |
+| `signal_chain_no_source_no_duration` | pooled dev | `0.61057` | `[0.45964, 0.70921]` | 7029 |
+| `metadata_plus_duration` | pooled dev | `0.84248` | `[0.76435, 0.9139]` | 7029 |
+| `low_activity_ltas` | pooled dev | `0.74118` | `[0.57464, 0.832]` | 7029 |
+| `within_xc_metadata_plus_duration` | within `xeno-canto` | `0.35642` | `[0.29843, 0.44086]` | 2106 |
+| `within_xc_duration_only` | within `xeno-canto` | `0.2037` | `[0.14244, 0.29422]` | 2106 |
+| `within_xc_low_activity_ltas` | within `xeno-canto` | `0.39059` | `[0.32915, 0.4805]` | 2106 |
 
 ## 6. Proceed / Block Recommendation
 
 - **Pre-approval audit & synthetic tests:** PASS
-- **Real supervised neural training (Phases 4–8):** `BLOCKED` (`gate_status=blocked_incomplete_or_unapproved_policies`).
+- **Real supervised neural training (Phases 4–8):** `UNBLOCKED` (`gate_status=ready_for_supervised_phase_4`).

@@ -591,11 +591,53 @@ def test_end_to_end_phase_4_6_7_8_overlay_v2_and_xc_thresholds(tmp_path: Path) -
         expected_overlay_manifest_sha256=ov_sha,
     )
     assert nested_audit["status"] == "passed"
+    # Verify window-level OOF artifacts carry BOTH overlay v2 AND original Dataset v1 provenance
+    p4_win_df = pd.read_parquet(p4_dir / "oof_window_predictions.parquet")
+    for req_c in ("overlay_group_id", "overlay_development_fold", "v1_split_group_id", "v1_development_fold"):
+        assert req_c in p4_win_df.columns, f"Phase 4 window OOF missing {req_c}"
+        assert req_c in nested_df.columns, f"Phase 7 nested window OOF missing {req_c}"
 
-    # Cross-fold leakage check on overlay_group_id catches injected contamination
+    # Missing provenance column under v2 MUST fail closed
+    missing_col_df = nested_df.drop(columns=["v1_split_group_id"])
     expected_nested = derive_expected_nested_fold_sets(
         sa_df, group_key="overlay_group_id", fold_col="overlay_development_fold"
     )
+    with pytest.raises(OOFLeakageError, match="missing required provenance column 'v1_split_group_id'"):
+        audit_nested_oof_teacher_predictions(
+            missing_col_df,
+            sa_df,
+            outer_fold=0,
+            teacher_fit_groups_by_inner_fold=expected_nested["fit_groups_by_oi"][0],
+            group_key="overlay_group_id",
+            fold_col="overlay_development_fold",
+        )
+
+    # Mismatched overlay_group_id or v1_development_fold MUST fail closed
+    bad_ov_df = nested_df.copy()
+    bad_ov_df.loc[bad_ov_df["outer_fold"] == 0, "overlay_group_id"] = "tampered_og2"
+    with pytest.raises(OOFLeakageError, match="provenance mismatch.*overlay_group_id"):
+        audit_nested_oof_teacher_predictions(
+            bad_ov_df,
+            sa_df,
+            outer_fold=0,
+            teacher_fit_groups_by_inner_fold=expected_nested["fit_groups_by_oi"][0],
+            group_key="overlay_group_id",
+            fold_col="overlay_development_fold",
+        )
+
+    bad_v1_df = nested_df.copy()
+    bad_v1_df.loc[bad_v1_df["outer_fold"] == 0, "v1_development_fold"] = 99
+    with pytest.raises(OOFLeakageError, match="provenance mismatch.*v1_development_fold"):
+        audit_nested_oof_teacher_predictions(
+            bad_v1_df,
+            sa_df,
+            outer_fold=0,
+            teacher_fit_groups_by_inner_fold=expected_nested["fit_groups_by_oi"][0],
+            group_key="overlay_group_id",
+            fold_col="overlay_development_fold",
+        )
+
+    # Cross-fold leakage check on overlay_group_id catches injected contamination
     poisoned_fit = {k: set(v) for k, v in expected_nested["fit_groups_by_oi"][0].items()}
     leaked_ov_gid = next(iter(expected_nested["groups_by_fold"][0]))
     poisoned_fit[1].add(leaked_ov_gid)
@@ -686,12 +728,20 @@ def test_kaggle_notebooks_consistent_and_notebook04_uses_xc_only_baseline() -> N
         }:
             assert "--overlay-dir" in text, f"{p.name} missing --overlay-dir"
             assert "BIOCASE_OVERLAY_DIR" in text, f"{p.name} missing BIOCASE_OVERLAY_DIR"
+            assert "--policy-dir configs/training/v2_xc_primary" in text, f"{p.name} missing v2_xc_primary policy dir"
+            assert "--policy-dir configs/training " not in text, f"{p.name} still references legacy v1 policy dir"
+            assert "--policy-dir configs/training\"" not in text, f"{p.name} still references legacy v1 policy dir"
+            assert "--policy-dir configs/training'" not in text, f"{p.name} still references legacy v1 policy dir"
         if p.name == "04_task_trained_mil.ipynb":
             assert "within_xc_metadata_plus_duration_oof.parquet" in text
             assert "within_xc_metadata_plus_duration_oof_audit.json" in text
             assert "/metadata_plus_duration_oof.parquet" not in text
             assert "/metadata_plus_duration_oof_audit.json" not in text
             assert "from pathlib import Path" in "".join(nb["cells"][3]["source"])
+        if p.name == "07_final_evaluation.ipynb":
+            assert "--permit-file" in text
+            assert "--shared-lock-uri" in text
+            assert "eval-locked-test" in text
     assert len(commits) == 1, f"All 8 notebooks must pin the same commit; found {commits}"
 
 

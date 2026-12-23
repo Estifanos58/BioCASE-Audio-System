@@ -1,97 +1,58 @@
 {
   "all_required_approved": false,
-  "phase_4_policies_approved": false,
+  "phase_4_policies_approved": true,
   "phase_5_policies_approved": false,
   "cross_policy_issues": [],
   "policies": {
     "training_label_policy": {
       "exists": true,
-      "owner_approved": false,
+      "owner_approved": true,
       "enabled": true,
-      "sha256": "f62e51ee831674a9ccae78e84147fc0f70e52bdd9949360b78e8b553abd2e2bf",
-      "unresolved": [
-        "metadata.owner_approved is false",
-        "metadata.approved_by is unset",
-        "metadata.approval_date is unset"
-      ],
-      "unresolved_phase_4": [
-        "metadata.owner_approved is false",
-        "metadata.approved_by is unset",
-        "metadata.approval_date is unset"
-      ]
+      "sha256": "50acae088ae7ec1f405782286561dea98b48d45f6b51692baa92ee10d350cd54",
+      "unresolved": [],
+      "unresolved_phase_4": []
     },
     "cross_target_experiment_policy": {
       "exists": true,
       "owner_approved": false,
       "enabled": false,
-      "sha256": "a791f1ca771cf69bac873c2d92323634534767b1d90e7b39602c951eee4e55a2",
+      "sha256": "29a8b4659b543526ac6b7aa7086352a92aac42d0d2ac50ca9b07360a2adf0715",
       "unresolved": [],
       "unresolved_phase_4": []
     },
     "development_cv_policy": {
       "exists": true,
-      "owner_approved": false,
+      "owner_approved": true,
       "enabled": true,
-      "sha256": "951c44e185ce5a52ae8ad2cc5377911aa0f05f148f07ac1b8fadae9a783c04a1",
-      "unresolved": [
-        "metadata.owner_approved is false",
-        "metadata.approved_by is unset",
-        "metadata.approval_date is unset"
-      ],
-      "unresolved_phase_4": [
-        "metadata.owner_approved is false",
-        "metadata.approved_by is unset",
-        "metadata.approval_date is unset"
-      ]
+      "sha256": "cc2b65483255e56eba9ccd1c63412d68e45430f431f5f3f6abdc147b76510b05",
+      "unresolved": [],
+      "unresolved_phase_4": []
     },
     "selection_policy": {
       "exists": true,
-      "owner_approved": false,
+      "owner_approved": true,
       "enabled": true,
-      "sha256": "6a2b214da3146b14c24eda3e46e472a6a0aac59ea4a8188f2526d5e1af04fc6c",
-      "unresolved": [
-        "metadata.owner_approved is false",
-        "metadata.approved_by is unset",
-        "metadata.approval_date is unset"
-      ],
-      "unresolved_phase_4": [
-        "metadata.owner_approved is false",
-        "metadata.approved_by is unset",
-        "metadata.approval_date is unset"
-      ]
+      "sha256": "f860444e426dd1ee336e3a1b2436885509ddac575c828e5c6216c05a74057716",
+      "unresolved": [],
+      "unresolved_phase_4": []
     },
     "shortcut_policy": {
       "exists": true,
-      "owner_approved": false,
+      "owner_approved": true,
       "enabled": true,
-      "sha256": "2da5dc2e27c0ed68c078f489c3eef8c3d3d8566ebfb4806a69a77e4c20644f00",
-      "unresolved": [
-        "metadata.owner_approved is false",
-        "metadata.approved_by is unset",
-        "metadata.approval_date is unset"
-      ],
-      "unresolved_phase_4": [
-        "metadata.owner_approved is false",
-        "metadata.approved_by is unset",
-        "metadata.approval_date is unset"
-      ]
+      "sha256": "aa5207354e6924802743ea6840eba2b6bb755e38d6d030500ced36d1757f15be",
+      "unresolved": [],
+      "unresolved_phase_4": []
     },
     "exposure_policy": {
       "exists": true,
-      "owner_approved": false,
+      "owner_approved": true,
       "enabled": true,
-      "sha256": "fcaf16f0e8884110f96f25769021da5a96c18466c4938175f4aade00af85758f",
+      "sha256": "7f01c46ff2466e968bfeb3968f01076280a887095b233fde10858a241caca523",
       "unresolved": [
-        "metadata.owner_approved is false",
-        "metadata.approved_by is unset",
-        "metadata.approval_date is unset",
         "[phase_5_pretrained_only] approved_pretrained_checkpoints must pin at least one approved checkpoint SHA-256"
       ],
-      "unresolved_phase_4": [
-        "metadata.owner_approved is false",
-        "metadata.approved_by is unset",
-        "metadata.approval_date is unset"
-      ]
+      "unresolved_phase_4": []
     }
   },
   "phase_5_only_notes": [
