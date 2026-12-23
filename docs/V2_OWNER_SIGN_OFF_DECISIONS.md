@@ -1,6 +1,6 @@
 # BioCASE v2 XC-Primary Owner Decision & Sign-Off Document
 
-> **Status:** Prepared for owner review. **All 6 policy files in `configs/training/v2_xc_primary/` remain `owner_approved: false`, `approved_by: null`, `approval_date: null`.** Existing Dataset v1 approval records in `configs/training/*.yaml` were **not** modified. Execution of v2 pipelines remains **BLOCKED** until the project owner explicitly approves and signs off these policies.
+> **Status:** Approved by project owner **Estifanos Kebede** on `2026-12-23` (recorded at explicit owner request). The 5 active v2 policy files in `configs/training/v2_xc_primary/` are set to `version: "2.0.0"`, `owner_approved: true`, `approved_by: "Estifanos Kebede"`, `approval_date: "2026-12-23"`. `cross_target_experiment_policy.yaml` remains disabled (`enabled: false`, `owner_approved: false`). Existing Dataset v1 approval records in `configs/training/*.yaml` were **not** modified.
 
 ## 1. Summary of Technical Decisions Made (Conservative Defaults)
 

@@ -710,17 +710,20 @@ def test_resolve_effective_overlay_dir_blocks_legacy_bypass_and_unapproved_v2(tm
             require_approved=True,
         )
 
-    # 2. Prepared v2 policy bundle MUST stay blocked when require_approved=True
+    # 2. Approved v2 policy bundle resolves cleanly; an unapproved v2 copy MUST stay blocked
     v2_cv, _ = load_development_cv_policy(
-        Path("configs/training/v2_xc_primary/development_cv_policy.yaml"), require_approved=False
+        Path("configs/training/v2_xc_primary/development_cv_policy.yaml"), require_approved=True
     )
     v2_sel, _ = load_selection_policy(
-        Path("configs/training/v2_xc_primary/selection_policy.yaml"), require_approved=False
+        Path("configs/training/v2_xc_primary/selection_policy.yaml"), require_approved=True
+    )
+    v2_cv_unapproved = v2_cv.model_copy(
+        update={"metadata": v2_cv.metadata.model_copy(update={"owner_approved": False})}
     )
     with pytest.raises(PolicyBlockedError, match="not owner-approved"):
         resolve_effective_overlay_dir(
             Path("releases/grouping_overlay_v2_0_0"),
-            v2_cv,
+            v2_cv_unapproved,
             selection_policy=v2_sel,
             command_name="train-mil",
             require_approved=True,
@@ -752,28 +755,25 @@ def test_resolve_effective_overlay_dir_blocks_legacy_bypass_and_unapproved_v2(tm
         )
 
 
-def test_prepared_v2_policy_bundle_has_zero_technical_issues_and_stays_unapproved() -> None:
+def test_prepared_v2_policy_bundle_phase4_approved_and_phase5_safeguards_intact() -> None:
     summary, _ = build_policy_decision_report(
         Path("configs/training/v2_xc_primary"),
         expected_release_id="run_20261220T071549Z",
         expected_schema_version="1.4",
     )
-    # Never fabricated: must stay unapproved!
-    assert summary["all_required_approved"] is False
-    assert summary["phase_4_policies_approved"] is False
-    assert summary["phase_5_policies_approved"] is False
+    # Owner explicitly signed off the 5 active Phase 4 v2 policies on 2026-12-23
+    assert summary["phase_4_policies_approved"] is True
     assert summary["cross_policy_issues"] == []
+    # Phase 5 remains blocked until pretrained checkpoints are verified and pinned
+    assert summary["phase_5_policies_approved"] is False
+    assert summary["all_required_approved"] is False
 
-    # Every unresolved issue on Phase 4 policies must be strictly approval metadata only
     for name, info in summary["policies"].items():
-        assert info["owner_approved"] is False, f"{name} must remain owner_approved: false"
         if name == "cross_target_experiment_policy":
             assert info["enabled"] is False
             continue
-        for issue in info["unresolved_phase_4"]:
-            assert any(
-                tok in issue for tok in ("owner_approved is false", "approved_by is unset", "approval_date is unset")
-            ), f"Unexpected technical unresolved issue in {name}: {issue}"
+        assert info["owner_approved"] is True, f"{name} should be owner_approved: true"
+        assert info["unresolved_phase_4"] == [], f"Unexpected unresolved Phase 4 issue in {name}: {info['unresolved_phase_4']}"
 
 
 def test_real_loader_and_training_path_enforces_xc_only_scope_and_preserves_v1_provenance(tmp_path: Path) -> None:

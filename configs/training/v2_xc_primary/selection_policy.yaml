@@ -1,11 +1,12 @@
-# BioCASE v2 XC-Primary Model Selection Policy (AWAITING FRESH OWNER SIGN-OFF)
+# BioCASE v2 XC-Primary Model Selection Policy
 # Quelea support floor (50) is deliberately NOT weakened.
+# Owner approval recorded at explicit owner request on 2026-12-23.
 
 metadata:
-  version: "2.0.0-draft"
-  owner_approved: false
-  approved_by: null
-  approval_date: null
+  version: "2.0.0"
+  owner_approved: true
+  approved_by: "Estifanos Kebede"
+  approval_date: "2026-12-23"
   rationale: >-
     Promotes within_xc_macro_average_precision (computed on overlay_development_fold / overlay_group_id)
     as primary metric, enforces xeno-canto_oof_only deployment thresholds, demotes pooled metrics to
