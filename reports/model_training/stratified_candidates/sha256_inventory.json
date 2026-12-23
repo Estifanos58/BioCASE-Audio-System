@@ -1,0 +1,11 @@
+{
+  "candidate_4_fold/candidate_manifest.json": "1fab216d8640eb59b8b1397814fcca7aed1d16a2f2ea687aec3582bb65c184d8",
+  "candidate_4_fold/group_folds.csv": "b2f0712e2d418a1f41634b63afb801e40f7317d1a2cc5745525b72bb1d830a9e",
+  "candidate_4_fold/support.json": "33c17748324d22f0bcd4258735bfa055c206e03b3287bd295d0b0ffce8b70b84",
+  "candidate_5_fold/candidate_manifest.json": "3a8dcb4b19233a0663f9842c90f41b74f61bf8c6af707e6753ac912d7d84bdcf",
+  "candidate_5_fold/group_folds.csv": "b5fe9115d022c62f8c78adef38fe8a88abf47fdee71eabd16c0294867cdaf15e",
+  "candidate_5_fold/support.json": "eaad46036c0dd614129710ae8a7bc183aacc8a287ee6b5089273fb7506e0671a",
+  "comparison.json": "1a607cb6743341f164b5bbb9c1c5ce18fd4e62ac9c1b1d908c262c321fd7b129",
+  "comparison.md": "68cbd9d5739183554e9523b934e63d1b026773b00e8c36677bd4fdeb391322af",
+  "scientific_comparison.md": "93550212b0a0cbc348bb4e0e185a1a96f9221326d0e954b62e071acff008f349"
+}
