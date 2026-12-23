@@ -1,0 +1,80 @@
+{
+  "suite_id": "within_xc_all_non_species_shortcuts",
+  "status": "complete",
+  "failures": [],
+  "components": {
+    "within_xc_duration_only": {
+      "oof": "within_xc_duration_only_oof.parquet",
+      "audit": "within_xc_duration_only_oof_audit.json",
+      "oof_sha256": "bf4cdb822c4742a230e2c4837bef06b7137c83fba97e3849133ac80dcab6e57d",
+      "audit_sha256": "e15e0384a70789309c7d024ac16d53fa4ad5eba8388f27ba24c69497903b7199"
+    },
+    "within_xc_codec_sr_ch_bitrate": {
+      "oof": "within_xc_codec_sr_ch_bitrate_oof.parquet",
+      "audit": "within_xc_codec_sr_ch_bitrate_oof_audit.json",
+      "oof_sha256": "e736aff58f6587471eacdbb640143c94652d299143d80880044fc5f669a28eab",
+      "audit_sha256": "ea03ccb165adafa083824af25cea8562abe009295fa687f40e8ccd15f1ffd824"
+    },
+    "within_xc_bandwidth_only": {
+      "oof": "within_xc_bandwidth_only_oof.parquet",
+      "audit": "within_xc_bandwidth_only_oof_audit.json",
+      "oof_sha256": "db3b0387997b0d76bcace4656c9a7e274b01142a6f3e5f79590c204ea54d9db0",
+      "audit_sha256": "74787b2ea6a6535fa4f94617aa078e3a05a1efcd744c1e414b212e9138b0bca7"
+    },
+    "within_xc_signal_chain": {
+      "oof": "within_xc_signal_chain_oof.parquet",
+      "audit": "within_xc_signal_chain_oof_audit.json",
+      "oof_sha256": "c741d3fb600eddc3422e6f330af957152368c51260e8e145b360aaffb033be6b",
+      "audit_sha256": "38bf168b4b2861673cf98ffd60d64ecf8fcbbaf7b40e7d3ef0060c3f46e2900b"
+    },
+    "within_xc_call_density_activity": {
+      "oof": "within_xc_call_density_activity_oof.parquet",
+      "audit": "within_xc_call_density_activity_oof_audit.json",
+      "oof_sha256": "2f0bfee69e6da9f42430938cb9491d34d5cfcceefa9bc0164d54253ba8100aef",
+      "audit_sha256": "0ab69c8728d41a929edf37f455be313b58782ea5f36f0c92579a27e60fd7782f"
+    },
+    "within_xc_country_location": {
+      "oof": "within_xc_country_location_oof.parquet",
+      "audit": "within_xc_country_location_oof_audit.json",
+      "oof_sha256": "7ec6e64009d4cc679d3da09291622cfc8c88fcf9ff32f4646b6b22084e77902c",
+      "audit_sha256": "756d247e0242c542bc526a613374417650afaa210fc64e4396ed73fe582845ca"
+    },
+    "within_xc_recordist_only": {
+      "oof": "within_xc_recordist_only_oof.parquet",
+      "audit": "within_xc_recordist_only_oof_audit.json",
+      "oof_sha256": "f23a595e6b3f418d45fa73bbadf58b40a05fd162884f3f045e3235273ec3e944",
+      "audit_sha256": "f6ed346051c888aae9059ae0db7847825eb32ad30d04b075cabcb67bbef06eed"
+    },
+    "within_xc_low_activity_ltas": {
+      "oof": "within_xc_low_activity_ltas_oof.parquet",
+      "audit": "within_xc_low_activity_ltas_oof_audit.json",
+      "oof_sha256": "e381b9f610bf05bbb0f3d65517df8bf5cf6e1c65ae323b7784c50a82d0e05e18",
+      "audit_sha256": "2b7140ee766388dc4a617c5d6c1d21473eaa9ce321f1ee17c0c31d59eb91900b"
+    },
+    "within_xc_metadata_plus_duration": {
+      "oof": "within_xc_metadata_plus_duration_oof.parquet",
+      "audit": "within_xc_metadata_plus_duration_oof_audit.json",
+      "oof_sha256": "9dafed2911e47c60e81a9fb9b26e351996de27e022346c9ed397d6bfdf868c2c",
+      "audit_sha256": "53728ddf0eee0e3e2456f8a8f80f8aa1d18617232eabc909a981cd1a0b09df25"
+    },
+    "within_xc_all_non_species_shortcuts": {
+      "oof": "within_xc_all_non_species_shortcuts_oof.parquet",
+      "audit": "within_xc_all_non_species_shortcuts_oof_audit.json",
+      "oof_sha256": "2900cf1642dcceddc55e6034dbe52c8035d3a623f2db161fb271b8d7baf4cdcd",
+      "audit_sha256": "f8328f57daaa21383ee3da962e077e006ceab31d8d6e9461ad9afa582cb8cb8d"
+    }
+  },
+  "code_fingerprint": "014561aa7ce06988",
+  "dataset_release_id": "run_20261220T071549Z",
+  "dataset_manifest_sha256": "bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f",
+  "dataset_schema_version": "1.4",
+  "policy_versions_and_hashes": {
+    "training_label_policy": "7b37783e473cebf2feec5443a9d535e786862b2cec669aa86c9b858e7dd2b4c5",
+    "development_cv_policy": "f1a7fdf28bb8c6c2239f54c6d0e040ca8e8a41837db664c31c4a0ec6c28de4dc",
+    "selection_policy": "444b5d81968abed74750dcfa992bd65ca637df623f0f1dcdafdebe7515dfed0b",
+    "shortcut_policy": "1acd824af061ec85e339339676134405a0b67b6fb7fb89d4b3b229f985aab520",
+    "exposure_policy": "8749929f4f63d37228f8e368d139eead5977b1d095edc228ba4d5996288e6bd6"
+  },
+  "grouping_overlay_version": "2.1.0",
+  "overlay_manifest_sha256": "a90133a138d4ddfd2b06cfbbdb358570b0ee916409446a087eb422b95166dd22"
+}

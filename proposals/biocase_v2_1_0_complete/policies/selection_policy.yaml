@@ -1,0 +1,43 @@
+metadata:
+  version: 2.1.0
+  owner_approved: false
+  approved_by: null
+  approval_date: null
+  rationale: Unapproved proposal for label-stratified five-fold development CV over
+    unchanged indivisible overlay groups. All other policy decisions remain as in
+    v2.0.0.
+  source_release_id: run_20261220T071549Z
+  dataset_schema_version: '1.4'
+development_protocol: option_a_five_fold_combined_train_validation
+primary_metric: within_xc_macro_average_precision
+threshold_source: xeno-canto_oof_only
+pooled_is_headline_metric: false
+require_cross_source_rw_recall_disclosure: true
+require_cross_source_esc50_fp_disclosure: true
+grouping_overlay_version: 2.1.0
+secondary_metrics:
+- per_target_average_precision
+- per_target_roc_auc
+- brier_score
+- ece_binned_with_caveat
+- pooled_macro_average_precision_diagnostic
+bootstrap:
+  cluster_key: overlay_group_id
+  confidence_level: 0.95
+  replicates: 1000
+  seed: 202604
+shortcut_gate:
+  baseline: within_xc_all_non_species_shortcuts
+  practical_delta_macro_ap: 0.02
+  require_paired_ci_lower_bound_above_margin: true
+minimum_support:
+  per_target_per_fold_positive_groups: 4
+  per_target_per_fold_negative_groups: 20
+  per_target_per_cohort_both_classes: 50
+finalist_seeds: 3
+threshold_method: max_f1
+calibration_method: none
+tie_breaking_rules:
+- smaller_model
+- lexicographic_experiment_id
+locked_test_one_final_report_only_event: true
