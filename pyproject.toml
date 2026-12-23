@@ -34,6 +34,7 @@ ml = [
     "matplotlib>=3.8.0,<4.0",
 ]
 birdnet = [
+    "birdnet-analyzer==2.4.0",
     "ai-edge-litert>=1.0.0,<3.0; platform_system == 'Linux'",
 ]
 encoders = [
