@@ -1,0 +1,13 @@
+{
+  "changed_columns": [
+    "overlay_development_fold"
+  ],
+  "cross_fold_groups": 0,
+  "development_groups": 1132,
+  "development_recordings": 4612,
+  "duplicate_recordings": 0,
+  "missing_groups": 0,
+  "nondevelopment_rows": "Inherited unchanged from hash-bound parent; not read",
+  "split_roles_preserved": true,
+  "window_identity": "Windows inherit their recording's overlay_group_id; no window assignments changed"
+}

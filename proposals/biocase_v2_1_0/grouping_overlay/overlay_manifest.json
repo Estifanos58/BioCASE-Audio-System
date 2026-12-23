@@ -1,0 +1,36 @@
+{
+  "active": false,
+  "allocation_algorithm": "signature_integer_balance_lexicographic_v1",
+  "allocation_manifest_sha256": "3a8dcb4b19233a0663f9842c90f41b74f61bf8c6af707e6753ac912d7d84bdcf",
+  "allocation_parameters": {
+    "clean_negative_groups_min": 20,
+    "positive_groups_min": 4,
+    "seed": 202604
+  },
+  "allocation_source_revision": "eabeaf7fb031072bf84032432e1f951492bebf98",
+  "artifacts_sha256": {
+    "allocation_manifest.json": "3a8dcb4b19233a0663f9842c90f41b74f61bf8c6af707e6753ac912d7d84bdcf",
+    "assignment_integrity.json": "4f4e8a566539633fe3aa676aae5902befe88925247d3068791e4a2060350048d",
+    "group_folds.csv": "b5fe9115d022c62f8c78adef38fe8a88abf47fdee71eabd16c0294867cdaf15e",
+    "overlay_group_assignments.parquet": "d1f9a503bf57697ac6586d1d7a5a5a49e93878b806b2863693bca947c224535a"
+  },
+  "assignment_scope": "development_projection; inherit all other rows from parent",
+  "assignment_sha256": "b5fe9115d022c62f8c78adef38fe8a88abf47fdee71eabd16c0294867cdaf15e",
+  "code_fingerprint": "c45c403d941b63ee",
+  "generated_at_utc": "2026-12-23T16:51:50.331806+00:00",
+  "grouping_overlay_version": "2.1.0",
+  "method_document_sha256_normalized_lf": "379b971a4658c7ac34ce04817046d457a9620d0719557dd7585f13317ca66f54",
+  "n_folds": 5,
+  "overlay_schema_version": "1.0",
+  "owner_approved": false,
+  "parent_dataset_manifest_sha256": "bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f",
+  "parent_dataset_release_id": "run_20261220T071549Z",
+  "parent_dataset_schema_version": "1.4",
+  "parent_overlay_manifest_sha256": "3cdd1da14a428fad4acd57e8008fdb8a5a1293d6804e1d9228a5344d18f40f86",
+  "parent_overlay_path": "releases/grouping_overlay_v2_0_0",
+  "parent_overlay_version": "2.0.0",
+  "random_seed": 202604,
+  "source_git_commit": "90d5ad663993daff716ae268e03e7b91fbbe0d50",
+  "status": "UNAPPROVED",
+  "xc_grouping_mode": "recordist_and_session"
+}

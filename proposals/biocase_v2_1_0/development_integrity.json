@@ -1,0 +1,19 @@
+{
+  "allocation_inputs": "Policy-eligible XC development labels only; no scores",
+  "changed_columns": [
+    "overlay_development_fold"
+  ],
+  "cross_fold_groups": 0,
+  "development_groups": 1132,
+  "development_recordings": 4612,
+  "development_windows": 323938,
+  "duplicate_recordings": 0,
+  "eligible_xc_target_rows": 2106,
+  "missing_groups": 0,
+  "multilabel_groups": 29,
+  "nondevelopment_rows": "Inherited unchanged from hash-bound parent; not read",
+  "split_roles_preserved": true,
+  "unknown_labels_used": 0,
+  "window_group_mismatches": 0,
+  "window_identity": "Windows inherit their recording's overlay_group_id; no window assignments changed"
+}
