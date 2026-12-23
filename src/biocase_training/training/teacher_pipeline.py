@@ -176,16 +176,21 @@ def select_research_teacher(
         macro_ap = xc_macro_ap if use_xc_primary else pooled_macro_ap
         n_seeds = int(c.get("n_seeds", 1))
         within_for_gate = c.get("within_cohort_shortcut_comparison")
-        paired = (
-            within_for_gate.get("paired_comparison", {})
-            if use_xc_primary and isinstance(within_for_gate, dict)
-            else c.get("shortcut_comparison", {})
-        )
-        gate = evaluate_shortcut_gate(
-            paired,
-            practical_delta_macro_ap=margin,
-            require_ci_lower_above_margin=req_ci,
-        )
+        from biocase_training.shortcuts.suite import SUITE_ID, SPECS
+        suite_required = selection_policy.shortcut_gate.baseline == SUITE_ID
+        if suite_required:
+            components = within_for_gate.get("components", {}) if isinstance(within_for_gate, dict) else {}
+            valid = set(components) == set(SPECS) and within_for_gate.get("baseline_id") == SUITE_ID
+            checks = [evaluate_shortcut_gate(v.get("paired_comparison", {}), margin, True)
+                      for v in components.values()] if valid else []
+            gate = {"passed": bool(checks) and all(v["passed"] for v in checks),
+                    "status": "passed" if checks and all(v["passed"] for v in checks) else "blocked_or_inconclusive"}
+        else:
+            paired = (within_for_gate.get("paired_comparison", {})
+                      if use_xc_primary and isinstance(within_for_gate, dict)
+                      else c.get("shortcut_comparison", {}))
+            gate = evaluate_shortcut_gate(paired, practical_delta_macro_ap=margin,
+                                          require_ci_lower_above_margin=req_ci)
         reasons: list[str] = []
         if macro_ap is None:
             reasons.append(
@@ -376,7 +381,9 @@ def select_research_teacher(
 
         within_passed = False
         within = c.get("within_cohort_shortcut_comparison")
-        if isinstance(within, dict) and isinstance(within.get("paired_comparison"), dict):
+        if suite_required:
+            within_passed = bool(gate["passed"])
+        elif isinstance(within, dict) and isinstance(within.get("paired_comparison"), dict):
             recomputed_within_gate = evaluate_shortcut_gate(
                 within["paired_comparison"],
                 practical_delta_macro_ap=margin,
@@ -393,7 +400,7 @@ def select_research_teacher(
                 within_passed = True
 
         if shortcut_policy is not None and shortcut_policy.require_within_cohort_check:
-            if not isinstance(within, dict) or within.get("status") != "ok" or not within_passed:
+            if not isinstance(within, dict) or (not suite_required and within.get("status") != "ok") or not within_passed:
                 reasons.append("within_cohort_shortcut_check_missing_or_failed")
 
         outcome_set = set()
@@ -401,7 +408,7 @@ def select_research_teacher(
             outcome_set.add("shortcut_gate_failed")
         if shortcut_policy is not None:
             if shortcut_policy.require_within_cohort_check and (
-                not isinstance(within, dict) or within.get("status") != "ok" or not within_passed
+                not isinstance(within, dict) or (not suite_required and within.get("status") != "ok") or not within_passed
             ):
                 outcome_set.add("within_cohort_shortcut_failed")
             if any(reason.startswith("insufficient_cohort_support:") for reason in reasons):

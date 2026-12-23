@@ -191,6 +191,20 @@ def audit_oof_teacher_predictions(
                 "split_assignments_df missing original Dataset v1 columns ('split_group_id', 'development_fold') "
                 "required to verify overlay v2 OOF provenance."
             )
+        provenance_cols = ["instance_id", "development_fold", "overlay_group_id", "overlay_development_fold", "v1_split_group_id", "v1_development_fold"]
+        if oof_df[provenance_cols].isna().any().any():
+            raise OOFLeakageError("Null overlay v2 OOF provenance.")
+        if not oof_df["development_fold"].eq(oof_df["overlay_development_fold"]).all():
+            raise OOFLeakageError("Generic development_fold differs from active overlay fold.")
+        identity = ["instance_id", "window_id"] if "window_id" in oof_df else ["instance_id", "target_id"] if "target_id" in oof_df else ["instance_id", "start_s", "end_s"]
+        if "outer_fold" in oof_df:
+            identity = ["outer_fold"] + identity
+            if not {"inner_fold", "outer_fold"}.issubset(oof_df.columns) or oof_df[["inner_fold", "outer_fold"]].isna().any().any():
+                raise OOFLeakageError("Missing nested fold provenance.")
+            if not oof_df["inner_fold"].eq(oof_df["development_fold"]).all() or oof_df["outer_fold"].eq(oof_df["inner_fold"]).any():
+                raise OOFLeakageError("Nested inner/outer fold provenance mismatch.")
+        if oof_df.duplicated(identity).any():
+            raise OOFLeakageError("Duplicate OOF provenance rows.")
         prov_chk = oof_df[
             ["instance_id", "overlay_group_id", "overlay_development_fold", "v1_split_group_id", "v1_development_fold"]
         ].merge(
@@ -513,6 +527,11 @@ def audit_nested_oof_teacher_predictions(
                 "split_assignments_df missing original Dataset v1 columns ('split_group_id', 'development_fold') "
                 "required to verify nested OOF v2 provenance."
             )
+        cols = ["development_fold", "inner_fold", "outer_fold", "overlay_group_id", "overlay_development_fold", "v1_split_group_id", "v1_development_fold"]
+        if sub[cols].isna().any().any() or not sub["development_fold"].eq(sub["overlay_development_fold"]).all() or not sub["inner_fold"].eq(sub["development_fold"]).all() or sub["outer_fold"].eq(sub["inner_fold"]).any():
+            raise OOFLeakageError("Nested OOF active fold aliases or provenance mismatch.")
+        if sub.duplicated(["outer_fold", "window_id"]).any():
+            raise OOFLeakageError("Duplicate nested OOF window provenance.")
         prov_chk = sub[
             ["instance_id", "overlay_group_id", "overlay_development_fold", "v1_split_group_id", "v1_development_fold"]
         ].merge(

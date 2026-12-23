@@ -403,6 +403,38 @@ def verify_phase_1_5_readiness(
                 "overlay v2 requires ('overlay_group_id', 'overlay_development_fold')."
             )
 
+    if req_ov_sha is not None or req_ov_ver is not None:
+        from biocase_training.shortcuts.baselines import check_xc_fold_support
+        from biocase_training.labels.policy import DEFAULT_TARGETS
+        from biocase_training.registry.run_registry import get_training_code_fingerprint
+        if data.get("training_code_fingerprint") != get_training_code_fingerprint():
+            raise PolicyBlockedError("Phase 1.5 training code fingerprint missing or stale.")
+        if not data.get("source_git_commit") or data.get("source_git_commit") == "nogit" or data.get("source_git_dirty") is not False:
+            raise PolicyBlockedError("Phase 1.5 requires a recorded clean source checkout.")
+        from biocase_training.shortcuts.suite import load_suite
+        from biocase_training.registry.run_registry import sha256_file
+        suite_path = report_path.parent.parent / "shortcut_baselines" / "within_xc_shortcut_suite.json"
+        try:
+            if sha256_file(suite_path) != data.get("shortcut_suite_manifest_sha256"):
+                raise ValueError("Phase 1.5 shortcut suite manifest hash mismatch")
+            load_suite(suite_path, {
+                "dataset_release_id": data.get("dataset_release_id"),
+                "dataset_manifest_sha256": expected_manifest_sha256,
+                "dataset_schema_version": data.get("dataset_schema_version"),
+                "policy_versions_and_hashes": policy_hashes,
+                "grouping_overlay_version": req_ov_ver,
+                "overlay_manifest_sha256": req_ov_sha,
+            })
+        except (ValueError, OSError, KeyError) as exc:
+            raise PolicyBlockedError(f"Phase 1.5 shortcut suite invalid: {exc}") from exc
+        p = getattr(cv_policy, "minimum_within_xc_positive_groups_per_target_fold", None)
+        n = getattr(cv_policy, "minimum_within_xc_negative_groups_per_target_fold", None)
+        if p is None or n is None:
+            raise PolicyBlockedError("Missing approved XC support floors.")
+        problems = check_xc_fold_support(data.get("within_xc_fold_support") or [], int(p), int(n), DEFAULT_TARGETS)
+        if problems:
+            raise PolicyBlockedError("XC support check failed: " + "; ".join(problems))
+
     # Re-enforce approved minimum group & hour thresholds across every target x fold cell
     fold_rows = data.get("per_target_fold_support") or []
     if not fold_rows:

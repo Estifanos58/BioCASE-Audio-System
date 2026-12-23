@@ -70,6 +70,9 @@ from biocase_training.models.student.models import build_dscnn_student
 from biocase_training.models.task_trained.models import build_task_trained_crnn_mil
 from biocase_training.registry.run_registry import (
     RunManifest,
+    get_git_commit,
+    is_git_dirty,
+    get_training_code_fingerprint,
     atomic_write_json,
     atomic_write_text,
     inspect_runtime,
@@ -80,8 +83,11 @@ from biocase_training.registry.run_registry import (
     validate_dataset_provenance,
 )
 from biocase_training.release.reader import DatasetV1Reader, assert_output_outside_release
+from biocase_training.shortcuts.suite import SPECS as XC_SUITE_SPECS, SUITE_ID, write_suite, load_suite, compare_suite
+from biocase_training.shortcuts.baselines import run_task_matched_shortcut_baseline
 from biocase_training.shortcuts.baselines import (
     build_phase_1_5_data_adequacy_report,
+    xc_fold_support,
     run_shortcut_ablation_suite,
 )
 from biocase_training.training.encoder_benchmark import run_frozen_encoder_benchmark
@@ -808,6 +814,9 @@ def phase_1_5_audit_cmd(
     bootstrap_replicates: int,
 ) -> None:
     """Phase 1.5: Generate data-adequacy, fold-support, Perch 5s, bandwidth & shortcut-ablation report."""
+    source_git_commit = get_git_commit()
+    source_git_dirty = is_git_dirty()
+    source_code_fp = get_training_code_fingerprint()
     assert_output_outside_release(output_dir, release_root)
     reader = DatasetV1Reader(release_root)
     info = reader.preflight(verify_all_audio_checksums=False)
@@ -861,6 +870,9 @@ def phase_1_5_audit_cmd(
             policy_hashes.pop("cross_target_experiment_policy", None)
     lp_raw, _ = load_training_label_policy(policy_dir / "training_label_policy.yaml", require_approved=False)
 
+    eligible = derive_training_masks(manifest_df, lp_raw, role_filter="eval_only")
+    eligible = eligible[eligible["training_loss_mask"] > 0].copy()
+    xc_rows = xc_fold_support(eligible, eff_group_col, eff_fold_col, DEFAULT_TARGETS) if eff_overlay_dir else None
     ablation_sums = None
     meta_sum = None
     ltas_sum = None
@@ -868,8 +880,6 @@ def phase_1_5_audit_cmd(
         sf_df = reader.read_table("facts/shortcut_features.parquet")
         sc_dir = output_dir.parent / "shortcut_baselines"
         sc_dir.mkdir(parents=True, exist_ok=True)
-        eligible = derive_training_masks(manifest_df, lp_raw, role_filter="eval_only")
-        eligible = eligible[eligible["training_loss_mask"] > 0].copy()
         oofs, ablation_sums = run_shortcut_ablation_suite(
             eligible,
             sf_df,
@@ -877,6 +887,29 @@ def phase_1_5_audit_cmd(
             group_col=eff_group_col,
             fold_col=eff_fold_col,
         )
+        suite_path = None
+        if eff_overlay_dir is not None:
+            features = sf_df.copy()
+            sources = [
+                (reader.read_table("facts/source_metadata.parquet"), ["recordist"]),
+                (reader.read_table("facts/audio_measurements.parquet"), ["bit_rate_bps"]),
+                (reader.read_table("facts/activity_summary.parquet"), ["active_fraction", "low_fraction", "medium_fraction", "high_fraction", "peak_tier"]),
+                (manifest_df, ["xc_country"]),
+            ]
+            for table, columns in sources:
+                extra = [c for c in columns if c not in features.columns]
+                if extra:
+                    features = features.merge(table[["instance_id"] + extra].drop_duplicates("instance_id"),
+                                              on="instance_id", how="left", validate="one_to_one")
+            required = {c for cats, nums in XC_SUITE_SPECS.values() for c in cats + nums}
+            if not required.issubset(features.columns):
+                raise ValueError(f"Missing registered XC shortcut features: {required - set(features.columns)}")
+            xc = eligible[eligible["source_cohort"].eq("xeno-canto")].copy()
+            for name, (cats, nums) in XC_SUITE_SPECS.items():
+                odf, summary = run_task_matched_shortcut_baseline(
+                    xc, features, name, cats, nums, bootstrap_replicates=bootstrap_replicates,
+                    group_col=eff_group_col, fold_col=eff_fold_col)
+                oofs[name], ablation_sums[name] = odf, summary
         for name, odf in oofs.items():
             if not odf.empty:
                 oof_path = sc_dir / f"{name}_oof.parquet"
@@ -907,6 +940,12 @@ def phase_1_5_audit_cmd(
         meta_sum = ablation_sums.get("metadata_plus_duration")
         ltas_sum = ablation_sums.get("low_activity_ltas")
         atomic_write_json(sc_dir / "shortcut_baselines_summary.json", ablation_sums)
+        if eff_overlay_dir is not None:
+            suite_path = write_suite(sc_dir, {
+                "dataset_release_id": info.run_id, "dataset_manifest_sha256": info.manifest_sha256,
+                "dataset_schema_version": info.schema_version, "policy_versions_and_hashes": policy_hashes,
+                "grouping_overlay_version": ov_version, "overlay_manifest_sha256": ov_manifest_sha,
+            }, generated={name for name, df in oofs.items() if not df.empty})
 
     payload, md = build_phase_1_5_data_adequacy_report(
         reader,
@@ -932,7 +971,16 @@ def phase_1_5_audit_cmd(
         fold_col=eff_fold_col,
         grouping_overlay_version=ov_version,
         overlay_manifest_sha256=ov_manifest_sha,
+        xc_support=xc_rows,
+        xc_min_pos=cvp.minimum_within_xc_positive_groups_per_target_fold if eff_overlay_dir else None,
+        xc_min_neg=cvp.minimum_within_xc_negative_groups_per_target_fold if eff_overlay_dir else None,
+        xc_targets=DEFAULT_TARGETS,
     )
+    if run_shortcut_baselines and suite_path is not None:
+        payload["shortcut_suite_manifest_sha256"] = sha256_file(suite_path)
+    payload.update(source_git_commit=source_git_commit, source_git_dirty=source_git_dirty,
+                   training_code_fingerprint=source_code_fp, dataset_release_id=info.run_id,
+                   dataset_schema_version=info.schema_version)
     atomic_write_json(output_dir / "phase_1_5_data_adequacy.json", payload)
     atomic_write_text(output_dir / "phase_1_5_data_adequacy.md", md)
     p15_out_hashes = _collect_artifact_hashes(
@@ -943,13 +991,17 @@ def phase_1_5_audit_cmd(
         sc_dir = output_dir.parent / "shortcut_baselines"
         sc_req = ["shortcut_baselines_summary.json"] + [
             f"{name}_oof.parquet" for name, odf in oofs.items() if not odf.empty
-        ]
+        ] + [f"{name}_oof_audit.json" for name, odf in oofs.items() if not odf.empty]
+        if suite_path is not None:
+            sc_req.append(suite_path.name)
         for rel, digest in _collect_artifact_hashes(sc_dir, sc_req).items():
             p15_out_hashes[f"shortcut_baselines/{rel}"] = digest
     register_run_manifest(
         RunManifest(
             run_id=_run_id("phase1_5"),
             experiment_id="phase_1_5_data_adequacy",
+            git_commit=source_git_commit, git_dirty=source_git_dirty,
+            training_code_fingerprint=source_code_fp,
             phase="1.5",
             status="completed",
             dataset_release_id=info.run_id,
@@ -988,6 +1040,7 @@ def phase_1_5_audit_cmd(
 @click.option("--seed", type=int, default=None)
 @click.option("--seeds", type=str, default=None, help="Comma-separated seed list overriding YAML `seeds`.")
 @click.option("--resume", is_flag=True, default=False)
+@click.option("--baseline-suite", type=click.Path(path_type=Path), default=None)
 @click.option("--baseline-oof", type=click.Path(path_type=Path), default=None)
 @click.option("--baseline-audit", type=click.Path(path_type=Path), default=None)
 @click.pass_context
@@ -1009,6 +1062,7 @@ def train_mil_cmd(
     resume: bool,
     baseline_oof: Path | None,
     baseline_audit: Path | None,
+    baseline_suite: Path | None,
 ) -> None:
     """Phase 4: Supervised task-trained CRNN+MIL cross-validation (fail-closed until policies & Phase 1.5 pass)."""
     assert_output_outside_release(output_dir, release_root)
@@ -1061,6 +1115,20 @@ def train_mil_cmd(
         expected_overlay_manifest_sha256=ov_manifest_sha,
         expected_grouping_overlay_version=ov_version,
     )
+
+    suite = None
+    if selp.shortcut_gate.baseline == SUITE_ID:
+        if baseline_suite is None or baseline_oof is not None or baseline_audit is not None:
+            raise click.ClickException("Approved policy requires --baseline-suite exclusively.")
+        report = json.loads(phase_1_5_report.read_text(encoding="utf8"))
+        if sha256_file(baseline_suite) != report.get("shortcut_suite_manifest_sha256"):
+            raise click.ClickException("Baseline suite does not match Phase 1.5 report.")
+        suite = load_suite(baseline_suite, {
+            "dataset_release_id": info.run_id, "dataset_manifest_sha256": info.manifest_sha256,
+            "dataset_schema_version": info.schema_version, "policy_versions_and_hashes": policy_hashes,
+            "grouping_overlay_version": ov_version, "overlay_manifest_sha256": ov_manifest_sha})
+    elif baseline_suite is not None:
+        raise click.ClickException("Unexpected shortcut suite for active policy.")
 
     eff_window_len = float(window_length_s) if _cli_overrode(ctx, "window_length_s") else float(raw_cfg.get("window_length_s", window_length_s))
     eff_fixed_wc = int(fixed_window_count) if _cli_overrode(ctx, "fixed_window_count") else int(raw_cfg.get("fixed_window_count", fixed_window_count))
@@ -1167,6 +1235,16 @@ def train_mil_cmd(
             "pooling_mode": eff_pool,
         },
     )
+    if suite is not None:
+        from biocase_training.training.mil_runner import validate_baseline_before_training
+        xc_samples = [b for b in samples if b.source_cohort == "xeno-canto"]
+        for component, (predictions, audit) in suite.items():
+            validate_baseline_before_training(xc_samples, mil_cfg, predictions, audit)
+            expected = {b.instance_id: (b.v1_split_group_id, b.v1_development_fold) for b in xc_samples}
+            for row in predictions.itertuples(index=False):
+                if expected.get(row.instance_id) != (row.v1_split_group_id, row.v1_development_fold):
+                    raise click.ClickException(f"Baseline {component} original grouping mismatch.")
+
     res = run_multi_seed_mil_cv(
         samples,
         lambda: build_task_trained_crnn_mil(
@@ -1187,6 +1265,17 @@ def train_mil_cmd(
         practical_delta_macro_ap=selp.shortcut_gate.practical_delta_macro_ap,
         data_loading_report=load_report,
     )
+    if suite is not None:
+        comparison = compare_suite(pd.read_parquet(res["oof_predictions_path"]), suite,
+            release_id=info.run_id, manifest_sha=info.manifest_sha256, schema_version=info.schema_version,
+            policy_hashes=policy_hashes, overlay_sha=ov_manifest_sha, overlay_version=ov_version,
+            replicates=mil_cfg.bootstrap_replicates, seed=seed_list[0],
+            margin=selp.shortcut_gate.practical_delta_macro_ap)
+        res["shortcut_gate"] = comparison
+        res["shortcut_comparison"] = comparison
+        res["within_cohort_shortcut_comparison"] = comparison
+        res["baseline_suite_path"] = str(baseline_suite.resolve())
+        res["baseline_suite_sha256"] = sha256_file(baseline_suite)
     res["architecture"] = "crnn_mil"
     res["target_ids"] = list(DEFAULT_TARGETS)
     res["grouping_overlay_version"] = ov_version
@@ -1767,116 +1856,139 @@ def select_teacher_cmd(policy_dir: Path, overlay_dir: Path | None, release_root:
         if cand.get("support_summary") != expected_support:
             raise click.ClickException(f"Candidate summary support_summary does not match verified OOF rows: {p}.")
         cand["support_summary"] = expected_support
-        baseline_path_raw = cand.get("baseline_oof_path")
-        baseline_sha = str(cand.get("baseline_oof_sha256") or "")
-        baseline_audit_path_raw = cand.get("baseline_audit_path")
-        baseline_audit_sha = str(cand.get("baseline_audit_sha256") or "")
-        if not baseline_path_raw or not baseline_sha or not baseline_audit_path_raw or not baseline_audit_sha:
-            raise click.ClickException(
-                f"Candidate summary '{p}' must bind the baseline OOF file and its provenance audit."
-            )
-        baseline_path = Path(str(baseline_path_raw))
-        if not baseline_path.is_absolute():
-            baseline_path = (p.parent / baseline_path).resolve()
-        baseline_audit_path = Path(str(baseline_audit_path_raw))
-        if not baseline_audit_path.is_absolute():
-            baseline_audit_path = (p.parent / baseline_audit_path).resolve()
-        if not baseline_path.is_file() or sha256_file(baseline_path) != baseline_sha:
-            raise click.ClickException(f"Candidate baseline OOF file missing or hash-mismatched: {baseline_path}.")
-        if not baseline_audit_path.is_file() or sha256_file(baseline_audit_path) != baseline_audit_sha:
-            raise click.ClickException(f"Candidate baseline OOF audit missing or hash-mismatched: {baseline_audit_path}.")
-        baseline_audit = json.loads(baseline_audit_path.read_text(encoding="utf-8"))
-        if not isinstance(baseline_audit, dict) or cand.get("baseline_audit") != baseline_audit:
-            raise click.ClickException(f"Candidate summary '{p}' baseline audit does not match its bound audit file.")
-        if str(baseline_audit.get("oof_predictions_sha256") or "") != sha256_file(baseline_path):
-            raise click.ClickException(f"Baseline audit OOF checksum does not match {baseline_path}.")
-        baseline_oof = pd.read_parquet(baseline_path)
-        try:
-            verified_comparison_rows = validate_baseline_oof_against_eval(
-                candidate_oof,
-                baseline_oof,
-                baseline_audit=baseline_audit,
-                expected_dataset_manifest_sha256=info.manifest_sha256,
-                expected_dataset_release_id=info.run_id,
-                expected_dataset_schema_version=info.schema_version,
-                expected_policy_hashes=policy_hashes,
-                expected_overlay_manifest_sha256=ov_manifest_sha,
-                expected_grouping_overlay_version=ov_version,
-            )
-        except ValueError as exc:
-            raise click.ClickException(f"Candidate baseline provenance/coverage verification failed: {exc}") from None
-        is_xc_only_base = bool(
-            str(baseline_audit.get("baseline_id") or "").startswith("within_xc_")
-            or str(baseline_audit.get("cohort_scope") or "") == "xeno-canto"
-        )
-        hyperparameters = cand.get("training_hyperparameters")
-        if not isinstance(hyperparameters, dict):
-            raise click.ClickException(f"Candidate summary '{p}' is missing training hyperparameters for baseline verification.")
-        try:
-            bootstrap_replicates = int(hyperparameters["bootstrap_replicates"])
-            comparison_seed = int(hyperparameters["seed"])
-        except (KeyError, TypeError, ValueError):
-            raise click.ClickException(f"Candidate summary '{p}' has invalid baseline comparison settings.") from None
-        if bootstrap_replicates < 100:
-            raise click.ClickException(f"Candidate summary '{p}' bootstrap_replicates must be >= 100.")
-        if is_xc_only_base:
-            verified_shortcut = {
-                "status": "not_applicable_xc_only_baseline",
-                "baseline_id": str(baseline_audit.get("baseline_id")),
-            }
-            xeno_rows = verified_comparison_rows.copy()
+        if selp.shortcut_gate.baseline == SUITE_ID:
+            raw_suite = cand.get("baseline_suite_path")
+            if not raw_suite or not cand.get("baseline_suite_sha256"):
+                raise click.ClickException("Candidate missing bound approved shortcut suite.")
+            sp = Path(raw_suite)
+            if not sp.is_absolute():
+                sp = (p.parent / sp).resolve()
+            if not sp.is_file() or sha256_file(sp) != cand["baseline_suite_sha256"]:
+                raise click.ClickException("Candidate shortcut suite hash mismatch.")
+            suite = load_suite(sp, {"dataset_release_id": info.run_id,
+                "dataset_manifest_sha256": info.manifest_sha256, "dataset_schema_version": info.schema_version,
+                "policy_versions_and_hashes": policy_hashes, "grouping_overlay_version": ov_version,
+                "overlay_manifest_sha256": ov_manifest_sha})
+            hp = cand.get("training_hyperparameters", {})
+            verified = compare_suite(candidate_oof, suite, release_id=info.run_id,
+                manifest_sha=info.manifest_sha256, schema_version=info.schema_version, policy_hashes=policy_hashes,
+                overlay_sha=ov_manifest_sha, overlay_version=ov_version,
+                replicates=int(hp["bootstrap_replicates"]), seed=int(hp["seed"]),
+                margin=selp.shortcut_gate.practical_delta_macro_ap)
+            if cand.get("within_cohort_shortcut_comparison") != verified:
+                raise click.ClickException("Candidate suite results disagree with recomputed paired comparisons.")
+            cand["shortcut_gate"] = verified
         else:
-            verified_shortcut = paired_cluster_bootstrap_delta_ap(
-                verified_comparison_rows,
+            baseline_path_raw = cand.get("baseline_oof_path")
+            baseline_sha = str(cand.get("baseline_oof_sha256") or "")
+            baseline_audit_path_raw = cand.get("baseline_audit_path")
+            baseline_audit_sha = str(cand.get("baseline_audit_sha256") or "")
+            if not baseline_path_raw or not baseline_sha or not baseline_audit_path_raw or not baseline_audit_sha:
+                raise click.ClickException(
+                    f"Candidate summary '{p}' must bind the baseline OOF file and its provenance audit."
+                )
+            baseline_path = Path(str(baseline_path_raw))
+            if not baseline_path.is_absolute():
+                baseline_path = (p.parent / baseline_path).resolve()
+            baseline_audit_path = Path(str(baseline_audit_path_raw))
+            if not baseline_audit_path.is_absolute():
+                baseline_audit_path = (p.parent / baseline_audit_path).resolve()
+            if not baseline_path.is_file() or sha256_file(baseline_path) != baseline_sha:
+                raise click.ClickException(f"Candidate baseline OOF file missing or hash-mismatched: {baseline_path}.")
+            if not baseline_audit_path.is_file() or sha256_file(baseline_audit_path) != baseline_audit_sha:
+                raise click.ClickException(f"Candidate baseline OOF audit missing or hash-mismatched: {baseline_audit_path}.")
+            baseline_audit = json.loads(baseline_audit_path.read_text(encoding="utf-8"))
+            if not isinstance(baseline_audit, dict) or cand.get("baseline_audit") != baseline_audit:
+                raise click.ClickException(f"Candidate summary '{p}' baseline audit does not match its bound audit file.")
+            if str(baseline_audit.get("oof_predictions_sha256") or "") != sha256_file(baseline_path):
+                raise click.ClickException(f"Baseline audit OOF checksum does not match {baseline_path}.")
+            baseline_oof = pd.read_parquet(baseline_path)
+            try:
+                verified_comparison_rows = validate_baseline_oof_against_eval(
+                    candidate_oof,
+                    baseline_oof,
+                    baseline_audit=baseline_audit,
+                    expected_dataset_manifest_sha256=info.manifest_sha256,
+                    expected_dataset_release_id=info.run_id,
+                    expected_dataset_schema_version=info.schema_version,
+                    expected_policy_hashes=policy_hashes,
+                    expected_overlay_manifest_sha256=ov_manifest_sha,
+                    expected_grouping_overlay_version=ov_version,
+                )
+            except ValueError as exc:
+                raise click.ClickException(f"Candidate baseline provenance/coverage verification failed: {exc}") from None
+            is_xc_only_base = bool(
+                str(baseline_audit.get("baseline_id") or "").startswith("within_xc_")
+                or str(baseline_audit.get("cohort_scope") or "") == "xeno-canto"
+            )
+            hyperparameters = cand.get("training_hyperparameters")
+            if not isinstance(hyperparameters, dict):
+                raise click.ClickException(f"Candidate summary '{p}' is missing training hyperparameters for baseline verification.")
+            try:
+                bootstrap_replicates = int(hyperparameters["bootstrap_replicates"])
+                comparison_seed = int(hyperparameters["seed"])
+            except (KeyError, TypeError, ValueError):
+                raise click.ClickException(f"Candidate summary '{p}' has invalid baseline comparison settings.") from None
+            if bootstrap_replicates < 100:
+                raise click.ClickException(f"Candidate summary '{p}' bootstrap_replicates must be >= 100.")
+            if is_xc_only_base:
+                verified_shortcut = {
+                    "status": "not_applicable_xc_only_baseline",
+                    "baseline_id": str(baseline_audit.get("baseline_id")),
+                }
+                xeno_rows = verified_comparison_rows.copy()
+            else:
+                verified_shortcut = paired_cluster_bootstrap_delta_ap(
+                    verified_comparison_rows,
+                    model_prob_col="prob",
+                    baseline_prob_col="base_prob",
+                    replicates=bootstrap_replicates,
+                    seed=comparison_seed,
+                )
+                reported_shortcut = cand.get("shortcut_comparison")
+                for key in ("status", "delta_ci_low", "delta_macro_ap_mean"):
+                    actual_value = reported_shortcut.get(key) if isinstance(reported_shortcut, dict) else None
+                    expected_value = verified_shortcut.get(key)
+                    if isinstance(expected_value, (int, float)):
+                        if actual_value is None or not np.isclose(float(actual_value), float(expected_value), rtol=0.0, atol=1e-8):
+                            raise click.ClickException(f"Candidate summary shortcut_comparison.{key} does not match verified OOF data.")
+                    elif actual_value != expected_value:
+                        raise click.ClickException(f"Candidate summary shortcut_comparison.{key} does not match verified OOF data.")
+                xeno_rows = verified_comparison_rows[
+                    verified_comparison_rows["source_cohort"].astype(str) == "xeno-canto"
+                ].copy()
+            cand["shortcut_comparison"] = verified_shortcut
+            if xeno_rows.empty:
+                raise click.ClickException("Candidate OOF does not provide the required xeno-canto within-cohort shortcut coverage.")
+            verified_within = paired_cluster_bootstrap_delta_ap(
+                xeno_rows,
                 model_prob_col="prob",
                 baseline_prob_col="base_prob",
                 replicates=bootstrap_replicates,
                 seed=comparison_seed,
             )
-            reported_shortcut = cand.get("shortcut_comparison")
-            for key in ("status", "delta_ci_low", "delta_macro_ap_mean"):
-                actual_value = reported_shortcut.get(key) if isinstance(reported_shortcut, dict) else None
-                expected_value = verified_shortcut.get(key)
-                if isinstance(expected_value, (int, float)):
-                    if actual_value is None or not np.isclose(float(actual_value), float(expected_value), rtol=0.0, atol=1e-8):
-                        raise click.ClickException(f"Candidate summary shortcut_comparison.{key} does not match verified OOF data.")
-                elif actual_value != expected_value:
-                    raise click.ClickException(f"Candidate summary shortcut_comparison.{key} does not match verified OOF data.")
-            xeno_rows = verified_comparison_rows[
-                verified_comparison_rows["source_cohort"].astype(str) == "xeno-canto"
-            ].copy()
-        cand["shortcut_comparison"] = verified_shortcut
-        if xeno_rows.empty:
-            raise click.ClickException("Candidate OOF does not provide the required xeno-canto within-cohort shortcut coverage.")
-        verified_within = paired_cluster_bootstrap_delta_ap(
-            xeno_rows,
-            model_prob_col="prob",
-            baseline_prob_col="base_prob",
-            replicates=bootstrap_replicates,
-            seed=comparison_seed,
-        )
-        verified_within_gate = evaluate_shortcut_gate(
-            verified_within,
-            practical_delta_macro_ap=selp.shortcut_gate.practical_delta_macro_ap,
-            require_ci_lower_above_margin=bool(selp.shortcut_gate.require_paired_ci_lower_bound_above_margin),
-        )
-        reported_within = cand.get("within_cohort_shortcut_comparison")
-        reported_pair = reported_within.get("paired_comparison") if isinstance(reported_within, dict) else None
-        if not isinstance(reported_pair, dict) or any(
-            reported_pair.get(key) != verified_within.get(key)
-            for key in ("status", "delta_ci_low", "delta_macro_ap_mean")
-        ):
-            raise click.ClickException("Candidate within-cohort shortcut comparison does not match verified OOF data.")
-        if reported_within.get("passed") is not None and bool(reported_within.get("passed")) != bool(verified_within_gate.get("passed", False)):
-            raise click.ClickException(
-                "Candidate within-cohort shortcut 'passed' flag disagrees with recomputed gate result."
+            verified_within_gate = evaluate_shortcut_gate(
+                verified_within,
+                practical_delta_macro_ap=selp.shortcut_gate.practical_delta_macro_ap,
+                require_ci_lower_above_margin=bool(selp.shortcut_gate.require_paired_ci_lower_bound_above_margin),
             )
-        cand["within_cohort_shortcut_comparison"] = {
-            **reported_within,
-            **verified_within_gate,
-            "status": verified_within.get("status"),
-            "paired_comparison": verified_within,
-        }
+            reported_within = cand.get("within_cohort_shortcut_comparison")
+            reported_pair = reported_within.get("paired_comparison") if isinstance(reported_within, dict) else None
+            if not isinstance(reported_pair, dict) or any(
+                reported_pair.get(key) != verified_within.get(key)
+                for key in ("status", "delta_ci_low", "delta_macro_ap_mean")
+            ):
+                raise click.ClickException("Candidate within-cohort shortcut comparison does not match verified OOF data.")
+            if reported_within.get("passed") is not None and bool(reported_within.get("passed")) != bool(verified_within_gate.get("passed", False)):
+                raise click.ClickException(
+                    "Candidate within-cohort shortcut 'passed' flag disagrees with recomputed gate result."
+                )
+            cand["within_cohort_shortcut_comparison"] = {
+                **reported_within,
+                **verified_within_gate,
+                "status": verified_within.get("status"),
+                "paired_comparison": verified_within,
+            }
         ck_hashes = cand.get("checkpoint_hashes")
         ck_paths = cand.get("checkpoint_paths")
         if not isinstance(ck_hashes, dict) or not ck_hashes or not isinstance(ck_paths, dict) or set(ck_hashes) != set(ck_paths):

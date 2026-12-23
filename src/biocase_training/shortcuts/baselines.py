@@ -159,6 +159,9 @@ def run_task_matched_shortcut_baseline(
                     oof_rec["overlay_group_id"] = rec_g
                 if eff_fold_col == "overlay_development_fold":
                     oof_rec["overlay_development_fold"] = int(f)
+                if "v1_split_group_id" in sup.columns:
+                    oof_rec["v1_split_group_id"] = str(row.v1_split_group_id)
+                    oof_rec["v1_development_fold"] = int(row.v1_development_fold)
                 if "rw_stream_key" in sup.columns:
                     oof_rec["rw_stream_key"] = str(getattr(row, "rw_stream_key", "") or "")
                 oof_rows.append(oof_rec)
@@ -262,6 +265,59 @@ def run_shortcut_ablation_suite(
     return oofs, summaries
 
 
+def xc_fold_support(eligible: pd.DataFrame, group_col: str, fold_col: str,
+                    targets: tuple[str, ...], n_folds: int = 5) -> list[dict[str, Any]]:
+    """Count approved supervised XC rows in each held-out fold and its fitting complement."""
+    xc = eligible[eligible["source_cohort"].eq("xeno-canto")].copy()
+    if xc[[group_col, fold_col, "instance_id", "target_id"]].isna().any().any():
+        raise ValueError("XC support has missing group/fold identifiers.")
+    if xc.duplicated(["instance_id", "target_id"]).any():
+        raise ValueError("XC support contains duplicate instance/target rows.")
+    if not xc[fold_col].isin(range(n_folds)).all():
+        raise ValueError("XC support contains invalid folds.")
+    rows = []
+    for target in targets:
+        t = xc[xc["target_id"].eq(target)]
+        for fold in range(n_folds):
+            for partition, part in (("validation", t[t[fold_col].eq(fold)]),
+                                    ("training", t[~t[fold_col].eq(fold)])):
+                pos = part[part["training_y"].eq(1)]
+                neg = part[part["training_y"].eq(0)]
+                rows.append({"target_id": target, "development_fold": fold, "partition": partition,
+                    "pos_groups": int(pos[group_col].nunique()), "clean_neg_groups": int(neg[group_col].nunique()),
+                    "pos_instances": int(pos["instance_id"].nunique()),
+                    "clean_neg_instances": int(neg["instance_id"].nunique()),
+                    "pos_hours": float(pos.drop_duplicates("instance_id")["decoded_duration_s"].sum() / 3600),
+                    "clean_neg_hours": float(neg.drop_duplicates("instance_id")["decoded_duration_s"].sum() / 3600)})
+    return rows
+
+
+def check_xc_fold_support(rows: list[dict[str, Any]], min_pos: int, min_neg: int,
+                          targets: tuple[str, ...], n_folds: int = 5) -> list[str]:
+    expected = {(t, f, p) for t in targets for f in range(n_folds) for p in ("validation", "training")}
+    seen = set()
+    failures = []
+    for r in rows:
+        try:
+            key = (r["target_id"], r["development_fold"], r["partition"])
+            if key not in expected or key in seen:
+                failures.append(f"Unexpected or duplicate XC support row {key}")
+                continue
+            seen.add(key)
+            for field in ("pos_groups", "clean_neg_groups", "pos_instances", "clean_neg_instances"):
+                if type(r[field]) is not int or r[field] < 0:
+                    raise ValueError(field)
+            for field in ("pos_hours", "clean_neg_hours"):
+                if not np.isfinite(r[field]) or r[field] < 0:
+                    raise ValueError(field)
+            if r["pos_groups"] < min_pos or r["clean_neg_groups"] < min_neg:
+                failures.append(f"{key}: positive groups {r['pos_groups']}/{min_pos}, negative groups {r['clean_neg_groups']}/{min_neg}")
+        except (KeyError, TypeError, ValueError):
+            failures.append(f"Malformed XC support row: {r}")
+    failures.extend(f"Missing XC support {k}" for k in sorted(expected - seen))
+    return failures
+
+
 def build_phase_1_5_data_adequacy_report(
     reader: DatasetV1Reader,
     manifest_df: pd.DataFrame,
@@ -286,6 +342,10 @@ def build_phase_1_5_data_adequacy_report(
     fold_col: str | None = None,
     grouping_overlay_version: str | None = None,
     overlay_manifest_sha256: str | None = None,
+    xc_support: list[dict[str, Any]] | None = None,
+    xc_min_pos: int | None = None,
+    xc_min_neg: int | None = None,
+    xc_targets: tuple[str, ...] = (),
 ) -> tuple[dict[str, Any], str]:
     """Generate Phase 1.5 data adequacy, per-fold support, cohort, Perch 5s, and 16k vs 32k audit."""
     eff_group_col = group_col or ("overlay_group_id" if "overlay_group_id" in manifest_df.columns else "split_group_id")
@@ -376,6 +436,13 @@ def build_phase_1_5_data_adequacy_report(
         if min_neg_hours_per_fold is not None and r["clean_neg_hours"] < float(min_neg_hours_per_fold):
             support_failures.append(f"{r['target_id']} f{r['development_fold']}: neg_hours={r['clean_neg_hours']}<{min_neg_hours_per_fold}")
 
+    xc_failures = []
+    if xc_min_pos is not None or xc_min_neg is not None:
+        if xc_min_pos is None or xc_min_neg is None or not xc_targets:
+            raise ValueError("Both XC support floors and targets are required.")
+        xc_failures = check_xc_fold_support(xc_support or [], xc_min_pos, xc_min_neg, xc_targets)
+        support_failures.extend(xc_failures)
+
     eff_p4_approved = bool(all_required_policies_approved if phase_4_policies_approved is None else phase_4_policies_approved)
     eff_p4_unresolved = int(policy_unresolved_count if phase_4_policy_unresolved_count is None else phase_4_policy_unresolved_count)
     all_folds_have_both = bool(fold_df["both_classes_present"].all()) if not fold_df.empty else False
@@ -428,6 +495,8 @@ def build_phase_1_5_data_adequacy_report(
             "identity_rule": neg_budget.identity_rule,
         },
         "per_target_fold_support": fold_rows,
+        "within_xc_fold_support": xc_support or [],
+        "within_xc_support_failures": xc_failures,
         "cohort_label_crosstab": cohort_ct.to_dict(orient="records"),
         "perch_5s_coverage": perch_cov,
         "bandwidth_and_duration_by_cohort": bw_summary,
@@ -508,6 +577,16 @@ def build_phase_1_5_data_adequacy_report(
             f"| `{c}` | {info['instances']} | {info['median_bandwidth_hz']} | {info['frac_above_8khz']} | "
             f"{info['median_duration_s']} | {info['mean_duration_s']} | {info['canonical_32k_ok']} | {info['canonical_16k_ok']} |"
         )
+
+    if xc_support is not None:
+        lines.extend(["", "## XC-only support", "",
+                      "| Target | Fold | Partition | Pos instances / groups / hours | Neg instances / groups / hours |",
+                      "|---|---:|---|---:|---:|"])
+        for r in xc_support:
+            lines.append(f"| {r['target_id']} | {r['development_fold']} | {r['partition']} | "
+                         f"{r['pos_instances']} / {r['pos_groups']} / {r['pos_hours']:.4f} | "
+                         f"{r['clean_neg_instances']} / {r['clean_neg_groups']} / {r['clean_neg_hours']:.4f} |")
+        lines.extend(["", "XC support failures: " + ("; ".join(xc_failures) or "none")])
 
     if ablation_summaries:
         lines.extend(
