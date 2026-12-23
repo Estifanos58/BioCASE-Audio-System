@@ -1,11 +1,11 @@
 # BioCASE Phase 1.5 — Data Adequacy, Fold Support & Shortcut Baseline Report
 
-- **Gate Status:** `ready_for_supervised_phase_4`
-- **Phase 4 Ready:** `True` | **Phase 5 Pretrained Ready:** `False`
+- **Gate Status:** `blocked_below_minimum_fold_support`
+- **Phase 4 Ready:** `False` | **Phase 5 Pretrained Ready:** `False`
 - **Label Policy Approved:** `True` | **Phase 4 Policies Approved:** `True` (unresolved=`0`) | **All Policies Approved (incl. Phase 5 checkpoints):** `False` (unresolved=`1`)
 - **Support Filter:** `exclude_incomplete_screen=True` (`excluded_rows=60`), `exclude_unknown_provenance=False`, `exclude_cross_split_overlap=False`
 - **Locked Test Excluded From All Diagnostics:** `True`
-- **All Target x Fold Have Both Classes:** `True` | **Support Threshold Failures:** `0`
+- **All Target x Fold Have Both Classes:** `True` | **Support Threshold Failures:** `1`
 - **Clean Cross-Target Negative Rows (Stage 9):** `0` (3-way species exclusivity NOT supported without separate owner policy)
 
 ## 1. Clean Negative Duration Budget (Stage 9 Target-Summed vs Physical Union)
@@ -73,6 +73,43 @@
 | `rwtrain` | 2058 | 6296.9 | 0.0855 | 3.0 | 2.999 | 2058 | 2058 |
 | `xeno-canto` | 1185 | 5124.9 | 0.081 | 32.235 | 45.532 | 1165 | 1165 |
 
+## XC-only support
+
+| Target | Fold | Partition | Pos instances / groups / hours | Neg instances / groups / hours |
+|---|---:|---|---:|---:|
+| red_billed_quelea | 0 | validation | 5 / 5 / 0.0926 | 97 / 30 / 1.0425 |
+| red_billed_quelea | 0 | training | 36 / 19 / 0.4768 | 451 / 108 / 5.5703 |
+| red_billed_quelea | 1 | validation | 12 / 6 / 0.1207 | 93 / 24 / 0.8028 |
+| red_billed_quelea | 1 | training | 29 / 18 / 0.4488 | 455 / 114 / 5.8100 |
+| red_billed_quelea | 2 | validation | 12 / 5 / 0.1799 | 123 / 30 / 2.0502 |
+| red_billed_quelea | 2 | training | 29 / 19 / 0.3895 | 425 / 108 / 4.5627 |
+| red_billed_quelea | 3 | validation | 7 / 3 / 0.1421 | 122 / 26 / 1.4231 |
+| red_billed_quelea | 3 | training | 34 / 21 / 0.4273 | 426 / 112 / 5.1897 |
+| red_billed_quelea | 4 | validation | 5 / 5 / 0.0341 | 113 / 28 / 1.2942 |
+| red_billed_quelea | 4 | training | 36 / 19 / 0.5353 | 435 / 110 / 5.3187 |
+| village_weaver | 0 | validation | 36 / 22 / 0.4011 | 97 / 30 / 1.0425 |
+| village_weaver | 0 | training | 110 / 46 / 1.3872 | 451 / 108 / 5.5703 |
+| village_weaver | 1 | validation | 30 / 5 / 0.2934 | 93 / 24 / 0.8028 |
+| village_weaver | 1 | training | 116 / 63 / 1.4948 | 455 / 114 / 5.8100 |
+| village_weaver | 2 | validation | 31 / 12 / 0.4832 | 123 / 30 / 2.0502 |
+| village_weaver | 2 | training | 115 / 56 / 1.3050 | 425 / 108 / 4.5627 |
+| village_weaver | 3 | validation | 27 / 20 / 0.3552 | 122 / 26 / 1.4231 |
+| village_weaver | 3 | training | 119 / 48 / 1.4330 | 426 / 112 / 5.1897 |
+| village_weaver | 4 | validation | 22 / 9 / 0.2553 | 113 / 28 / 1.2942 |
+| village_weaver | 4 | training | 124 / 59 / 1.5330 | 435 / 110 / 5.3187 |
+| common_bulbul | 0 | validation | 55 / 35 / 0.5555 | 97 / 30 / 1.0425 |
+| common_bulbul | 0 | training | 220 / 106 / 2.8803 | 451 / 108 / 5.5703 |
+| common_bulbul | 1 | validation | 66 / 32 / 0.7408 | 93 / 24 / 0.8028 |
+| common_bulbul | 1 | training | 209 / 109 / 2.6950 | 455 / 114 / 5.8100 |
+| common_bulbul | 2 | validation | 45 / 5 / 0.6457 | 123 / 30 / 2.0502 |
+| common_bulbul | 2 | training | 230 / 136 / 2.7900 | 425 / 108 / 4.5627 |
+| common_bulbul | 3 | validation | 47 / 31 / 0.7085 | 122 / 26 / 1.4231 |
+| common_bulbul | 3 | training | 228 / 110 / 2.7272 | 426 / 112 / 5.1897 |
+| common_bulbul | 4 | validation | 62 / 38 / 0.7852 | 113 / 28 / 1.2942 |
+| common_bulbul | 4 | training | 213 / 103 / 2.6505 | 435 / 110 / 5.3187 |
+
+XC support failures: ('red_billed_quelea', 3, 'validation'): positive groups 3/4, negative groups 26/20
+
 ## 5. Shortcut Decomposition & Within-Cohort (`xeno-canto`) Diagnostics
 
 > **Why pooled shortcuts are extreme:** `esc50` is negatives-only, `rwtrain`/`rwtest` are positives-only (3.0 s), and `xeno-canto` is the only cohort with both classes. Do NOT claim source-independent generalization from Dataset v1.
@@ -88,8 +125,15 @@
 | `within_xc_metadata_plus_duration` | within `xeno-canto` | `0.35642` | `[0.29843, 0.44086]` | 2106 |
 | `within_xc_duration_only` | within `xeno-canto` | `0.2037` | `[0.14244, 0.29422]` | 2106 |
 | `within_xc_low_activity_ltas` | within `xeno-canto` | `0.39059` | `[0.32915, 0.4805]` | 2106 |
+| `within_xc_codec_sr_ch_bitrate` | within `xeno-canto` | `0.32171` | `[0.27478, 0.39621]` | 2106 |
+| `within_xc_bandwidth_only` | within `xeno-canto` | `0.26252` | `[0.20173, 0.34959]` | 2106 |
+| `within_xc_signal_chain` | within `xeno-canto` | `0.26596` | `[0.20496, 0.35288]` | 2106 |
+| `within_xc_call_density_activity` | within `xeno-canto` | `0.31709` | `[0.24614, 0.41291]` | 2106 |
+| `within_xc_country_location` | within `xeno-canto` | `0.47492` | `[0.41147, 0.55229]` | 2106 |
+| `within_xc_recordist_only` | within `xeno-canto` | `0.32368` | `[0.28293, 0.37942]` | 2106 |
+| `within_xc_all_non_species_shortcuts` | within `xeno-canto` | `0.60896` | `[0.54077, 0.71482]` | 2106 |
 
 ## 6. Proceed / Block Recommendation
 
 - **Pre-approval audit & synthetic tests:** PASS
-- **Real supervised neural training (Phases 4–8):** `UNBLOCKED` (`gate_status=ready_for_supervised_phase_4`).
+- **Real supervised neural training (Phases 4–8):** `BLOCKED` (`gate_status=blocked_below_minimum_fold_support`).

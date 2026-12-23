@@ -733,8 +733,9 @@ def test_kaggle_notebooks_consistent_and_notebook04_uses_xc_only_baseline() -> N
             assert "--policy-dir configs/training\"" not in text, f"{p.name} still references legacy v1 policy dir"
             assert "--policy-dir configs/training'" not in text, f"{p.name} still references legacy v1 policy dir"
         if p.name == "04_task_trained_mil.ipynb":
-            assert "within_xc_metadata_plus_duration_oof.parquet" in text
-            assert "within_xc_metadata_plus_duration_oof_audit.json" in text
+            assert "--baseline-suite" in text
+            assert "within_xc_shortcut_suite.json" in text
+            assert "--baseline-oof" not in text
             assert "/metadata_plus_duration_oof.parquet" not in text
             assert "/metadata_plus_duration_oof_audit.json" not in text
             assert "from pathlib import Path" in "".join(nb["cells"][3]["source"])

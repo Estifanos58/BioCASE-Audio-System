@@ -75,3 +75,34 @@ def test_suite_identity_rejects_alias_and_duplicates():
     p.loc[0, "development_fold"] = 2
     with pytest.raises(ValueError):
         row_identity(p)
+
+
+
+def nested_provenance():
+    a = pd.DataFrame([dict(instance_id=f"i{f}", split_role="train", split_group_id=f"v{f}",
+                           development_fold=f, overlay_group_id=f"g{f}", overlay_development_fold=f)
+                      for f in range(3)])
+    p = pd.DataFrame([dict(instance_id=f"i{f}", window_id=f"w{f}", outer_fold=0, inner_fold=f,
+                           development_fold=f, overlay_group_id=f"g{f}", overlay_development_fold=f,
+                           v1_split_group_id=f"v{f}", v1_development_fold=f, start_s=0., end_s=1.,
+                           teacher_checkpoint_sha256="a"*64, fitted_head_sha256="b"*64, prob_t=0.5)
+                      for f in (1, 2)])
+    return a, p
+
+
+def test_nested_valid_and_fold_mismatches():
+    from biocase_training.distillation.oof_align import audit_nested_oof_teacher_predictions
+    a, p = nested_provenance()
+    def run(frame):
+        return audit_nested_oof_teacher_predictions(frame, a, 0, {1: {"g2"}, 2: {"g1"}},
+            group_key="overlay_group_id", fold_col="overlay_development_fold")
+    assert run(p)["status"] == "passed"
+    for col, value in [("development_fold", 2), ("inner_fold", 2), ("overlay_development_fold", 2),
+                       ("overlay_group_id", "wrong"), ("v1_split_group_id", "wrong"),
+                       ("v1_development_fold", 0), ("outer_fold", 1)]:
+        bad = p.copy()
+        bad.loc[0, col] = value
+        with pytest.raises(OOFLeakageError):
+            run(bad)
+    with pytest.raises(OOFLeakageError):
+        run(pd.concat([p, p.iloc[:1]], ignore_index=True))
