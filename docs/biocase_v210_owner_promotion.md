@@ -31,3 +31,21 @@ XC remains the primary training and selection cohort. Rwanda and ESC-50 remain d
 The original v1 locked-test overlap persists. Development folds are not independent external test data. Large recording groups and differing source composition affect fold comparisons. No field-generalization claim follows from this promotion.
 
 The owner must separately authorize specific execution phases and bind that decision to the final hashes. Teacher qualification, pretrained checkpoint approval and locked-test evaluation each retain their separate safeguards. This promotion grants none of those permissions.
+
+## Promoted artifact hashes
+
+- Overlay manifest `add8588d1142503e429c7b22db07e481b9da0a711c5596b10eaede42e7f0c7d8`
+- Fixed assignment `b5fe9115d022c62f8c78adef38fe8a88abf47fdee71eabd16c0294867cdaf15e`
+- Package inventory `926cdb36b7277c7bed7a11369b49fcf4edf933cdc39ee8a04647fe64bc9e2b85`
+- Phase 1.5 audit `4d603fc168f6d491b83c3fc1b7e75b75d808010fd50e754c07450dc7ba6e5364`
+- Shortcut suite `1f4fbd08dd9e6269ecbf7e8a548634d5e13aece0f68013785ad810efc88cb096`
+- Sensitivity report `84125f39a6c97ab68186939a82019d842ab0229d2fd6eccf70c7839f561f1de9`
+
+| Policy | SHA-256 |
+|---|---|
+| cross_target_experiment_policy | `52c8a207328aaeda3695189512536709d10da67d1d66ca1259a59c00963a03ea` |
+| development_cv_policy | `0af6a4e253511e984d2fea3a0d57ec2ac483951fe31435ab092eb6e660a7a27d` |
+| exposure_policy | `9bed421a14db38c865e113d41e307721b455c8d288862fbe239bce7ef94dfb25` |
+| selection_policy | `2e052d8609939e2ce7af527222767bb64ccf9c27788a31a2203cd1664137f27f` |
+| shortcut_policy | `d3d5e3d70fe606b97edb8ca1522a3f629a90fb0b7d20f55a4c6fe1256c4c20a3` |
+| training_label_policy | `026d0433e497939fb6f2671445ba7c304cac87e238679aa48cfc109862110d4c` |

@@ -122,8 +122,8 @@ Implemented as a **separate, modular package** under `src/biocase_training/` fol
   python -m biocase_training runtime-info
   python -m biocase_training preflight --release-root ../biocase_dataset_v1_r2 [--verify-audio]
   python -m biocase_training build-manifests --release-root ../biocase_dataset_v1_r2
-  python -m biocase_training audit-policies --policy-dir configs/training/v2_xc_primary --release-root ../biocase_dataset_v1_r2
-  python -m biocase_training phase-1-5-audit --release-root ../biocase_dataset_v1_r2 --policy-dir configs/training/v2_xc_primary --run-shortcut-baselines
+  python -m biocase_training audit-policies --policy-dir configs/training/v2_1_0_xc_primary --release-root ../biocase_dataset_v1_r2
+  python -m biocase_training phase-1-5-audit --release-root ../biocase_dataset_v1_r2 --policy-dir configs/training/v2_1_0_xc_primary --run-shortcut-baselines
   ```
 - **Gated executable commands (phase-specific fail-closed gates):** `train-mil`, `benchmark-encoders`, `select-teacher`, `generate-oof`, `train-student`, `export-student`, `eval-locked-test`.
   - **Phase-specific gate dependencies:** `train-mil` (`phase_4_task_trained`) enforces every label, CV, shortcut, provenance, cross-split overlap, cloud-upload, and Phase 1.5 safeguard **without** requiring unrelated Phase 5 pretrained checkpoint SHA-256 digests. `benchmark-encoders` (`phase_5_pretrained_benchmark`) additionally requires a verified, approved checkpoint SHA-256 in `exposure_policy.yaml` and a model-level `pretrained_exposure_policy` (not `'not_applicable_task_trained'`). Phases 6, 7, 8, and 10 enforce their corresponding verified artifacts (`teacher_freeze.json`, `nested_oof_teacher_audit.json`, `distillation.yaml`, `FinalLockedTestPermit`, and pretrained allowlist when the selected model is pretrained).
