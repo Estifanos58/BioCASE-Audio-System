@@ -63,6 +63,9 @@ def test_final_evidence_and_policy_bindings():
     assert "phase_4_ready" not in audit and not audit["support_failures"]
     suite_path = ROOT / "shortcut_baselines/within_xc_shortcut_suite.json"
     suite = read(suite_path)
-    keys = ("dataset_release_id", "dataset_manifest_sha256", "dataset_schema_version",
-            "policy_versions_and_hashes", "grouping_overlay_version", "overlay_manifest_sha256")
-    assert len(load_suite(suite_path, {k: suite[k] for k in keys})) == 10
+    # The complete proposal is historical evidence, bound to its generating code.
+    assert suite["code_fingerprint"] == inv["code_fingerprint"]
+    assert len(suite["components"]) == 10
+    for entry in suite["components"].values():
+        assert sha256_file(suite_path.parent / entry["oof"]) == entry["oof_sha256"]
+        assert sha256_file(suite_path.parent / entry["audit"]) == entry["audit_sha256"]

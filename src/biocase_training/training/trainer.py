@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import yaml
 
 from biocase_training.labels.policy import (
     PolicyBlockedError,
@@ -33,6 +34,27 @@ VALID_GATE_PHASES = frozenset(
         "all",
     }
 )
+
+
+def training_authorization_granted(policy_dir: Path, cv_policy: Any, policy_hashes: dict[str, str],
+                                   *, phase: str = "phase_4_task_trained") -> bool:
+    """Require a separate, hash-bound owner decision for the v2.1 protocol."""
+    if getattr(cv_policy, "grouping_overlay_version", None) != "2.1.0":
+        return True  # Preserve the historical v2.0 protocol.
+    try:
+        raw = yaml.safe_load((policy_dir / "training_authorization.yaml").read_text(encoding="utf8"))
+        meta = raw["metadata"]
+        phases = raw["authorized_phases"]
+        return (
+            raw.get("training_authorized") is True and meta.get("owner_approved") is True
+            and bool(meta.get("approved_by")) and bool(meta.get("approval_date"))
+            and raw.get("overlay_manifest_sha256") == cv_policy.overlay_manifest_sha256
+            and raw.get("policy_versions_and_hashes") == policy_hashes
+            and isinstance(phases, list)
+            and (set(VALID_GATE_PHASES) - {"all"} <= set(phases) if phase == "all" else phase in phases)
+        )
+    except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError):
+        return False
 
 
 def verify_all_training_gates(
@@ -106,6 +128,9 @@ def verify_all_training_gates(
         ctp_loaded, ct_sha = load_cross_target_policy(ct_path, require_approved_if_enabled=True)
         if ctp_loaded.enabled:
             digests["cross_target_experiment_policy"] = ct_sha
+
+    if not training_authorization_granted(policy_dir, cvp, digests, phase=phase):
+        raise PolicyBlockedError("v2.1 training and execution remain blocked pending separate owner authorization.")
 
     # Cross-policy consistency checks
     rids = {

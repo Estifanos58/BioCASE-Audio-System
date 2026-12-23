@@ -12,3 +12,6 @@ reports/model_training/shortcut_baselines/*.parquet -text
 reports/model_training/fold_reallocation_audit/* -text
 reports/model_training/stratified_candidates/** -text
 proposals/** -text
+configs/training/v2_1_0_xc_primary/** -text
+releases/grouping_overlay_v2_1_0/** -text
+reports/model_training/v2_1_0/** -text
