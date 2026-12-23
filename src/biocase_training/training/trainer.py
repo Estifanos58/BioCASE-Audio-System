@@ -146,6 +146,16 @@ def verify_all_training_gates(
             f"development_protocol mismatch: selection_policy={selp.development_protocol!r} "
             f"vs development_cv_policy={cvp.protocol!r}"
         )
+    if selp.bootstrap.cluster_key != cvp.group_key:
+        raise PolicyBlockedError(
+            f"cluster_key/group_key mismatch: selection_policy.bootstrap.cluster_key={selp.bootstrap.cluster_key!r} "
+            f"vs development_cv_policy.group_key={cvp.group_key!r}"
+        )
+    if selp.grouping_overlay_version and selp.grouping_overlay_version != cvp.grouping_overlay_version:
+        raise PolicyBlockedError(
+            f"grouping_overlay_version mismatch: selection_policy={selp.grouping_overlay_version!r} "
+            f"vs development_cv_policy={cvp.grouping_overlay_version!r}"
+        )
     if (
         selp.shortcut_gate.practical_delta_macro_ap is not None
         and shp.practical_delta_macro_ap is not None

@@ -50,6 +50,16 @@ The existing five active policies (`configs/training/*.yaml`, approved `2026-12-
 - Keep `allow_kaggle_private_audio_upload: false` and `approved_pretrained_checkpoints: []` unchanged until external licenses and SHA-256 hashes are verified.
 - Note that `FarmMonitoring_2024_Cloned_v9` exposure remains `documented_overlap` on `rwtrain` and `possible_overlap` on `rwtest` (now confirmed to be an ~80/20 random clip-level split of the exact same streams).
 
-## Implementation Notes on Existing Fail-Closed Validators
+## Implementation Notes on Fail-Closed Validators
 
-Because `biocase_training.labels.policy` currently enforces strict Pydantic schemas (`extra="forbid"`) and exact feature allowlists matching `configs/training/*.yaml`, the policy YAML updates above **must** be accompanied by matching schema updates and fresh owner sign-off (`owner_approved: true`, `approved_by`, `approval_date`, updated `rationale`, and fresh `phase-1-5-audit` regeneration). Until then, `biocase_training.evaluation.confounding_eval` and `biocase_training.shortcuts.confounding_audit` provide the complete XC-primary + cross-source evaluation layer without weakening any existing governance gate.
+The Pydantic policy schemas and validators in `src/biocase_training/labels/policy.py` and `src/biocase_training/training/trainer.py` now support **both**:
+- Legacy Dataset v1 (`split_group_id`, `development_fold`, pooled `macro_average_precision`) policies so existing approved artifacts and regression tests remain unchanged.
+- Overlay v2.0.0 + XC-primary policies (`group_key: "overlay_group_id"`, `fold_col: "overlay_development_fold"`, `grouping_overlay_version: "2.0.0"`, `overlay_manifest_sha256: <64-hex>`, `primary_metric: "within_xc_macro_average_precision"`, `threshold_source: "xeno-canto_oof_only"`, `pooled_is_headline_metric: false`, XC-only `shortcut_gate.baseline`, expanded `shortcut_policy` allowlists, and `training_cohort_scope`).
+
+Cross-policy validators now fail closed if:
+- `development_cv_policy.group_key` disagrees with `selection_policy.bootstrap.cluster_key`.
+- `development_cv_policy.grouping_overlay_version` disagrees with `selection_policy.grouping_overlay_version`.
+- `primary_metric: "within_xc_macro_average_precision"` is set without `threshold_source: "xeno-canto_oof_only"`, `pooled_is_headline_metric: false`, and an XC-only `shortcut_gate.baseline`.
+- Any grouping overlay policy omits `grouping_overlay_version` or a valid 64-hex `overlay_manifest_sha256`.
+
+**Owner Sign-Off Required:** No approval metadata (`owner_approved`, `approved_by`, `approval_date`) in `configs/training/*.yaml` was modified. To activate the v2 overlay + XC-primary protocol in gated runs, the project owner must review and sign off the updated policy YAMLs and regenerate `phase-1-5-audit --overlay-dir releases/grouping_overlay_v2_0_0`.

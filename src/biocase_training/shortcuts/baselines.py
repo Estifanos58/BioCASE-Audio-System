@@ -76,11 +76,20 @@ def run_task_matched_shortcut_baseline(
     allowed_roles: set[str] | None = None,
     bootstrap_replicates: int = 1000,
     seed: int = 202604,
+    group_col: str | None = None,
+    fold_col: str | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Run a task-matched 3-target shortcut baseline strictly on frozen development folds (NEVER locked_test!)."""
     roles = set(allowed_roles) if allowed_roles is not None else {"train", "validation"}
     if "locked_test" in roles or "excluded" in roles:
         raise PermissionError("Shortcut baselines MUST NEVER read locked_test or excluded rows.")
+
+    eff_group_col = group_col or ("overlay_group_id" if "overlay_group_id" in manifest_df.columns else "split_group_id")
+    eff_fold_col = fold_col or ("overlay_development_fold" if "overlay_development_fold" in manifest_df.columns else "development_fold")
+    if eff_group_col not in manifest_df.columns:
+        raise ValueError(f"Shortcut baseline missing requested group_col '{eff_group_col}'.")
+    if eff_fold_col not in manifest_df.columns:
+        raise ValueError(f"Shortcut baseline missing requested fold_col '{eff_fold_col}'.")
 
     feat_cols = list(dict.fromkeys(cat_cols + num_cols))
     sf_sub = shortcut_features_df[["instance_id"] + [c for c in feat_cols if c in shortcut_features_df.columns]].copy()
@@ -108,7 +117,7 @@ def run_task_matched_shortcut_baseline(
     sup = df[is_pos | is_cneg].copy()
     sup["y"] = np.where(sup["target_state"] == "1", 1, 0)
 
-    folds = sorted(int(f) for f in sup["development_fold"].unique() if int(f) >= 0)
+    folds = sorted(int(f) for f in sup[eff_fold_col].unique() if int(f) >= 0)
     targets = sorted(sup["target_id"].astype(str).unique().tolist())
 
     oof_rows: list[dict[str, Any]] = []
@@ -120,33 +129,39 @@ def run_task_matched_shortcut_baseline(
     for tid in targets:
         tdf = sup[sup["target_id"] == tid].copy()
         for f in folds:
-            tr = tdf[tdf["development_fold"] != f]
-            va = tdf[tdf["development_fold"] == f]
+            tr = tdf[tdf[eff_fold_col] != f]
+            va = tdf[tdf[eff_fold_col] == f]
             if va.empty or tr["y"].nunique() < 2:
                 skipped_folds.append({"target_id": tid, "fold": f, "train_classes": int(tr["y"].nunique()), "val_rows": int(len(va))})
                 continue
-            # Assert strict zero group overlap
-            overlap = set(tr["split_group_id"].astype(str)) & set(va["split_group_id"].astype(str))
+            # Assert strict zero group overlap on effective grouping key
+            overlap = set(tr[eff_group_col].astype(str)) & set(va[eff_group_col].astype(str))
             if overlap:
-                raise AssertionError(f"Group leakage in shortcut baseline {baseline_name} ({tid}, fold={f}).")
+                raise AssertionError(f"Group leakage in shortcut baseline {baseline_name} ({tid}, fold={f}, group_col={eff_group_col}).")
             pipe = _build_logistic_pipe(present_cat, present_num, seed=seed + f)
             pipe.fit(tr[present_cat + present_num], tr["y"].to_numpy(dtype=np.int64))
             probs = pipe.predict_proba(va[present_cat + present_num])[:, 1]
             for row, pr in zip(va.itertuples(index=False), probs):
-                oof_rows.append(
-                    {
-                        "instance_id": str(row.instance_id),
-                        "split_group_id": str(row.split_group_id),
-                        "development_fold": int(f),
-                        "split_role": str(row.split_role),
-                        "source_cohort": str(row.source_cohort),
-                        "target_id": tid,
-                        "y": int(row.y),
-                        "prob": float(pr),
-                        "baseline_name": baseline_name,
-                        "decoded_duration_s": float(row.decoded_duration_s) if pd.notna(row.decoded_duration_s) else 0.0,
-                    }
-                )
+                rec_g = str(getattr(row, eff_group_col))
+                oof_rec: dict[str, Any] = {
+                    "instance_id": str(row.instance_id),
+                    "split_group_id": rec_g,
+                    "development_fold": int(f),
+                    "split_role": str(row.split_role),
+                    "source_cohort": str(row.source_cohort),
+                    "target_id": tid,
+                    "y": int(row.y),
+                    "prob": float(pr),
+                    "baseline_name": baseline_name,
+                    "decoded_duration_s": float(row.decoded_duration_s) if pd.notna(row.decoded_duration_s) else 0.0,
+                }
+                if eff_group_col == "overlay_group_id":
+                    oof_rec["overlay_group_id"] = rec_g
+                if eff_fold_col == "overlay_development_fold":
+                    oof_rec["overlay_development_fold"] = int(f)
+                if "rw_stream_key" in sup.columns:
+                    oof_rec["rw_stream_key"] = str(getattr(row, "rw_stream_key", "") or "")
+                oof_rows.append(oof_rec)
 
     oof_df = pd.DataFrame(oof_rows)
     if oof_df.empty:
@@ -177,6 +192,8 @@ def run_task_matched_shortcut_baseline(
         "status": "ok",
         "allowed_roles": sorted(roles),
         "locked_test_excluded": True,
+        "group_col": eff_group_col,
+        "fold_col": eff_fold_col,
         "features_used": {"categorical": present_cat, "numeric": present_num},
         "oof_rows": int(len(oof_df)),
         "macro_average_precision": round(float(np.mean(aps)), 5) if aps else None,
@@ -194,9 +211,13 @@ def run_shortcut_ablation_suite(
     allowed_roles: set[str] | None = None,
     bootstrap_replicates: int = 500,
     seed: int = 202604,
+    group_col: str | None = None,
+    fold_col: str | None = None,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, dict[str, Any]]]:
     """Decompose shortcut predictability into source, codec, duration, signal-chain, LTAS, and within-XC probes."""
     roles = set(allowed_roles) if allowed_roles is not None else {"train", "validation"}
+    eff_group_col = group_col or ("overlay_group_id" if "overlay_group_id" in manifest_df.columns else "split_group_id")
+    eff_fold_col = fold_col or ("overlay_development_fold" if "overlay_development_fold" in manifest_df.columns else "development_fold")
     specs: list[tuple[str, list[str], list[str], str | None]] = [
         ("duration_only", [], ["decoded_duration_s"], None),
         ("source_only", ["source_site", "source_dataset"], [], None),
@@ -227,6 +248,8 @@ def run_shortcut_ablation_suite(
             allowed_roles=roles,
             bootstrap_replicates=bootstrap_replicates,
             seed=seed,
+            group_col=eff_group_col,
+            fold_col=eff_fold_col,
         )
         if not oof.empty:
             summ["cohort_breakdown"] = compute_cohort_metrics(oof, prob_col="prob")
@@ -259,8 +282,14 @@ def build_phase_1_5_data_adequacy_report(
     exclude_incomplete_screen: bool = True,
     exclude_unknown_provenance: bool = False,
     exclude_cross_split_overlap: bool = False,
+    group_col: str | None = None,
+    fold_col: str | None = None,
+    grouping_overlay_version: str | None = None,
+    overlay_manifest_sha256: str | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Generate Phase 1.5 data adequacy, per-fold support, cohort, Perch 5s, and 16k vs 32k audit."""
+    eff_group_col = group_col or ("overlay_group_id" if "overlay_group_id" in manifest_df.columns else "split_group_id")
+    eff_fold_col = fold_col or ("overlay_development_fold" if "overlay_development_fold" in manifest_df.columns else "development_fold")
     dev = manifest_df[
         manifest_df["split_role"].isin(["train", "validation"]) & (manifest_df["formal_use_status"] == "permitted")
     ].copy()
@@ -285,11 +314,11 @@ def build_phase_1_5_data_adequacy_report(
 
     # Per target x development_fold support table (policy-filtered)
     fold_rows: list[dict[str, Any]] = []
-    for (tid, fold), g in dev_for_support.groupby(["target_id", "development_fold"], sort=True):
+    for (tid, fold), g in dev_for_support.groupby(["target_id", eff_fold_col], sort=True):
         pos = g[g["target_state"] == "1"]
         cneg = g[(g["bag_state"] == "0") & g["clean_negative_eligible"]]
-        pos_g = int(pos["split_group_id"].nunique())
-        neg_g = int(cneg["split_group_id"].nunique())
+        pos_g = int(pos[eff_group_col].nunique())
+        neg_g = int(cneg[eff_group_col].nunique())
         pos_h = float(pos["decoded_duration_s"].fillna(0.0).sum() / 3600.0)
         neg_h = float(cneg["hard_group_rep_duration_s"].fillna(0.0).sum() / 3600.0)
         fold_rows.append(
@@ -367,6 +396,10 @@ def build_phase_1_5_data_adequacy_report(
         "phase_4_ready": bool(gate_status == "ready_for_supervised_phase_4"),
         "phase_5_pretrained_ready": phase_5_ready,
         "dataset_manifest_sha256": str(dataset_manifest_sha256),
+        "group_col": eff_group_col,
+        "fold_col": eff_fold_col,
+        "grouping_overlay_version": grouping_overlay_version,
+        "overlay_manifest_sha256": overlay_manifest_sha256,
         "policy_hashes": dict(policy_hashes or {}),
         "approved_label_policy": bool(approved_label_policy),
         "all_required_policies_approved": bool(all_required_policies_approved),

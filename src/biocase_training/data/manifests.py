@@ -40,6 +40,8 @@ def _assert_unique(df: pd.DataFrame, cols: list[str], table_name: str) -> None:
 def build_recording_target_manifest(
     reader: DatasetV1Reader,
     allowed_roles: set[str] | None = None,
+    overlay_dir: str | Path | None = None,
+    expected_parent_manifest_sha256: str | None = None,
 ) -> pd.DataFrame:
     """Build deterministic per-(instance_id, target_id) manifest obeying exact Dataset v1 joins.
 
@@ -267,6 +269,23 @@ def build_recording_target_manifest(
     df["provenance_is_unknown"] = prov_unknown
     df = df.sort_values(["instance_id", "target_id"]).reset_index(drop=True)
     _assert_unique(df, ["instance_id", "target_id"], "recording_target_manifest")
+    if overlay_dir is not None:
+        from pathlib import Path
+
+        from biocase_training.data.grouping_overlay import (
+            apply_grouping_overlay_to_manifest,
+            load_grouping_overlay,
+        )
+
+        exp_sha = expected_parent_manifest_sha256
+        if exp_sha is None:
+            exp_sha = reader.preflight(verify_all_audio_checksums=False).manifest_sha256
+        ov_df, ov_manifest = load_grouping_overlay(
+            Path(overlay_dir),
+            expected_parent_manifest_sha256=exp_sha,
+            require_parent_match=True,
+        )
+        df = apply_grouping_overlay_to_manifest(df, ov_df, ov_manifest, require_full_coverage=True)
     return df
 
 
@@ -443,6 +462,8 @@ def build_fold_manifest(
     held_out_fold: int,
     allowed_roles: set[str] | None = None,
     allowed_statuses: set[str] | None = None,
+    group_key: str | None = None,
+    fold_col: str | None = None,
 ) -> dict[str, Any]:
     """Construct an auditable per-fold manifest asserting zero group leakage."""
     roles = set(allowed_roles) if allowed_roles is not None else {"train", "validation"}
@@ -450,32 +471,58 @@ def build_fold_manifest(
     if "locked_test" in roles or "excluded" in roles:
         raise AssertionError("Development fold manifest MUST NOT include locked_test or excluded roles.")
 
+    eff_group_key = group_key or ("overlay_group_id" if "overlay_group_id" in manifest_df.columns else "split_group_id")
+    eff_fold_col = fold_col or ("overlay_development_fold" if "overlay_development_fold" in manifest_df.columns else "development_fold")
+    if eff_group_key not in manifest_df.columns:
+        raise AssertionError(f"Fold manifest missing requested group_key column '{eff_group_key}'.")
+    if eff_fold_col not in manifest_df.columns:
+        raise AssertionError(f"Fold manifest missing requested fold_col column '{eff_fold_col}'.")
+
     dev = manifest_df[
         manifest_df["split_role"].isin(roles) & manifest_df["formal_use_status"].isin(statuses)
     ].drop_duplicates(subset=["instance_id"])
-    tr = dev[dev["development_fold"] != held_out_fold]
-    va = dev[dev["development_fold"] == held_out_fold]
+    tr = dev[dev[eff_fold_col] != held_out_fold]
+    va = dev[dev[eff_fold_col] == held_out_fold]
 
-    # Assert strict zero group overlap on split_group_id, hard_group_id, session_cluster_id
-    for gcol in ("split_group_id", "hard_group_id", "session_cluster_id"):
+    # Assert strict zero group overlap on effective group_key, hard_group_id, session_cluster_id
+    check_cols = [eff_group_key, "hard_group_id", "session_cluster_id"]
+    if eff_group_key != "split_group_id" and "overlay_group_id" in dev.columns and "overlay_group_id" not in check_cols:
+        check_cols.append("overlay_group_id")
+    for gcol in check_cols:
+        if gcol not in dev.columns:
+            continue
         overlap = set(tr[gcol].astype(str)) & set(va[gcol].astype(str))
         if overlap:
             raise AssertionError(f"Fold {held_out_fold} group leakage detected on '{gcol}': {len(overlap)} shared group(s).")
 
     sa = reader.read_table("policy/split_assignments.parquet")
+    if eff_fold_col == "overlay_development_fold":
+        sa = sa.merge(
+            dev[["instance_id", "overlay_development_fold"]].rename(columns={"overlay_development_fold": "_ov_fold"}),
+            on="instance_id",
+            how="left",
+        )
+        sa["development_fold"] = sa["_ov_fold"].fillna(-1).astype(int)
+        sa = sa.drop(columns=["_ov_fold"])
     soft_df, soft_meta = extract_fold_soft_overlap_edges(reader, sa, held_out_fold, allowed_roles=roles)
     flagged_val_iids = sorted(soft_df["held_out_instance_id"].astype(str).unique().tolist()) if not soft_df.empty else []
 
     payload = {
         "held_out_fold": int(held_out_fold),
         "allowed_roles": sorted(roles),
+        "group_key": eff_group_key,
+        "fold_col": eff_fold_col,
         "train_instance_ids": sorted(tr["instance_id"].astype(str).tolist()),
         "val_instance_ids": sorted(va["instance_id"].astype(str).tolist()),
-        "train_split_groups": sorted(tr["split_group_id"].astype(str).unique().tolist()),
-        "val_split_groups": sorted(va["split_group_id"].astype(str).unique().tolist()),
+        "train_split_groups": sorted(tr[eff_group_key].astype(str).unique().tolist()),
+        "val_split_groups": sorted(va[eff_group_key].astype(str).unique().tolist()),
         "candidate_overlap_excluded_val_ids": flagged_val_iids,
         "soft_overlap_audit": soft_meta,
     }
+    if "overlay_manifest_sha256" in dev.columns:
+        ov_shas = sorted({str(x) for x in dev["overlay_manifest_sha256"].dropna().unique() if str(x)})
+        if len(ov_shas) == 1:
+            payload["overlay_manifest_sha256"] = ov_shas[0]
     payload["manifest_sha256"] = sha256_json(payload)
     return payload
 

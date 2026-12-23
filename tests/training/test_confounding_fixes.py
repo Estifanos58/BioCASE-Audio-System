@@ -331,3 +331,296 @@ def test_xc_primary_thresholds_independent_of_rw_and_esc50_and_blocks_locked_tes
         select_xc_oof_thresholds(bad)
     with pytest.raises(LockedTestGuardError):
         evaluate_xc_primary_and_cross_source(bad)
+
+
+def test_apply_grouping_overlay_validates_coverage_and_leakage() -> None:
+    from biocase_training.data.grouping_overlay import apply_grouping_overlay_to_manifest
+
+    manifest_df = pd.DataFrame(
+        [
+            {"instance_id": "a1", "split_group_id": "v1_1", "development_fold": 0, "split_role": "train"},
+            {"instance_id": "a2", "split_group_id": "v1_2", "development_fold": 1, "split_role": "train"},
+            {"instance_id": "b1", "split_group_id": "v1_3", "development_fold": 1, "split_role": "validation"},
+        ]
+    )
+    ov_ok = pd.DataFrame(
+        [
+            {"instance_id": "a1", "overlay_group_id": "og_1", "overlay_development_fold": 0, "split_role": "train"},
+            {"instance_id": "a2", "overlay_group_id": "og_1", "overlay_development_fold": 0, "split_role": "train"},
+            {"instance_id": "b1", "overlay_group_id": "og_2", "overlay_development_fold": 1, "split_role": "validation"},
+        ]
+    )
+    out = apply_grouping_overlay_to_manifest(
+        manifest_df,
+        ov_ok,
+        {"grouping_overlay_version": "2.0.0", "overlay_manifest_sha256": "a" * 64},
+    )
+    assert list(out["overlay_group_id"]) == ["og_1", "og_1", "og_2"]
+    assert list(out["overlay_development_fold"]) == [0, 0, 1]
+    assert list(out["v1_split_group_id"]) == ["v1_1", "v1_2", "v1_3"]
+    assert list(out["v1_development_fold"]) == [0, 1, 1]
+
+    # Missing coverage MUST fail closed
+    with pytest.raises(AssertionError, match="missing coverage"):
+        apply_grouping_overlay_to_manifest(manifest_df, ov_ok.iloc[:2], {"grouping_overlay_version": "2.0.0"})
+
+    # Dev-fold leakage on overlay_group_id MUST fail closed
+    ov_leak = ov_ok.copy()
+    ov_leak.loc[1, "overlay_development_fold"] = 1
+    with pytest.raises(AssertionError, match="leakage"):
+        apply_grouping_overlay_to_manifest(manifest_df, ov_leak, {"grouping_overlay_version": "2.0.0"})
+
+    # Split role mismatch MUST fail closed
+    ov_role = ov_ok.copy()
+    ov_role.loc[0, "split_role"] = "validation"
+    with pytest.raises(AssertionError, match="split_role mismatch"):
+        apply_grouping_overlay_to_manifest(manifest_df, ov_role, {"grouping_overlay_version": "2.0.0"})
+
+
+def test_phase4_overlay_leakage_and_baseline_provenance_fail_closed(tmp_path: Path) -> None:
+    import numpy as np
+    import torch.nn as nn
+
+    from biocase_training.training.mil_runner import (
+        BagTensorSample,
+        MILTrainConfig,
+        build_baseline_oof_audit,
+        run_mil_cross_validation,
+        train_single_fold_mil,
+        validate_baseline_oof_against_eval,
+    )
+
+    class TinyMIL(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lin = nn.Linear(4, 3)
+
+        def forward(self, x, valid_mask=None):
+            pooled = x.mean(dim=1)
+            logits = self.lin(pooled)
+            w = x.new_full((x.shape[0], x.shape[1]), 1.0 / max(1, x.shape[1]))
+            return logits, w
+
+    def make_sample(iid: str, v1_g: str, ov_g: str, ov_f: int, y_idx: int, cohort: str = "xeno-canto") -> BagTensorSample:
+        y = np.zeros(3, dtype=np.float32)
+        y[y_idx] = 1.0
+        return BagTensorSample(
+            instance_id=iid,
+            split_group_id=v1_g,
+            hard_group_id=f"hg_{iid}",
+            session_cluster_id=f"sc_{iid}",
+            split_role="train" if ov_f == 0 else "validation",
+            development_fold=0 if y_idx == 0 else 1,  # intentionally different from overlay fold!
+            source_cohort=cohort,
+            features=np.ones((2, 4), dtype=np.float32) * (0.5 if y_idx == 0 else 1.5),
+            y=y,
+            mask=np.ones(3, dtype=np.float32),
+            weights=np.ones(3, dtype=np.float32),
+            decoded_duration_s=5.0,
+            overlay_group_id=ov_g,
+            overlay_development_fold=ov_f,
+            rw_stream_key="rw_stream:village_weaver:tail=56" if cohort == "rwtrain" else None,
+        )
+
+    cfg = MILTrainConfig(
+        experiment_id="ov_test",
+        epochs=1,
+        batch_size_bags=2,
+        bootstrap_replicates=20,
+        grouping_overlay_version="2.0.0",
+        overlay_manifest_sha256="b" * 64,
+        group_key="overlay_group_id",
+        fold_col="overlay_development_fold",
+        dataset_release_id="rel_1",
+        dataset_manifest_sha256="c" * 64,
+        dataset_schema_version="1.4",
+        policy_versions_and_hashes={"training_label_policy": "d" * 64},
+    )
+
+    # Leakage on overlay_group_id MUST raise even when v1 split_group_id is disjoint
+    tr_leak = [make_sample("t1", "v1_a", "og_shared", 0, 0), make_sample("t2", "v1_b", "og_t", 0, 1)]
+    va_leak = [make_sample("v1", "v1_c", "og_shared", 1, 0)]
+    with pytest.raises(AssertionError, match="overlay_group_id"):
+        train_single_fold_mil(tr_leak, va_leak, TinyMIL, cfg, tmp_path / "leak", held_out_fold=1)
+
+    # Disjoint overlay groups run cleanly and emit overlay metadata + columns
+    samples = [
+        make_sample("s1", "v1_1", "og_0a", 0, 0),
+        make_sample("s2", "v1_2", "og_0b", 0, 1),
+        make_sample("s3", "v1_3", "og_0c", 0, 2, cohort="rwtrain"),
+        make_sample("s4", "v1_4", "og_1a", 1, 0),
+        make_sample("s5", "v1_5", "og_1b", 1, 1),
+        make_sample("s6", "v1_6", "og_1c", 1, 2, cohort="esc50"),
+    ]
+    res = run_mil_cross_validation(samples, TinyMIL, cfg, tmp_path / "cv")
+    assert res["grouping_overlay_version"] == "2.0.0"
+    assert res["overlay_manifest_sha256"] == "b" * 64
+    assert res["group_key"] == "overlay_group_id"
+    assert res["fold_col"] == "overlay_development_fold"
+    assert res["pooled_is_headline_metric"] is False
+    assert res["headline_evaluation_protocol"] == "within_xc_primary_separate_cross_source_v2"
+    oof = pd.read_parquet(res["oof_predictions_path"])
+    assert "overlay_group_id" in oof.columns
+    assert "overlay_development_fold" in oof.columns
+    assert (oof["overlay_group_id"] == oof["split_group_id"]).all()
+
+    # Baseline provenance audit MUST reject mismatched overlay_manifest_sha256
+    base_df = oof[["instance_id", "target_id", "split_group_id", "development_fold", "split_role", "y", "prob"]].copy()
+    base_aud = build_baseline_oof_audit(
+        base_df,
+        baseline_id="within_xc_test",
+        baseline_config={"features": ["x"]},
+        dataset_release_id="rel_1",
+        dataset_manifest_sha256="c" * 64,
+        dataset_schema_version="1.4",
+        policy_versions_and_hashes={"training_label_policy": "d" * 64},
+        grouping_overlay_version="2.0.0",
+        overlay_manifest_sha256="f" * 64,  # mismatch!
+    )
+    with pytest.raises(ValueError, match="overlay_manifest_sha256 mismatch"):
+        validate_baseline_oof_against_eval(
+            oof,
+            base_df,
+            baseline_audit=base_aud,
+            expected_dataset_manifest_sha256="c" * 64,
+            expected_dataset_release_id="rel_1",
+            expected_dataset_schema_version="1.4",
+            expected_policy_hashes={"training_label_policy": "d" * 64},
+            expected_overlay_manifest_sha256="b" * 64,
+            expected_grouping_overlay_version="2.0.0",
+        )
+
+
+def test_xc_primary_teacher_selection_never_promotes_on_failed_xc_shortcut_or_support(tmp_path: Path) -> None:
+    from biocase_training.labels.policy import PolicyMetadata, SelectionPolicy, ShortcutGateConfig, MinimumSupportConfig
+    from biocase_training.training.teacher_pipeline import select_research_teacher
+
+    sel_pol = SelectionPolicy(
+        metadata=PolicyMetadata(
+            version="2.0.0",
+            owner_approved=False,
+            rationale="test",
+            source_release_id="run_test",
+            dataset_schema_version="1.4",
+        ),
+        development_protocol="option_a_five_fold_combined_train_validation",
+        primary_metric="within_xc_macro_average_precision",
+        threshold_source="xeno-canto_oof_only",
+        pooled_is_headline_metric=False,
+        grouping_overlay_version="2.0.0",
+        shortcut_gate=ShortcutGateConfig(
+            baseline="within_xc_all_non_species_shortcuts",
+            practical_delta_macro_ap=0.02,
+            require_paired_ci_lower_bound_above_margin=True,
+        ),
+        minimum_support=MinimumSupportConfig(
+            per_target_per_fold_positive_groups=3,
+            per_target_per_fold_negative_groups=10,
+            per_target_per_cohort_both_classes=50,
+        ),
+        finalist_seeds=1,
+        threshold_method="max_f1",
+        calibration_method="none",
+        tie_breaking_rules=["smaller_model"],
+    )
+    cand = {
+        "experiment_id": "cand_fail_xc",
+        "model_family": "crnn_mil",
+        "architecture": "crnn_mil",
+        "model_config": {"a": 1},
+        "macro_average_precision": 0.99,  # pooled looks high!
+        "within_xc_macro_average_precision": 0.61,
+        "shortcut_comparison": {"status": "ok", "delta_ci_low": 0.15, "delta_macro_ap_mean": 0.20},  # pooled passes
+        "within_cohort_shortcut_comparison": {
+            "status": "ok",
+            "passed": False,
+            "paired_comparison": {"status": "ok", "delta_ci_low": -0.02, "delta_macro_ap_mean": 0.01},  # XC FAILS!
+        },
+        "folds": [0, 1],
+        "support_summary": {
+            "per_target_per_fold": [
+                {"target_id": t, "development_fold": f, "positive_groups": 5, "negative_groups": 20}
+                for t in ("common_bulbul", "red_billed_quelea", "village_weaver")
+                for f in (0, 1)
+            ],
+            "per_target_per_cohort": [
+                {"target_id": "common_bulbul", "source_cohort": "xeno-canto", "positive_groups": 100, "negative_groups": 100},
+                {"target_id": "village_weaver", "source_cohort": "xeno-canto", "positive_groups": 80, "negative_groups": 100},
+                {"target_id": "red_billed_quelea", "source_cohort": "xeno-canto", "positive_groups": 41, "negative_groups": 100},
+            ],
+        },
+        "checkpoint_hashes": {"fold_0": "a" * 64},
+        "checkpoint_artifacts": {},
+    }
+    res = select_research_teacher([cand], sel_pol, tmp_path / "sel")
+    assert res["status"] == "no_qualified_teacher"
+    assert res["selected_teacher"] is None
+    reasons = res["candidates"][0]["disqualification_reasons"]
+    assert any("shortcut_gate:" in r for r in reasons)
+    assert any("insufficient_cohort_support:red_billed_quelea:xeno-canto" in r for r in reasons)
+    assert res["candidates"][0]["pooled_is_headline_metric"] is False
+
+
+def test_policy_v2_schema_validation_enforces_xc_primary_and_overlay_guards() -> None:
+    from biocase_training.labels.policy import (
+        BootstrapConfig,
+        DevelopmentCVPolicy,
+        MinimumSupportConfig,
+        PolicyMetadata,
+        SelectionPolicy,
+        ShortcutGateConfig,
+    )
+
+    meta_ok = PolicyMetadata(
+        version="2.0.0",
+        owner_approved=True,
+        approved_by="test",
+        approval_date="2026-12-23",
+        rationale="test",
+        source_release_id="run_test",
+        dataset_schema_version="1.4",
+    )
+
+    # Valid v2 overlay CV policy
+    cv_ok = DevelopmentCVPolicy(
+        metadata=meta_ok,
+        protocol="option_a_five_fold_combined_train_validation",
+        use_frozen_stage6_folds=False,
+        group_key="overlay_group_id",
+        fold_col="overlay_development_fold",
+        grouping_overlay_version="2.0.0",
+        overlay_manifest_sha256="a" * 64,
+        xc_grouping_mode="recordist_and_session",
+        validation_role_is_untouched_holdout=False,
+        minimum_positive_groups_per_target_fold=3,
+        minimum_negative_groups_per_target_fold=20,
+        minimum_positive_hours_per_target_fold=0.05,
+        minimum_negative_hours_per_target_fold=0.5,
+    )
+    assert cv_ok.unresolved_decisions() == []
+
+    # Invalid overlay policy (bad sha)
+    cv_bad = cv_ok.model_copy(update={"overlay_manifest_sha256": "not-a-sha"})
+    assert any("overlay_manifest_sha256" in i for i in cv_bad.unresolved_decisions())
+
+    # Invalid XC-primary selection policy missing XC-only threshold source & pooled demotion
+    sel_bad = SelectionPolicy(
+        metadata=meta_ok,
+        development_protocol="option_a_five_fold_combined_train_validation",
+        primary_metric="within_xc_macro_average_precision",
+        bootstrap=BootstrapConfig(cluster_key="overlay_group_id"),
+        shortcut_gate=ShortcutGateConfig(baseline="metadata_plus_duration", practical_delta_macro_ap=0.02),
+        minimum_support=MinimumSupportConfig(
+            per_target_per_fold_positive_groups=3,
+            per_target_per_fold_negative_groups=20,
+            per_target_per_cohort_both_classes=50,
+        ),
+        finalist_seeds=3,
+        threshold_method="max_f1",
+        calibration_method="none",
+        tie_breaking_rules=["smaller_model"],
+    )
+    issues = sel_bad.unresolved_decisions()
+    assert any("threshold_source" in i for i in issues)
+    assert any("pooled_is_headline_metric" in i for i in issues)
+    assert any("XC-only shortcut_gate.baseline" in i for i in issues)

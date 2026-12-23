@@ -163,11 +163,22 @@ def select_research_teacher(
     evaluations: list[dict[str, Any]] = []
     qualified: list[dict[str, Any]] = []
 
+    use_xc_primary = str(selection_policy.primary_metric) == "within_xc_macro_average_precision"
     for c in candidates:
         name = str(c.get("experiment_id", "unknown"))
-        macro_ap = c.get("macro_average_precision")
+        pooled_macro_ap = c.get("macro_average_precision")
+        xc_headline = c.get("primary_within_xc_headline") if isinstance(c.get("primary_within_xc_headline"), dict) else {}
+        xc_macro_ap = c.get("within_xc_macro_average_precision")
+        if xc_macro_ap is None and xc_headline.get("primary_xc_macro_ap") is not None:
+            xc_macro_ap = xc_headline.get("primary_xc_macro_ap")
+        macro_ap = xc_macro_ap if use_xc_primary else pooled_macro_ap
         n_seeds = int(c.get("n_seeds", 1))
-        paired = c.get("shortcut_comparison", {})
+        within_for_gate = c.get("within_cohort_shortcut_comparison")
+        paired = (
+            within_for_gate.get("paired_comparison", {})
+            if use_xc_primary and isinstance(within_for_gate, dict)
+            else c.get("shortcut_comparison", {})
+        )
         gate = evaluate_shortcut_gate(
             paired,
             practical_delta_macro_ap=margin,
@@ -175,7 +186,9 @@ def select_research_teacher(
         )
         reasons: list[str] = []
         if macro_ap is None:
-            reasons.append("missing_macro_average_precision")
+            reasons.append(
+                "missing_within_xc_macro_average_precision" if use_xc_primary else "missing_macro_average_precision"
+            )
         if not gate.get("passed", False):
             reasons.append(f"shortcut_gate:{gate.get('status')}")
         if n_seeds < min_seeds:
@@ -403,7 +416,16 @@ def select_research_teacher(
             "augmentation_config": c.get("augmentation_config"),
             "support_summary": support if isinstance(support, dict) else {},
             "within_cohort_shortcut_comparison": c.get("within_cohort_shortcut_comparison"),
+            "primary_metric_name": str(selection_policy.primary_metric),
             "macro_average_precision": macro_ap,
+            "within_xc_macro_average_precision": xc_macro_ap,
+            "pooled_macro_average_precision": pooled_macro_ap,
+            "pooled_is_headline_metric": False,
+            "cross_source_rwandan_recall": xc_headline.get("rw_recall_by_target"),
+            "cross_source_esc50_fpr": xc_headline.get("esc50_fpr_by_target"),
+            "cross_source_esc50_fp_per_hour": xc_headline.get("esc50_fp_per_hour_by_target"),
+            "grouping_overlay_version": c.get("grouping_overlay_version"),
+            "overlay_manifest_sha256": c.get("overlay_manifest_sha256"),
             "n_seeds": n_seeds,
             "model_size_params": int(c.get("model_size_params", 0)),
             "shortcut_gate": gate,
@@ -436,6 +458,8 @@ def select_research_teacher(
         "candidate_sources": list(candidate_sources) if candidate_sources else [],
         "selection_criteria": {
             "primary_metric": selection_policy.primary_metric,
+            "threshold_source": getattr(selection_policy, "threshold_source", None),
+            "pooled_is_headline_metric": False,
             "practical_delta_macro_ap": margin,
             "require_paired_ci_lower_above_margin": req_ci,
             "finalist_seeds_required": min_seeds,

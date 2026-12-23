@@ -106,6 +106,25 @@ class BagTensorSample:
     raw_windows: np.ndarray | None = None  # optional [N_windows, N_samples] for train-only waveform aug
     sample_rate_hz: int | None = None
     feature_cfg_for_aug: Any | None = None
+    overlay_group_id: str | None = None
+    overlay_development_fold: int | None = None
+    rw_stream_key: str | None = None
+
+
+def _sample_group_id(b: BagTensorSample, group_key: str) -> str:
+    if group_key == "overlay_group_id":
+        if not b.overlay_group_id:
+            raise ValueError(f"BagTensorSample '{b.instance_id}' is missing required 'overlay_group_id'.")
+        return str(b.overlay_group_id)
+    return str(b.split_group_id)
+
+
+def _sample_fold(b: BagTensorSample, fold_col: str) -> int:
+    if fold_col == "overlay_development_fold":
+        if b.overlay_development_fold is None:
+            raise ValueError(f"BagTensorSample '{b.instance_id}' is missing required 'overlay_development_fold'.")
+        return int(b.overlay_development_fold)
+    return int(b.development_fold)
 
 
 @dataclass(frozen=True)
@@ -140,6 +159,10 @@ class MILTrainConfig:
     source_teacher_oof_sha256: str | None = None
     training_windows_per_bag: int | None = None
     device: str = "auto"
+    grouping_overlay_version: str | None = None
+    overlay_manifest_sha256: str | None = None
+    group_key: str = "split_group_id"
+    fold_col: str = "development_fold"
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -188,12 +211,36 @@ def validate_baseline_before_training(samples: list[BagTensorSample], cfg: MILTr
         if audit is not None:
             raise ValueError("Baseline audit supplied without predictions.")
         return
-    rows = [{"instance_id": b.instance_id, "target_id": tid, "split_group_id": b.split_group_id,
-             "development_fold": b.development_fold, "split_role": b.split_role, "y": int(b.y[c])}
-            for b in samples for c, tid in enumerate(cfg.target_ids) if b.mask[c] > 0]
-    validate_baseline_oof_against_eval(pd.DataFrame(rows), baseline, audit,
-        cfg.dataset_manifest_sha256, cfg.dataset_release_id, cfg.dataset_schema_version,
-        dict(cfg.policy_versions_and_hashes))
+    rows = []
+    for b in samples:
+        gid = _sample_group_id(b, cfg.group_key)
+        fld = _sample_fold(b, cfg.fold_col)
+        for c, tid in enumerate(cfg.target_ids):
+            if b.mask[c] > 0:
+                rec = {
+                    "instance_id": b.instance_id,
+                    "target_id": tid,
+                    "split_group_id": gid,
+                    "development_fold": fld,
+                    "split_role": b.split_role,
+                    "y": int(b.y[c]),
+                }
+                if cfg.group_key == "overlay_group_id":
+                    rec["overlay_group_id"] = gid
+                if cfg.fold_col == "overlay_development_fold":
+                    rec["overlay_development_fold"] = fld
+                rows.append(rec)
+    validate_baseline_oof_against_eval(
+        pd.DataFrame(rows),
+        baseline,
+        audit,
+        cfg.dataset_manifest_sha256,
+        cfg.dataset_release_id,
+        cfg.dataset_schema_version,
+        dict(cfg.policy_versions_and_hashes),
+        expected_overlay_manifest_sha256=cfg.overlay_manifest_sha256,
+        expected_grouping_overlay_version=cfg.grouping_overlay_version,
+    )
 
 
 def _collate_bags(
@@ -379,27 +426,36 @@ def _split_inner_group_validation(
     train_samples: list[BagTensorSample],
     val_fraction: float,
     seed: int,
+    group_key: str = "split_group_id",
 ) -> tuple[list[BagTensorSample], list[BagTensorSample]]:
-    """Split training-fold samples into disjoint (inner_train, inner_val) by split_group_id ONLY."""
-    groups = sorted({str(b.split_group_id) for b in train_samples})
+    """Split training-fold samples into disjoint (inner_train, inner_val) by effective group_key."""
+    groups = sorted({_sample_group_id(b, group_key) for b in train_samples})
     if len(groups) < 2:
-        raise ValueError("Need >= 2 split_group_id values inside train fold for inner_group_val selection.")
+        raise ValueError(f"Need >= 2 {group_key} values inside train fold for inner_group_val selection.")
     rng = np.random.default_rng(int(seed))
     perm = rng.permutation(len(groups))
     n_val = max(1, min(len(groups) - 1, int(round(len(groups) * float(val_fraction)))))
     val_g = {groups[int(i)] for i in perm[:n_val]}
-    inner_tr = [b for b in train_samples if str(b.split_group_id) not in val_g]
-    inner_va = [b for b in train_samples if str(b.split_group_id) in val_g]
-    # Guard against hard_group_id / session_cluster_id leakage inside the inner split
-    for attr in ("hard_group_id", "session_cluster_id"):
-        ov = {str(getattr(b, attr)) for b in inner_tr} & {str(getattr(b, attr)) for b in inner_va}
+    inner_tr = [b for b in train_samples if _sample_group_id(b, group_key) not in val_g]
+    inner_va = [b for b in train_samples if _sample_group_id(b, group_key) in val_g]
+    # Guard against hard_group_id / session_cluster_id / overlay_group_id leakage inside the inner split
+    guard_attrs = ["hard_group_id", "session_cluster_id"]
+    if group_key == "overlay_group_id":
+        guard_attrs.append("overlay_group_id")
+    for attr in guard_attrs:
+        ov = {str(getattr(b, attr)) for b in inner_tr if getattr(b, attr) is not None} & {
+            str(getattr(b, attr)) for b in inner_va if getattr(b, attr) is not None
+        }
         if ov:
-            # Pull overlapping clusters together into inner_va (or inner_tr if inner_va would become all)
-            move_ids = {str(b.split_group_id) for b in inner_tr if str(getattr(b, attr)) in ov}
-            cand_tr = [b for b in inner_tr if str(b.split_group_id) not in move_ids]
+            move_ids = {_sample_group_id(b, group_key) for b in inner_tr if str(getattr(b, attr)) in ov}
+            cand_tr = [b for b in inner_tr if _sample_group_id(b, group_key) not in move_ids]
             if cand_tr:
                 inner_tr = cand_tr
-                inner_va = [b for b in train_samples if str(b.split_group_id) not in {str(x.split_group_id) for x in inner_tr}]
+                inner_va = [
+                    b
+                    for b in train_samples
+                    if _sample_group_id(b, group_key) not in {_sample_group_id(x, group_key) for x in inner_tr}
+                ]
             else:
                 raise ValueError(f"Inner validation split cannot separate '{attr}' inside training fold.")
     return inner_tr, inner_va
@@ -437,8 +493,13 @@ def train_single_fold_mil(
     # Strict leakage & locked_test protection BEFORE training
     assert_locked_test_excluded(pd.Series([b.split_role for b in train_samples]), f"train_fold_{held_out_fold}")
     assert_locked_test_excluded(pd.Series([b.split_role for b in val_samples]), f"val_fold_{held_out_fold}")
-    for attr in ("split_group_id", "hard_group_id", "session_cluster_id"):
-        ov = {str(getattr(b, attr)) for b in train_samples} & {str(getattr(b, attr)) for b in val_samples}
+    leak_attrs = ["split_group_id", "hard_group_id", "session_cluster_id"]
+    if cfg.group_key == "overlay_group_id":
+        leak_attrs.append("overlay_group_id")
+    for attr in leak_attrs:
+        ov = {str(getattr(b, attr)) for b in train_samples if getattr(b, attr) is not None} & {
+            str(getattr(b, attr)) for b in val_samples if getattr(b, attr) is not None
+        }
         if ov:
             raise AssertionError(f"Fold {held_out_fold} group leakage on '{attr}': {len(ov)} shared group(s).")
 
@@ -453,6 +514,7 @@ def train_single_fold_mil(
             train_samples,
             val_fraction=float(cfg.inner_val_fraction),
             seed=int(cfg.seed) + 101 * int(held_out_fold),
+            group_key=cfg.group_key,
         )
     else:
         fit_samples = list(train_samples)
@@ -511,6 +573,10 @@ def train_single_fold_mil(
             "dataset_release_id": cfg.dataset_release_id,
             "dataset_manifest_sha256": cfg.dataset_manifest_sha256,
             "dataset_schema_version": cfg.dataset_schema_version,
+            "grouping_overlay_version": cfg.grouping_overlay_version,
+            "overlay_manifest_sha256": cfg.overlay_manifest_sha256,
+            "group_key": cfg.group_key,
+            "fold_col": cfg.fold_col,
             "policy_versions_and_hashes": dict(cfg.policy_versions_and_hashes),
             "preprocessing_config": dict(cfg.preprocessing_config),
             "model_config": dict(cfg.model_config),
@@ -563,10 +629,10 @@ def train_single_fold_mil(
                 f"Resume checkpoint {ckpt_dir / 'latest.json'} is missing best_model.pt; cannot guarantee best-state restoration."
             )
 
-    # Index fit_samples ONLY by split_group_id for group-level epoch shuffling
+    # Index fit_samples ONLY by effective group_key for group-level epoch shuffling
     by_group: dict[str, list[BagTensorSample]] = {}
     for b in fit_samples:
-        by_group.setdefault(b.split_group_id, []).append(b)
+        by_group.setdefault(_sample_group_id(b, cfg.group_key), []).append(b)
     all_groups = list(by_group.keys())
 
     bs = max(1, int(cfg.batch_size_bags))
@@ -685,9 +751,13 @@ def train_single_fold_mil(
                 "preprocessing_config": dict(cfg.preprocessing_config),
                 "source_teacher_oof_sha256": cfg.source_teacher_oof_sha256,
                 "held_out_fold": int(held_out_fold),
-                "train_split_groups": sorted({str(b.split_group_id) for b in train_samples}),
-                "val_split_groups": sorted({str(b.split_group_id) for b in val_samples}),
-                "inner_val_split_groups": sorted({str(b.split_group_id) for b in inner_val_samples}),
+                "group_key": cfg.group_key,
+                "fold_col": cfg.fold_col,
+                "grouping_overlay_version": cfg.grouping_overlay_version,
+                "overlay_manifest_sha256": cfg.overlay_manifest_sha256,
+                "train_split_groups": sorted({_sample_group_id(b, cfg.group_key) for b in train_samples}),
+                "val_split_groups": sorted({_sample_group_id(b, cfg.group_key) for b in val_samples}),
+                "inner_val_split_groups": sorted({_sample_group_id(b, cfg.group_key) for b in inner_val_samples}),
                 "checkpoint_selection_mode": sel_mode,
                 "outer_val_used_for_selection": False,
                 "best_val_ap": best_val_ap,
@@ -705,24 +775,30 @@ def train_single_fold_mil(
     win_rows: list[dict[str, Any]] = []
     window_preds_available = True
     for idx, b in enumerate(val_samples):
+        eff_gid = _sample_group_id(b, cfg.group_key)
         for c, tid in enumerate(cfg.target_ids):
             if float(b.mask[c]) <= 0.0:
                 continue
-            oof_rows.append(
-                {
-                    "instance_id": b.instance_id,
-                    "split_group_id": b.split_group_id,
-                    "development_fold": int(held_out_fold),
-                    "split_role": b.split_role,
-                    "source_cohort": b.source_cohort,
-                    "target_id": tid,
-                    "y": int(b.y[c]),
-                    "prob": float(val_probs[idx, c]),
-                    "decoded_duration_s": float(b.decoded_duration_s),
-                    "possible_overlap_cross_split": bool(b.possible_overlap_cross_split),
-                    "n_windows": int(b.features.shape[0]),
-                }
-            )
+            row_o: dict[str, Any] = {
+                "instance_id": b.instance_id,
+                "split_group_id": eff_gid,
+                "development_fold": int(held_out_fold),
+                "split_role": b.split_role,
+                "source_cohort": b.source_cohort,
+                "target_id": tid,
+                "y": int(b.y[c]),
+                "prob": float(val_probs[idx, c]),
+                "decoded_duration_s": float(b.decoded_duration_s),
+                "possible_overlap_cross_split": bool(b.possible_overlap_cross_split),
+                "n_windows": int(b.features.shape[0]),
+            }
+            if cfg.group_key == "overlay_group_id":
+                row_o["overlay_group_id"] = eff_gid
+            if cfg.fold_col == "overlay_development_fold":
+                row_o["overlay_development_fold"] = int(held_out_fold)
+            if b.rw_stream_key is not None:
+                row_o["rw_stream_key"] = str(b.rw_stream_key)
+            oof_rows.append(row_o)
         wp = val_win_probs[idx]
         if wp is None:
             window_preds_available = False
@@ -771,7 +847,7 @@ def train_single_fold_mil(
         "oof_rows": oof_rows,
         "window_rows": win_rows,
         "pooling_diagnostics": pool_diag,
-        "train_split_groups": sorted({b.split_group_id for b in train_samples}),
+        "train_split_groups": sorted({_sample_group_id(b, cfg.group_key) for b in train_samples}),
         "data_manifest_hash": data_hash,
         "latest_checkpoint_json": str(ckpt_dir / "latest.json"),
     }
@@ -785,6 +861,8 @@ def validate_baseline_oof_against_eval(
     expected_dataset_release_id: str | None = None,
     expected_dataset_schema_version: str | None = None,
     expected_policy_hashes: dict[str, Any] | None = None,
+    expected_overlay_manifest_sha256: str | None = None,
+    expected_grouping_overlay_version: str | None = None,
 ) -> pd.DataFrame:
     """Strictly validate baseline OOF predictions and enforce exact 100% coverage against model OOF rows."""
     required = {
@@ -823,6 +901,18 @@ def validate_baseline_oof_against_eval(
             raise ValueError(f"Baseline OOF audit missing {key}.")
     if baseline_audit.get("policy_versions_and_hashes") != expected_policy_hashes:
         raise ValueError("Baseline OOF policy hashes do not match the active approved policy set.")
+    if expected_overlay_manifest_sha256 is not None:
+        actual_ov_sha = str(baseline_audit.get("overlay_manifest_sha256") or "")
+        if actual_ov_sha != str(expected_overlay_manifest_sha256):
+            raise ValueError(
+                f"Baseline OOF overlay_manifest_sha256 mismatch: audit={actual_ov_sha!r}, expected={expected_overlay_manifest_sha256!r}."
+            )
+    if expected_grouping_overlay_version is not None:
+        actual_ov_ver = str(baseline_audit.get("grouping_overlay_version") or "")
+        if actual_ov_ver != str(expected_grouping_overlay_version):
+            raise ValueError(
+                f"Baseline OOF grouping_overlay_version mismatch: audit={actual_ov_ver!r}, expected={expected_grouping_overlay_version!r}."
+            )
     baseline_id = str(baseline_audit.get("baseline_id") or "")
     baseline_config = baseline_audit.get("baseline_config")
     baseline_config_sha = str(baseline_audit.get("baseline_config_sha256") or "")
@@ -952,6 +1042,10 @@ def build_baseline_oof_audit(
     dataset_schema_version: str,
     policy_versions_and_hashes: dict[str, Any],
     oof_predictions_sha256: str | None = None,
+    grouping_overlay_version: str | None = None,
+    overlay_manifest_sha256: str | None = None,
+    group_key: str | None = None,
+    fold_col: str | None = None,
 ) -> dict[str, Any]:
     """Create the content-bound provenance record required before baseline OOF comparisons."""
     required = {
@@ -1014,6 +1108,14 @@ def build_baseline_oof_audit(
     }
     if oof_predictions_sha256 is not None:
         record["oof_predictions_sha256"] = oof_predictions_sha256
+    if grouping_overlay_version is not None:
+        record["grouping_overlay_version"] = str(grouping_overlay_version)
+    if overlay_manifest_sha256 is not None:
+        record["overlay_manifest_sha256"] = str(overlay_manifest_sha256)
+    if group_key is not None:
+        record["group_key"] = str(group_key)
+    if fold_col is not None:
+        record["fold_col"] = str(fold_col)
     return record
 
 
@@ -1035,9 +1137,9 @@ def run_mil_cross_validation(
     assert_locked_test_excluded(pd.Series([b.split_role for b in all_samples]), "run_mil_cross_validation")
 
     validate_baseline_before_training(all_samples, cfg, baseline_oof_df, baseline_audit)
-    folds = sorted({int(b.development_fold) for b in all_samples if int(b.development_fold) >= 0})
+    folds = sorted({_sample_fold(b, cfg.fold_col) for b in all_samples if _sample_fold(b, cfg.fold_col) >= 0})
     if len(folds) < 2:
-        raise ValueError(f"Need >= 2 frozen development folds for CV; found {folds}.")
+        raise ValueError(f"Need >= 2 frozen development folds for CV; found {folds} (fold_col={cfg.fold_col}).")
 
     oof_rows: list[dict[str, Any]] = []
     win_rows: list[dict[str, Any]] = []
@@ -1051,8 +1153,8 @@ def run_mil_cross_validation(
         if train_samples_override_by_fold is not None and f in train_samples_override_by_fold:
             tr = list(train_samples_override_by_fold[f])
         else:
-            tr = [b for b in all_samples if int(b.development_fold) != f]
-        va = [b for b in all_samples if int(b.development_fold) == f]
+            tr = [b for b in all_samples if _sample_fold(b, cfg.fold_col) != f]
+        va = [b for b in all_samples if _sample_fold(b, cfg.fold_col) == f]
         res = train_single_fold_mil(tr, va, model_factory, cfg, output_dir, held_out_fold=f, resume=resume)
         oof_rows.extend(res["oof_rows"])
         win_rows.extend(res["window_rows"])
@@ -1151,6 +1253,8 @@ def run_mil_cross_validation(
             expected_dataset_release_id=cfg.dataset_release_id,
             expected_dataset_schema_version=cfg.dataset_schema_version,
             expected_policy_hashes=dict(cfg.policy_versions_and_hashes),
+            expected_overlay_manifest_sha256=cfg.overlay_manifest_sha256,
+            expected_grouping_overlay_version=cfg.grouping_overlay_version,
         )
         shortcut_comp = paired_cluster_bootstrap_delta_ap(
             merged,
@@ -1183,6 +1287,7 @@ def run_mil_cross_validation(
             threshold_method=str(cfg.threshold_method),
             fold_col="development_fold",
             cluster_col="split_group_id",
+            rw_stream_col="rw_stream_key" if "rw_stream_key" in oof_df.columns else None,
             bootstrap_replicates=cfg.bootstrap_replicates,
             seed=cfg.seed,
         )
@@ -1206,6 +1311,10 @@ def run_mil_cross_validation(
         "primary_within_xc_headline": xc_primary_headline,
         "xc_primary_and_cross_source": xc_primary_eval,
         "pooled_is_headline_metric": False,
+        "grouping_overlay_version": cfg.grouping_overlay_version,
+        "overlay_manifest_sha256": cfg.overlay_manifest_sha256,
+        "group_key": cfg.group_key,
+        "fold_col": cfg.fold_col,
         "dataset_release_id": cfg.dataset_release_id,
         "dataset_manifest_sha256": cfg.dataset_manifest_sha256,
         "dataset_schema_version": cfg.dataset_schema_version,
@@ -1338,7 +1447,25 @@ def run_multi_seed_mil_cv(
         oof_dfs.append(pd.read_parquet(s_res["oof_predictions_path"]))
 
     # Ensemble/mean OOF probability across seeds strictly on aligned keys
-    key_cols = ["instance_id", "split_group_id", "development_fold", "split_role", "source_cohort", "target_id", "y", "decoded_duration_s", "possible_overlap_cross_split", "n_windows"]
+    key_cols = [
+        c
+        for c in (
+            "instance_id",
+            "split_group_id",
+            "development_fold",
+            "overlay_group_id",
+            "overlay_development_fold",
+            "rw_stream_key",
+            "split_role",
+            "source_cohort",
+            "target_id",
+            "y",
+            "decoded_duration_s",
+            "possible_overlap_cross_split",
+            "n_windows",
+        )
+        if all(c in df.columns for df in oof_dfs)
+    ]
     cat_df = pd.concat(oof_dfs, ignore_index=True)
     agg_oof = cat_df.groupby(key_cols, as_index=False, sort=True)["prob"].mean()
     agg_oof_path = output_dir / "oof_predictions.parquet"
@@ -1393,6 +1520,8 @@ def run_multi_seed_mil_cv(
             expected_dataset_release_id=base_cfg.dataset_release_id,
             expected_dataset_schema_version=base_cfg.dataset_schema_version,
             expected_policy_hashes=dict(base_cfg.policy_versions_and_hashes),
+            expected_overlay_manifest_sha256=base_cfg.overlay_manifest_sha256,
+            expected_grouping_overlay_version=base_cfg.grouping_overlay_version,
         )
         shortcut_comp = paired_cluster_bootstrap_delta_ap(
             merged,
@@ -1425,6 +1554,7 @@ def run_multi_seed_mil_cv(
             threshold_method=str(base_cfg.threshold_method),
             fold_col="development_fold",
             cluster_col="split_group_id",
+            rw_stream_col="rw_stream_key" if "rw_stream_key" in agg_oof.columns else None,
             bootstrap_replicates=base_cfg.bootstrap_replicates,
             seed=clean_seeds[0],
         )
@@ -1442,6 +1572,10 @@ def run_multi_seed_mil_cv(
         "primary_within_xc_headline": ms_xc_primary_headline,
         "xc_primary_and_cross_source": ms_xc_primary_eval,
         "pooled_is_headline_metric": False,
+        "grouping_overlay_version": base_cfg.grouping_overlay_version,
+        "overlay_manifest_sha256": base_cfg.overlay_manifest_sha256,
+        "group_key": base_cfg.group_key,
+        "fold_col": base_cfg.fold_col,
         "cohort_metrics": compute_cohort_metrics(agg_oof, prob_col="prob"),
         "cross_target_diagnostics": cross_target_diagnostics(agg_oof),
         "seed_summaries": seed_results,
@@ -1466,7 +1600,7 @@ def run_multi_seed_mil_cv(
         "preprocessing_config": dict(base_cfg.preprocessing_config),
         "model_config": dict(base_cfg.model_config),
         "data_loading_report": data_loading_report,
-        "folds": sorted({int(b.development_fold) for b in all_samples if int(b.development_fold) >= 0}),
+        "folds": sorted({_sample_fold(b, base_cfg.fold_col) for b in all_samples if _sample_fold(b, base_cfg.fold_col) >= 0}),
         "oof_predictions_path": str(agg_oof_path),
     }
     atomic_write_json(output_dir / "cv_summary.json", summary)

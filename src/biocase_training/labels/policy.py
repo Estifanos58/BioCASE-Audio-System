@@ -36,6 +36,20 @@ ALLOWED_DISQUALIFYING_OUTCOMES = frozenset(
     }
 )
 ALLOWED_ROLE_FILTERS = frozenset({"train_split", "val_split", "eval_only", "development_all"})
+ALLOWED_PRIMARY_METRICS = frozenset({"macro_average_precision", "within_xc_macro_average_precision"})
+ALLOWED_GROUP_KEYS = frozenset({"split_group_id", "overlay_group_id"})
+ALLOWED_FOLD_COLS = frozenset({"development_fold", "overlay_development_fold"})
+ALLOWED_THRESHOLD_SOURCES = frozenset({"xeno-canto_oof_only"})
+ALLOWED_SHORTCUT_BASELINES = frozenset(
+    {
+        "metadata_plus_duration",
+        "within_xc_metadata_plus_duration",
+        "within_xc_low_activity_ltas",
+        "within_xc_all_non_species_shortcuts",
+    }
+)
+ALLOWED_TRAINING_COHORT_SCOPES = frozenset({"all_permitted_with_rw_domain_disclosed", "xeno_canto_only"})
+ALLOWED_XC_GROUPING_MODES = frozenset({"recordist_and_session", "session_iso_only"})
 
 
 def is_unknown_recording_provenance(
@@ -145,6 +159,7 @@ class TrainingLabelPolicy(BaseModel):
     cross_target_policy_path: str | None = None
     allow_silver_window_loss: bool = False
     allow_human_localized_window_loss: bool = False
+    training_cohort_scope: str | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -264,6 +279,11 @@ class TrainingLabelPolicy(BaseModel):
                 "allow_human_localized_window_loss=true is not implemented on the primary recording-level pipeline; "
                 "requires a separately validated, leakage-safe human-localized window training path"
             )
+        if self.training_cohort_scope is not None and self.training_cohort_scope not in ALLOWED_TRAINING_COHORT_SCOPES:
+            issues.append(
+                f"training_cohort_scope={self.training_cohort_scope!r} is unsupported "
+                f"(allowed={sorted(ALLOWED_TRAINING_COHORT_SCOPES)})"
+            )
         return issues
 
 
@@ -305,11 +325,19 @@ class DevelopmentCVPolicy(BaseModel):
     protocol: str | None = None  # "option_a_five_fold_combined_train_validation" | "option_b_train_only_fixed_val"
     use_frozen_stage6_folds: bool = True
     group_key: str = "split_group_id"
+    fold_col: str = "development_fold"
+    grouping_overlay_path: str | None = None
+    grouping_overlay_version: str | None = None
+    overlay_manifest_sha256: str | None = None
+    xc_grouping_mode: str | None = None
+    v1_locked_test_contaminated: bool = False
     validation_role_is_untouched_holdout: bool | None = None
     allow_validation_role_in_augmentation_pool: bool = False
     fold_specific_augmentation_required: bool = True
     minimum_positive_groups_per_target_fold: int | None = None
     minimum_negative_groups_per_target_fold: int | None = None
+    minimum_within_xc_positive_groups_per_target_fold: int | None = None
+    minimum_within_xc_negative_groups_per_target_fold: int | None = None
     minimum_positive_hours_per_target_fold: float | None = None
     minimum_negative_hours_per_target_fold: float | None = None
 
@@ -320,10 +348,39 @@ class DevelopmentCVPolicy(BaseModel):
             "option_b_train_only_fixed_val",
         ):
             issues.append("protocol must be set to Option A or Option B")
-        if not self.use_frozen_stage6_folds:
-            issues.append("use_frozen_stage6_folds must be true (do not reshuffle Dataset v1)")
-        if self.group_key != "split_group_id":
-            issues.append("group_key must be 'split_group_id' for the frozen Stage 6 grouping")
+        if self.group_key not in ALLOWED_GROUP_KEYS:
+            issues.append(f"group_key must be one of {sorted(ALLOWED_GROUP_KEYS)}; got {self.group_key!r}")
+        if self.fold_col not in ALLOWED_FOLD_COLS:
+            issues.append(f"fold_col must be one of {sorted(ALLOWED_FOLD_COLS)}; got {self.fold_col!r}")
+        using_overlay = bool(
+            self.grouping_overlay_version
+            or self.overlay_manifest_sha256
+            or self.grouping_overlay_path
+            or self.group_key == "overlay_group_id"
+            or self.fold_col == "overlay_development_fold"
+        )
+        if using_overlay:
+            if self.group_key != "overlay_group_id":
+                issues.append("grouping overlay policy must set group_key='overlay_group_id'")
+            if self.fold_col != "overlay_development_fold":
+                issues.append("grouping overlay policy must set fold_col='overlay_development_fold'")
+            if not self.grouping_overlay_version:
+                issues.append("grouping_overlay_version must be set when using a grouping overlay")
+            if (
+                not self.overlay_manifest_sha256
+                or len(str(self.overlay_manifest_sha256)) != 64
+                or any(ch not in "0123456789abcdefABCDEF" for ch in str(self.overlay_manifest_sha256))
+            ):
+                issues.append("overlay_manifest_sha256 must be a valid 64-hex SHA-256 digest when using a grouping overlay")
+            if self.xc_grouping_mode is not None and self.xc_grouping_mode not in ALLOWED_XC_GROUPING_MODES:
+                issues.append(
+                    f"xc_grouping_mode={self.xc_grouping_mode!r} unsupported (allowed={sorted(ALLOWED_XC_GROUPING_MODES)})"
+                )
+        else:
+            if not self.use_frozen_stage6_folds:
+                issues.append("use_frozen_stage6_folds must be true (do not reshuffle Dataset v1 without a versioned grouping overlay)")
+            if self.group_key != "split_group_id":
+                issues.append("group_key must be 'split_group_id' for the frozen Stage 6 grouping")
         if self.allow_validation_role_in_augmentation_pool:
             issues.append("allow_validation_role_in_augmentation_pool=true is unsupported due to validation leakage")
         if not self.fold_specific_augmentation_required:
@@ -336,6 +393,10 @@ class DevelopmentCVPolicy(BaseModel):
             issues.append("minimum_positive_groups_per_target_fold must be >= 1")
         if self.minimum_negative_groups_per_target_fold is None or int(self.minimum_negative_groups_per_target_fold) < 1:
             issues.append("minimum_negative_groups_per_target_fold must be >= 1")
+        if self.minimum_within_xc_positive_groups_per_target_fold is not None and int(self.minimum_within_xc_positive_groups_per_target_fold) < 1:
+            issues.append("minimum_within_xc_positive_groups_per_target_fold must be >= 1 when set")
+        if self.minimum_within_xc_negative_groups_per_target_fold is not None and int(self.minimum_within_xc_negative_groups_per_target_fold) < 1:
+            issues.append("minimum_within_xc_negative_groups_per_target_fold must be >= 1 when set")
         if self.minimum_positive_hours_per_target_fold is None or float(self.minimum_positive_hours_per_target_fold) <= 0.0:
             issues.append("minimum_positive_hours_per_target_fold must be > 0")
         if self.minimum_negative_hours_per_target_fold is None or float(self.minimum_negative_hours_per_target_fold) <= 0.0:
@@ -374,6 +435,11 @@ class SelectionPolicy(BaseModel):
     metadata: PolicyMetadata = Field(default_factory=PolicyMetadata)
     development_protocol: str | None = None
     primary_metric: str = "macro_average_precision"
+    threshold_source: str | None = None
+    pooled_is_headline_metric: bool | None = None
+    require_cross_source_rw_recall_disclosure: bool = False
+    require_cross_source_esc50_fp_disclosure: bool = False
+    grouping_overlay_version: str | None = None
     secondary_metrics: list[str] = Field(
         default_factory=lambda: ["per_target_average_precision", "per_target_roc_auc", "brier_score"]
     )
@@ -388,27 +454,50 @@ class SelectionPolicy(BaseModel):
 
     def unresolved_decisions(self) -> list[str]:
         issues: list[str] = self.metadata.unresolved_metadata("metadata")
-        if self.primary_metric != "macro_average_precision":
-            issues.append("primary_metric must be 'macro_average_precision' for the implemented teacher selector")
+        if self.primary_metric not in ALLOWED_PRIMARY_METRICS:
+            issues.append(
+                f"primary_metric must be one of {sorted(ALLOWED_PRIMARY_METRICS)}; got {self.primary_metric!r}"
+            )
+        if self.primary_metric == "within_xc_macro_average_precision":
+            if self.threshold_source not in ALLOWED_THRESHOLD_SOURCES:
+                issues.append(
+                    "within_xc_macro_average_precision requires threshold_source='xeno-canto_oof_only'"
+                )
+            if self.pooled_is_headline_metric is not False:
+                issues.append(
+                    "within_xc_macro_average_precision requires pooled_is_headline_metric=false"
+                )
+            if self.shortcut_gate.baseline == "metadata_plus_duration":
+                issues.append(
+                    "within_xc_macro_average_precision requires an XC-only shortcut_gate.baseline "
+                    "(e.g. 'within_xc_all_non_species_shortcuts', 'within_xc_low_activity_ltas', or 'within_xc_metadata_plus_duration')"
+                )
+        elif self.threshold_source is not None and self.threshold_source not in ALLOWED_THRESHOLD_SOURCES:
+            issues.append(
+                f"threshold_source={self.threshold_source!r} unsupported (allowed={sorted(ALLOWED_THRESHOLD_SOURCES)})"
+            )
         allowed_secondary = {
             "per_target_average_precision",
             "per_target_roc_auc",
             "brier_score",
             "ece_binned_with_caveat",
+            "pooled_macro_average_precision_diagnostic",
         }
         if (
             len(set(self.secondary_metrics)) != len(self.secondary_metrics)
             or not set(self.secondary_metrics).issubset(allowed_secondary)
         ):
             issues.append(f"secondary_metrics contains duplicates or unsupported values; allowed={sorted(allowed_secondary)}")
-        if self.bootstrap.cluster_key != "split_group_id":
-            issues.append("bootstrap.cluster_key must be 'split_group_id'")
+        if self.bootstrap.cluster_key not in ALLOWED_GROUP_KEYS:
+            issues.append(f"bootstrap.cluster_key must be one of {sorted(ALLOWED_GROUP_KEYS)}")
         if not 0.0 < float(self.bootstrap.confidence_level) < 1.0:
             issues.append("bootstrap.confidence_level must be strictly between 0 and 1")
         if int(self.bootstrap.seed) < 0:
             issues.append("bootstrap.seed must be non-negative")
-        if self.shortcut_gate.baseline != "metadata_plus_duration":
-            issues.append("shortcut_gate.baseline must be 'metadata_plus_duration'")
+        if self.shortcut_gate.baseline not in ALLOWED_SHORTCUT_BASELINES:
+            issues.append(
+                f"shortcut_gate.baseline must be one of {sorted(ALLOWED_SHORTCUT_BASELINES)}; got {self.shortcut_gate.baseline!r}"
+            )
         if not self.development_protocol:
             issues.append("development_protocol is unset")
         if self.shortcut_gate.practical_delta_macro_ap is None or float(self.shortcut_gate.practical_delta_macro_ap) < 0.0:
@@ -501,10 +590,24 @@ class ShortcutPolicy(BaseModel):
             "low_act_centroid_hz",
             "low_act_flatness",
         ]
-        if self.metadata_duration_categorical_cols != expected_cat_cols:
-            issues.append("metadata_duration_categorical_cols must match the implemented shortcut feature allowlist")
-        if self.metadata_duration_numeric_cols != expected_num_cols:
-            issues.append("metadata_duration_numeric_cols must match the implemented shortcut feature allowlist")
+        expected_v2_cat_cols = expected_cat_cols + ["xc_country", "recordist", "peak_tier"]
+        expected_v2_num_cols = expected_num_cols + [
+            "bit_rate_bps",
+            "active_fraction",
+            "low_fraction",
+            "medium_fraction",
+            "high_fraction",
+        ]
+        if self.metadata_duration_categorical_cols not in (expected_cat_cols, expected_v2_cat_cols):
+            if not set(self.metadata_duration_categorical_cols).issubset(set(expected_v2_cat_cols)) or not set(
+                expected_cat_cols
+            ).issubset(set(self.metadata_duration_categorical_cols)):
+                issues.append("metadata_duration_categorical_cols must match the implemented shortcut feature allowlist")
+        if self.metadata_duration_numeric_cols not in (expected_num_cols, expected_v2_num_cols):
+            if not set(self.metadata_duration_numeric_cols).issubset(set(expected_v2_num_cols)) or not set(
+                expected_num_cols
+            ).issubset(set(self.metadata_duration_numeric_cols)):
+                issues.append("metadata_duration_numeric_cols must match the implemented shortcut feature allowlist")
         if self.inactive_audio_ltas_cols != expected_ltas_cols:
             issues.append("inactive_audio_ltas_cols must match the implemented shortcut feature allowlist")
         if self.practical_delta_macro_ap is None or float(self.practical_delta_macro_ap) < 0.0:
@@ -1057,6 +1160,17 @@ def build_policy_decision_report(
             cp_issues.append(
                 f"development_protocol mismatch: selection_policy={selp.development_protocol!r} "
                 f"vs development_cv_policy={cvp.protocol!r}"
+            )
+    if selp is not None and cvp is not None:
+        if selp.bootstrap.cluster_key != cvp.group_key:
+            cp_issues.append(
+                f"cluster_key/group_key mismatch: selection_policy.bootstrap.cluster_key={selp.bootstrap.cluster_key!r} "
+                f"vs development_cv_policy.group_key={cvp.group_key!r}"
+            )
+        if selp.grouping_overlay_version and selp.grouping_overlay_version != cvp.grouping_overlay_version:
+            cp_issues.append(
+                f"grouping_overlay_version mismatch: selection_policy={selp.grouping_overlay_version!r} "
+                f"vs development_cv_policy={cvp.grouping_overlay_version!r}"
             )
     release_ids = {
         k: v.metadata.source_release_id

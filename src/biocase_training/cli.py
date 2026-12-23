@@ -493,6 +493,21 @@ def _load_bag_samples_from_release(
                 raw_windows=raw_win_arr,
                 sample_rate_hz=int(sample_rate_hz) if load_raw_waveforms else None,
                 feature_cfg_for_aug=feature_cfg if load_raw_waveforms else None,
+                overlay_group_id=(
+                    str(first["overlay_group_id"])
+                    if "overlay_group_id" in first.index and pd.notna(first["overlay_group_id"])
+                    else None
+                ),
+                overlay_development_fold=(
+                    int(first["overlay_development_fold"])
+                    if "overlay_development_fold" in first.index and pd.notna(first["overlay_development_fold"])
+                    else None
+                ),
+                rw_stream_key=(
+                    str(first["rw_stream_key"])
+                    if "rw_stream_key" in first.index and pd.notna(first["rw_stream_key"]) and str(first["rw_stream_key"]).strip()
+                    else None
+                ),
             )
         )
     report = {
@@ -723,12 +738,14 @@ def audit_policies_cmd(policy_dir: Path, release_root: Path | None, output_dir: 
 @main.command("phase-1-5-audit")
 @click.option("--release-root", type=click.Path(path_type=Path), required=True)
 @click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"))
+@click.option("--overlay-dir", type=click.Path(path_type=Path), default=None, help="Versioned grouping overlay directory (e.g. releases/grouping_overlay_v2_0_0). Fail-closed if missing or mismatched.")
 @click.option("--output-dir", type=click.Path(path_type=Path), default=Path("reports/model_training/data_adequacy"))
 @click.option("--run-shortcut-baselines", is_flag=True, default=False)
 @click.option("--bootstrap-replicates", type=int, default=500)
 def phase_1_5_audit_cmd(
     release_root: Path,
     policy_dir: Path,
+    overlay_dir: Path | None,
     output_dir: Path,
     run_shortcut_baselines: bool,
     bootstrap_replicates: int,
@@ -737,7 +754,22 @@ def phase_1_5_audit_cmd(
     assert_output_outside_release(output_dir, release_root)
     reader = DatasetV1Reader(release_root)
     info = reader.preflight(verify_all_audio_checksums=False)
-    manifest_df = build_recording_target_manifest(reader)
+    cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=False)
+    eff_overlay_dir = overlay_dir
+    if eff_overlay_dir is None and getattr(cvp, "grouping_overlay_path", None):
+        eff_overlay_dir = Path(str(cvp.grouping_overlay_path))
+    manifest_df = build_recording_target_manifest(
+        reader,
+        overlay_dir=eff_overlay_dir,
+        expected_parent_manifest_sha256=info.manifest_sha256 if eff_overlay_dir is not None else None,
+    )
+    eff_group_col = "overlay_group_id" if eff_overlay_dir is not None else "split_group_id"
+    eff_fold_col = "overlay_development_fold" if eff_overlay_dir is not None else "development_fold"
+    ov_version: str | None = None
+    ov_manifest_sha: str | None = None
+    if eff_overlay_dir is not None:
+        ov_version = str(manifest_df["grouping_overlay_version"].iloc[0])
+        ov_manifest_sha = str(manifest_df["overlay_manifest_sha256"].iloc[0])
     pol_summary, _ = build_policy_decision_report(
         policy_dir,
         expected_release_id=info.run_id,
@@ -766,7 +798,6 @@ def phase_1_5_audit_cmd(
         if not cross_policy.enabled:
             policy_hashes.pop("cross_target_experiment_policy", None)
     lp_raw, _ = load_training_label_policy(policy_dir / "training_label_policy.yaml", require_approved=False)
-    cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=False)
 
     ablation_sums = None
     meta_sum = None
@@ -781,6 +812,8 @@ def phase_1_5_audit_cmd(
             eligible,
             sf_df,
             bootstrap_replicates=bootstrap_replicates,
+            group_col=eff_group_col,
+            fold_col=eff_fold_col,
         )
         for name, odf in oofs.items():
             if not odf.empty:
@@ -795,12 +828,18 @@ def phase_1_5_audit_cmd(
                         "allowed_roles": summary.get("allowed_roles"),
                         "seed": 202604,
                         "bootstrap_replicates": bootstrap_replicates,
+                        "group_col": eff_group_col,
+                        "fold_col": eff_fold_col,
                     },
                     dataset_release_id=info.run_id,
                     dataset_manifest_sha256=info.manifest_sha256,
                     dataset_schema_version=info.schema_version,
                     policy_versions_and_hashes=policy_hashes,
                     oof_predictions_sha256=sha256_file(oof_path),
+                    grouping_overlay_version=ov_version,
+                    overlay_manifest_sha256=ov_manifest_sha,
+                    group_key=eff_group_col,
+                    fold_col=eff_fold_col,
                 )
                 atomic_write_json(sc_dir / f"{name}_oof_audit.json", audit)
         meta_sum = ablation_sums.get("metadata_plus_duration")
@@ -827,6 +866,10 @@ def phase_1_5_audit_cmd(
         exclude_incomplete_screen=(lp_raw.incomplete_screen_policy != "retain_disclose"),
         exclude_unknown_provenance=(lp_raw.unknown_provenance_policy == "exclude"),
         exclude_cross_split_overlap=(lp_raw.cross_split_overlap_policy == "exclude"),
+        group_col=eff_group_col,
+        fold_col=eff_fold_col,
+        grouping_overlay_version=ov_version,
+        overlay_manifest_sha256=ov_manifest_sha,
     )
     atomic_write_json(output_dir / "phase_1_5_data_adequacy.json", payload)
     atomic_write_text(output_dir / "phase_1_5_data_adequacy.md", md)
@@ -871,6 +914,7 @@ def phase_1_5_audit_cmd(
 @main.command("train-mil")
 @click.option("--release-root", type=click.Path(path_type=Path), required=True)
 @click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"))
+@click.option("--overlay-dir", type=click.Path(path_type=Path), default=None, help="Versioned grouping overlay directory (e.g. releases/grouping_overlay_v2_0_0). Fail-closed if missing or mismatched.")
 @click.option("--phase-1-5-report", type=click.Path(path_type=Path), default=Path("reports/model_training/data_adequacy/phase_1_5_data_adequacy.json"))
 @click.option("--config", "cfg_path", type=click.Path(path_type=Path), default=Path("configs/training/baseline_mil.yaml"))
 @click.option("--output-dir", type=click.Path(path_type=Path), default=Path("reports/model_training/benchmarks/crnn_mil"))
@@ -889,6 +933,7 @@ def train_mil_cmd(
     ctx: click.Context,
     release_root: Path,
     policy_dir: Path,
+    overlay_dir: Path | None,
     phase_1_5_report: Path,
     cfg_path: Path,
     output_dir: Path,
@@ -929,7 +974,29 @@ def train_mil_cmd(
         cvp,
         phase="phase_4_task_trained",
     )
-    manifest_df = build_recording_target_manifest(reader)
+    eff_overlay_dir = overlay_dir
+    if eff_overlay_dir is None and getattr(cvp, "grouping_overlay_path", None):
+        eff_overlay_dir = Path(str(cvp.grouping_overlay_path))
+    manifest_df = build_recording_target_manifest(
+        reader,
+        overlay_dir=eff_overlay_dir,
+        expected_parent_manifest_sha256=info.manifest_sha256 if eff_overlay_dir is not None else None,
+    )
+    eff_group_key = "overlay_group_id" if eff_overlay_dir is not None else "split_group_id"
+    eff_fold_col = "overlay_development_fold" if eff_overlay_dir is not None else "development_fold"
+    ov_version: str | None = None
+    ov_manifest_sha: str | None = None
+    if eff_overlay_dir is not None:
+        ov_version = str(manifest_df["grouping_overlay_version"].iloc[0])
+        ov_manifest_sha = str(manifest_df["overlay_manifest_sha256"].iloc[0])
+        if getattr(cvp, "grouping_overlay_version", None) and str(cvp.grouping_overlay_version) != ov_version:
+            raise click.ClickException(
+                f"Grouping overlay version mismatch: policy={cvp.grouping_overlay_version!r}, overlay={ov_version!r}."
+            )
+        if getattr(cvp, "overlay_manifest_sha256", None) and str(cvp.overlay_manifest_sha256) != ov_manifest_sha:
+            raise click.ClickException(
+                f"Grouping overlay manifest SHA-256 mismatch: policy={cvp.overlay_manifest_sha256!r}, overlay={ov_manifest_sha!r}."
+            )
 
     eff_window_len = float(window_length_s) if _cli_overrode(ctx, "window_length_s") else float(raw_cfg.get("window_length_s", window_length_s))
     eff_fixed_wc = int(fixed_window_count) if _cli_overrode(ctx, "fixed_window_count") else int(raw_cfg.get("fixed_window_count", fixed_window_count))
@@ -970,6 +1037,11 @@ def train_mil_cmd(
             raise click.ClickException("--baseline-audit must contain a JSON object.")
         if str(base_aud.get("oof_predictions_sha256") or "") != sha256_file(baseline_oof):
             raise click.ClickException("--baseline-audit oof_predictions_sha256 does not match --baseline-oof.")
+        if ov_manifest_sha is not None and str(base_aud.get("overlay_manifest_sha256") or "") != ov_manifest_sha:
+            raise click.ClickException(
+                f"--baseline-audit overlay_manifest_sha256={base_aud.get('overlay_manifest_sha256')!r} "
+                f"does not match active overlay {ov_manifest_sha!r}."
+            )
     pp_cfg = {
         "feature_type": fcfg.feature_type,
         "common_bandwidth_hz": fcfg.common_bandwidth_hz,
@@ -1014,6 +1086,10 @@ def train_mil_cmd(
         split_fold_protocol=str(selp.development_protocol),
         policy_versions_and_hashes=dict(policy_hashes),
         preprocessing_config=pp_cfg,
+        grouping_overlay_version=ov_version,
+        overlay_manifest_sha256=ov_manifest_sha,
+        group_key=eff_group_key,
+        fold_col=eff_fold_col,
         model_config={
             "architecture": "crnn_mil",
             "base_channels": base_ch,
@@ -1046,6 +1122,10 @@ def train_mil_cmd(
     )
     res["architecture"] = "crnn_mil"
     res["target_ids"] = list(DEFAULT_TARGETS)
+    res["grouping_overlay_version"] = ov_version
+    res["overlay_manifest_sha256"] = ov_manifest_sha
+    res["group_key"] = eff_group_key
+    res["fold_col"] = eff_fold_col
     res["model_config"] = dict(mil_cfg.model_config)
     res["preprocessing_config"] = dict(mil_cfg.preprocessing_config)
     res["policy_versions_and_hashes"] = dict(policy_hashes)
@@ -1076,6 +1156,8 @@ def train_mil_cmd(
         mil_inputs[f"baseline_oof/{baseline_oof.name}"] = sha256_file(baseline_oof)
     if baseline_audit is not None:
         mil_inputs[f"baseline_audit/{baseline_audit.name}"] = sha256_file(baseline_audit)
+    if eff_overlay_dir is not None:
+        mil_inputs["grouping_overlay/overlay_manifest.json"] = ov_manifest_sha or sha256_file(eff_overlay_dir / "overlay_manifest.json")
     if len(seed_list) > 1:
         ckpt_hashes = {
             f"seed_{s}_{k}": v

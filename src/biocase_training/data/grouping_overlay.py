@@ -552,19 +552,24 @@ def load_grouping_overlay(
     overlay_dir: Path,
     *,
     expected_parent_manifest_sha256: str | None = None,
+    require_parent_match: bool = False,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Load and SHA-256 verify a versioned grouping overlay release."""
+    """Load and SHA-256 verify a versioned grouping overlay release (fail-closed)."""
     overlay_dir = Path(overlay_dir)
     man_p = overlay_dir / "overlay_manifest.json"
     if not man_p.exists():
         raise FileNotFoundError(f"Grouping overlay manifest missing: {man_p}")
     manifest = json.loads(man_p.read_text(encoding="utf-8"))
+    if require_parent_match and not expected_parent_manifest_sha256:
+        raise ValueError("expected_parent_manifest_sha256 is required to verify grouping overlay provenance.")
     if expected_parent_manifest_sha256 and manifest.get("parent_dataset_manifest_sha256") != expected_parent_manifest_sha256:
         raise ValueError(
             "Grouping overlay parent_dataset_manifest_sha256 mismatch: "
             f"overlay={manifest.get('parent_dataset_manifest_sha256')!r}, expected={expected_parent_manifest_sha256!r}"
         )
     artifacts = manifest.get("artifacts_sha256") or {}
+    if "overlay_group_assignments.parquet" not in artifacts:
+        raise ValueError("Grouping overlay manifest missing checksum for 'overlay_group_assignments.parquet'.")
     for rel, exp_sha in artifacts.items():
         fp = overlay_dir / rel
         if not fp.exists():
@@ -573,6 +578,105 @@ def load_grouping_overlay(
         if act_sha != exp_sha:
             raise AssertionError(f"Grouping overlay checksum mismatch for '{rel}': expected={exp_sha}, actual={act_sha}")
     assign_df = pd.read_parquet(overlay_dir / "overlay_group_assignments.parquet")
+    required_cols = {"instance_id", "overlay_group_id", "overlay_development_fold"}
+    missing_cols = sorted(required_cols - set(assign_df.columns))
+    if missing_cols:
+        raise ValueError(f"Grouping overlay assignments missing required column(s): {missing_cols}")
     if not assign_df["instance_id"].is_unique:
         raise AssertionError("Grouping overlay instance_id primary key is not unique.")
-    return assign_df, manifest
+    if assign_df[["instance_id", "overlay_group_id", "overlay_development_fold"]].isna().any().any():
+        raise AssertionError("Grouping overlay contains null values in required grouping/fold columns.")
+    manifest_with_sha = dict(manifest)
+    manifest_with_sha["overlay_manifest_sha256"] = sha256_file(man_p)
+    return assign_df, manifest_with_sha
+
+
+def apply_grouping_overlay_to_manifest(
+    manifest_df: pd.DataFrame,
+    overlay_df: pd.DataFrame,
+    overlay_manifest: dict[str, Any],
+    *,
+    require_full_coverage: bool = True,
+) -> pd.DataFrame:
+    """Attach verified grouping overlay columns to a recording-target manifest and assert zero dev-fold leakage."""
+    required_cols = {"instance_id", "overlay_group_id", "overlay_development_fold"}
+    missing_cols = sorted(required_cols - set(overlay_df.columns))
+    if missing_cols:
+        raise ValueError(f"Grouping overlay DataFrame missing required column(s): {missing_cols}")
+    if not overlay_df["instance_id"].is_unique:
+        raise AssertionError("Grouping overlay instance_id primary key is not unique.")
+
+    attach_cols = [
+        c
+        for c in (
+            "instance_id",
+            "overlay_group_id",
+            "overlay_development_fold",
+            "overlay_xc_session_group_id",
+            "overlay_date_group_id",
+            "rw_stream_key",
+            "rw_grouping_basis",
+            "xc_country",
+            "rw_tags_in_overlay_group",
+            "shares_rwtrain_and_rwtest",
+            "shares_overlay_group_with_v1_locked_test",
+            "proposed_v2_split_role",
+            "proposed_v2_development_fold",
+        )
+        if c in overlay_df.columns
+    ]
+    out = manifest_df.copy()
+    out["instance_id"] = out["instance_id"].astype(str)
+    ov = overlay_df[attach_cols].copy()
+    ov["instance_id"] = ov["instance_id"].astype(str)
+
+    if "split_role" in out.columns and "split_role" in overlay_df.columns:
+        role_chk = out[["instance_id", "split_role"]].drop_duplicates("instance_id").merge(
+            overlay_df[["instance_id", "split_role"]].assign(instance_id=overlay_df["instance_id"].astype(str)),
+            on="instance_id",
+            how="left",
+            suffixes=("_manifest", "_overlay"),
+        )
+        mismatch = role_chk[
+            role_chk["split_role_overlay"].notna()
+            & (role_chk["split_role_manifest"].astype(str) != role_chk["split_role_overlay"].astype(str))
+        ]
+        if not mismatch.empty:
+            raise AssertionError(
+                f"Grouping overlay split_role mismatch against Dataset v1 manifest: {len(mismatch)} instance(s)."
+            )
+
+    if require_full_coverage:
+        missing_ids = set(out["instance_id"].unique()) - set(ov["instance_id"].unique())
+        if missing_ids:
+            raise AssertionError(
+                f"Grouping overlay missing coverage for {len(missing_ids)} manifest instance_id(s): "
+                f"{sorted(missing_ids)[:5]}"
+            )
+
+    # Drop any pre-existing overlay columns before clean merge
+    drop_existing = [c for c in attach_cols if c != "instance_id" and c in out.columns]
+    if drop_existing:
+        out = out.drop(columns=drop_existing)
+    if "v1_split_group_id" not in out.columns and "split_group_id" in out.columns:
+        out["v1_split_group_id"] = out["split_group_id"]
+    if "v1_development_fold" not in out.columns and "development_fold" in out.columns:
+        out["v1_development_fold"] = out["development_fold"]
+
+    out = out.merge(ov, on="instance_id", how="left", validate="many_to_one")
+    out["overlay_development_fold"] = pd.to_numeric(out["overlay_development_fold"], errors="raise").astype(int)
+    out["grouping_overlay_version"] = str(overlay_manifest.get("grouping_overlay_version") or GROUPING_OVERLAY_VERSION)
+    out["overlay_manifest_sha256"] = str(overlay_manifest.get("overlay_manifest_sha256") or "")
+
+    # Fail closed if any overlay_group_id crosses overlay_development_fold in dev pool
+    if "split_role" in out.columns:
+        dev = out[out["split_role"].isin(["train", "validation"]) & (out["overlay_development_fold"] >= 0)]
+        if not dev.empty:
+            dev_inst = dev.drop_duplicates("instance_id")
+            cross = dev_inst.groupby("overlay_group_id")["overlay_development_fold"].nunique()
+            n_cross = int((cross > 1).sum())
+            if n_cross > 0:
+                raise AssertionError(
+                    f"Grouping overlay leakage detected: {n_cross} overlay_group_id(s) cross overlay_development_fold."
+                )
+    return out
