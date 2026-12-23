@@ -18,22 +18,22 @@
       "validation"
     ],
     "seed": 202604,
-    "bootstrap_replicates": 500,
+    "bootstrap_replicates": 1000,
     "group_col": "overlay_group_id",
     "fold_col": "overlay_development_fold"
   },
-  "baseline_config_sha256": "350ab2799313c06cc1b31f1535f7e64114f5e116eee40a178a9dc619779b156a",
-  "baseline_identity_sha256": "388c68c83a1bbb14c15ea5b6e2273f78a7577ec1bc83950086f7c5c3f190846b",
-  "code_fingerprint": "d15eaa5f86fcf017",
+  "baseline_config_sha256": "83c83b85dd6aeac1ea329f31c2e1c1fc02210a32b54359c6eb75ee71473da440",
+  "baseline_identity_sha256": "ff5a9d4475877aaa8744163b5edfdd466d3f9a5c5f9940f3c2197029ea2ab2fd",
+  "code_fingerprint": "f02c90d07bd02a26",
   "dataset_release_id": "run_20261220T071549Z",
   "dataset_manifest_sha256": "bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f",
   "dataset_schema_version": "1.4",
   "policy_versions_and_hashes": {
-    "training_label_policy": "06be33182616de19f618f032095a72e1948245dd67b754d4c99e37cd69bd8141",
-    "development_cv_policy": "b8a8e6087735050f00b11327514d2b2fd6e749e0eb0e46d7caf0914d1c060863",
-    "selection_policy": "f84933866501b7683fa8d6e3d579871823a90ce36ca9fe8f9b860eecc6f5edfe",
-    "shortcut_policy": "9b0fd22908ec1a170dea153ecf46bef6a8fa892a590ec1b60765826acefd214e",
-    "exposure_policy": "938fe6bd3353dc0b7f834f617dafec72bd4f72efe58db10d9446a0132b91312b"
+    "training_label_policy": "50acae088ae7ec1f405782286561dea98b48d45f6b51692baa92ee10d350cd54",
+    "development_cv_policy": "cc2b65483255e56eba9ccd1c63412d68e45430f431f5f3f6abdc147b76510b05",
+    "selection_policy": "f860444e426dd1ee336e3a1b2436885509ddac575c828e5c6216c05a74057716",
+    "shortcut_policy": "aa5207354e6924802743ea6840eba2b6bb755e38d6d030500ced36d1757f15be",
+    "exposure_policy": "7f01c46ff2466e968bfeb3968f01076280a887095b233fde10858a241caca523"
   },
   "target_ids": [
     "common_bulbul",

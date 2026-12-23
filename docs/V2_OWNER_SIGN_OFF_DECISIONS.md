@@ -43,5 +43,13 @@ python -m biocase_training phase-1-5-audit `
   --policy-dir "configs\training\v2_xc_primary" `
   --overlay-dir "releases\grouping_overlay_v2_0_0" `
   --run-shortcut-baselines `
-  --bootstrap-replicates 500
+  --bootstrap-replicates 1000
 ```
+
+## 5. Current development audit
+
+The clean source revision `760c2ec601cdf9826c9e79a9b94beab6beb7d738` generated the bound shortcut suite and Phase 1.5 report. The suite is complete and verified. Phase 1.5 remains **blocked** because red-billed quelea fold 3 has 3 positive groups against the required 4. All 15 validation cells and their training complements are recorded in the report.
+
+The single pre-specified, label-blind cohort/recording-count allocation also leaves fold 3 at 3 positive groups. Its diagnostic map and impact report are in `reports/model_training/fold_reallocation_audit/`. This allocation is unapproved and is not an overlay replacement. The approved overlay SHA remains unchanged. No further seed search was performed.
+
+The approved allocation has 24 independent Quelea XC positive groups across 41 screen-complete recordings. Resolving the fold-3 deficit requires at least one additional independent positive group assigned under an approved future release and grouping process. The separate 50-group teacher qualification floor requires at least 26 additional independent XC positive groups, with adequate negatives and all other gates still satisfied. Any new release or overlay requires explicit review and approval.
