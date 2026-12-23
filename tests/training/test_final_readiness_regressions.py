@@ -408,10 +408,10 @@ def test_phase_specific_training_gates_and_phase_1_5_readiness(tmp_path: Path) -
                     {
                         "target_id": t,
                         "development_fold": 0,
-                        "pos_groups": 5,
-                        "clean_neg_groups": 5,
-                        "pos_hours": 0.1,
-                        "clean_neg_hours": 0.1,
+                        "pos_groups": 150,
+                        "clean_neg_groups": 180,
+                        "pos_hours": 0.20,
+                        "clean_neg_hours": 1.00,
                     }
                     for t in DEFAULT_TARGETS
                 ],
@@ -619,7 +619,7 @@ def test_shared_persistent_lock_enforces_cross_session_uniqueness_and_fails_clos
     assert np.isfinite(res["full_and_candidate_overlap_sensitivity"]["full_set"]["macro_average_precision"])
 
 
-def test_repo_configs_preserve_no_fabricated_approvals() -> None:
+def test_repo_configs_preserve_recorded_approvals_and_external_holds() -> None:
     pol_dir = Path("configs/training")
     for name in (
         "training_label_policy.yaml",
@@ -630,9 +630,12 @@ def test_repo_configs_preserve_no_fabricated_approvals() -> None:
         "exposure_policy.yaml",
     ):
         raw = yaml.safe_load((pol_dir / name).read_text(encoding="utf-8"))
-        assert raw["metadata"]["owner_approved"] is False, f"{name} must not fabricate owner_approved=True"
-        assert raw["metadata"]["approved_by"] is None, f"{name} must not fabricate approved_by"
-        assert raw["metadata"]["approval_date"] is None, f"{name} must not fabricate approval_date"
+        if name == "cross_target_experiment_policy.yaml":
+            assert raw["metadata"]["owner_approved"] is False
+        else:
+            assert raw["metadata"]["owner_approved"] is True
+            assert raw["metadata"]["approved_by"] == "Estifanos Kebede"
+            assert raw["metadata"]["approval_date"] == "2026-12-22"
     exp = yaml.safe_load((pol_dir / "exposure_policy.yaml").read_text(encoding="utf-8"))
     assert exp["allow_kaggle_private_audio_upload"] is False
     assert exp["approved_pretrained_checkpoints"] == []
@@ -650,6 +653,6 @@ def test_repo_configs_preserve_no_fabricated_approvals() -> None:
         expected_schema_version="1.4",
     )
     assert summary["all_required_approved"] is False
-    assert summary["phase_4_policies_approved"] is False
+    assert summary["phase_4_policies_approved"] is True
     assert summary["phase_5_policies_approved"] is False
     assert summary["cross_policy_issues"] == []

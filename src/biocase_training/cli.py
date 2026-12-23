@@ -53,6 +53,7 @@ from biocase_training.labels.policy import (
     build_policy_decision_report,
     derive_training_masks,
     load_development_cv_policy,
+    load_cross_target_policy,
     load_exposure_policy,
     load_selection_policy,
     load_shortcut_policy,
@@ -757,6 +758,13 @@ def phase_1_5_audit_cmd(
         if isinstance(v, dict) and v.get("sha256")
     }
 
+    # Match the active gate hash set used by training. A disabled experimental
+    # policy is audited separately and is not part of the supervised arm.
+    cross_path = policy_dir / "cross_target_experiment_policy.yaml"
+    if cross_path.exists():
+        cross_policy, _ = load_cross_target_policy(cross_path, require_approved_if_enabled=False)
+        if not cross_policy.enabled:
+            policy_hashes.pop("cross_target_experiment_policy", None)
     lp_raw, _ = load_training_label_policy(policy_dir / "training_label_policy.yaml", require_approved=False)
     cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=False)
 
@@ -767,8 +775,10 @@ def phase_1_5_audit_cmd(
         sf_df = reader.read_table("facts/shortcut_features.parquet")
         sc_dir = output_dir.parent / "shortcut_baselines"
         sc_dir.mkdir(parents=True, exist_ok=True)
+        eligible = derive_training_masks(manifest_df, lp_raw, role_filter="eval_only")
+        eligible = eligible[eligible["training_loss_mask"] > 0].copy()
         oofs, ablation_sums = run_shortcut_ablation_suite(
-            manifest_df,
+            eligible,
             sf_df,
             bootstrap_replicates=bootstrap_replicates,
         )

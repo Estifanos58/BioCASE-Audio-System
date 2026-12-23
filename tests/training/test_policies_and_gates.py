@@ -25,18 +25,24 @@ from biocase_training.models.interfaces import ModelContractError
 from biocase_training.training.trainer import verify_all_training_gates
 
 
-def test_default_policy_templates_fail_closed() -> None:
+def test_recorded_approval_and_external_holds_fail_closed(tmp_path: Path) -> None:
     pol_dir = Path("configs/training")
     with pytest.raises(PolicyBlockedError):
-        verify_all_training_gates(pol_dir)
+        verify_all_training_gates(pol_dir)  # Phase 5 checkpoints remain unapproved.
+    verify_all_training_gates(pol_dir, phase="phase_4_task_trained")
+    load_training_label_policy(pol_dir / "training_label_policy.yaml", require_approved=True)
+    import yaml
+    raw = yaml.safe_load((pol_dir / "training_label_policy.yaml").read_text(encoding="utf-8"))
+    raw["metadata"]["owner_approved"] = False
+    unapproved = tmp_path / "unapproved.yaml"
+    unapproved.write_text(yaml.safe_dump(raw), encoding="utf-8")
     with pytest.raises(PolicyBlockedError):
-        load_training_label_policy(pol_dir / "training_label_policy.yaml", require_approved=True)
+        load_training_label_policy(unapproved, require_approved=True)
     ct, _ = load_cross_target_policy(pol_dir / "cross_target_experiment_policy.yaml")
     assert ct.enabled is False
-
-    summary, md = build_policy_decision_report(pol_dir)
+    summary, _ = build_policy_decision_report(pol_dir)
+    assert summary["phase_4_policies_approved"] is True
     assert summary["all_required_approved"] is False
-    assert "Unresolved Owner Decisions" in md
 
 
 def test_derive_training_masks_preserves_unknown_and_blocks_bad_rows() -> None:
