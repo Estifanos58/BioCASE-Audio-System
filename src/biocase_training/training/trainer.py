@@ -202,25 +202,122 @@ def resolve_effective_overlay_dir(
     cli_overlay_dir: Path | None,
     cv_policy: Any,
     *,
+    selection_policy: Any | None = None,
     command_name: str = "",
+    require_approved: bool = True,
+    verify_manifest_on_disk: bool = True,
 ) -> Path | None:
-    """Resolve grouping overlay directory strictly without silent fallback to legacy Stage 6 grouping.
+    """Resolve grouping overlay directory strictly fail-closed without bypassing v2 policies.
 
-    - If `cli_overlay_dir` is supplied, use it.
-    - Otherwise, if `cv_policy` uses a grouping overlay, use `cv_policy.grouping_overlay_path` or fail closed.
-    - Otherwise (legacy Dataset v1 policy without overlay), return None.
+    Rules:
+    - Supplying `--overlay-dir` NEVER activates v2 on a legacy v1 policy; raises PolicyBlockedError.
+    - When `cv_policy` uses a grouping overlay, requires complete v2 policy fields (`group_key`,
+      `fold_col`, `grouping_overlay_version`, 64-hex `overlay_manifest_sha256`), matching
+      `selection_policy` when provided, and explicit `owner_approved=true` when `require_approved=True`.
+    - When `verify_manifest_on_disk=True` and the resolved directory has `overlay_manifest.json`,
+      verifies `grouping_overlay_version` and SHA-256 immediately.
+    - Returns `None` strictly for legacy v1 policies with no `--overlay-dir`.
     """
+    ctx = f"Command '{command_name}' " if command_name else ""
+    uses_overlay = bool(
+        callable(getattr(cv_policy, "uses_grouping_overlay", None)) and cv_policy.uses_grouping_overlay()
+    )
+    if cli_overlay_dir is not None and not uses_overlay:
+        raise PolicyBlockedError(
+            f"{ctx}rejected: --overlay-dir was supplied, but development_cv_policy is a legacy v1 policy "
+            "(does not configure grouping overlay v2). Refusing to activate v2 by CLI flag alone; "
+            "pass a complete owner-approved v2 policy directory (e.g. configs/training/v2_xc_primary)."
+        )
+    if not uses_overlay:
+        if selection_policy is not None and getattr(selection_policy, "primary_metric", None) == "within_xc_macro_average_precision":
+            raise PolicyBlockedError(
+                f"{ctx}rejected: selection_policy.primary_metric='within_xc_macro_average_precision' "
+                "cannot run against a legacy v1 development_cv_policy."
+            )
+        return None
+
+    # Validate complete v2 policy configuration
+    if getattr(cv_policy, "group_key", None) != "overlay_group_id":
+        raise PolicyBlockedError(f"{ctx}requires development_cv_policy.group_key='overlay_group_id'.")
+    if getattr(cv_policy, "fold_col", None) != "overlay_development_fold":
+        raise PolicyBlockedError(f"{ctx}requires development_cv_policy.fold_col='overlay_development_fold'.")
+    ov_ver = getattr(cv_policy, "grouping_overlay_version", None)
+    ov_sha = getattr(cv_policy, "overlay_manifest_sha256", None)
+    if not ov_ver:
+        raise PolicyBlockedError(f"{ctx}requires development_cv_policy.grouping_overlay_version to be set.")
+    if (
+        not ov_sha
+        or len(str(ov_sha)) != 64
+        or any(ch not in "0123456789abcdefABCDEF" for ch in str(ov_sha))
+    ):
+        raise PolicyBlockedError(
+            f"{ctx}requires a valid 64-hex development_cv_policy.overlay_manifest_sha256."
+        )
+    if require_approved and not bool(getattr(getattr(cv_policy, "metadata", None), "owner_approved", False)):
+        raise PolicyBlockedError(
+            f"{ctx}blocked: v2 grouping overlay policy is not owner-approved (development_cv_policy.metadata.owner_approved=false)."
+        )
+
+    if selection_policy is not None:
+        if require_approved and not bool(getattr(getattr(selection_policy, "metadata", None), "owner_approved", False)):
+            raise PolicyBlockedError(
+                f"{ctx}blocked: v2 selection_policy is not owner-approved (selection_policy.metadata.owner_approved=false)."
+            )
+        if getattr(selection_policy, "grouping_overlay_version", None) != ov_ver:
+            raise PolicyBlockedError(
+                f"{ctx}grouping_overlay_version mismatch: selection_policy="
+                f"{getattr(selection_policy, 'grouping_overlay_version', None)!r} vs development_cv_policy={ov_ver!r}."
+            )
+        if getattr(selection_policy, "primary_metric", None) != "within_xc_macro_average_precision":
+            raise PolicyBlockedError(
+                f"{ctx}requires selection_policy.primary_metric='within_xc_macro_average_precision' under v2."
+            )
+        if getattr(selection_policy, "threshold_source", None) != "xeno-canto_oof_only":
+            raise PolicyBlockedError(
+                f"{ctx}requires selection_policy.threshold_source='xeno-canto_oof_only' under v2."
+            )
+        if getattr(selection_policy, "pooled_is_headline_metric", None) is not False:
+            raise PolicyBlockedError(
+                f"{ctx}requires selection_policy.pooled_is_headline_metric=false under v2."
+            )
+        bs = getattr(selection_policy, "bootstrap", None)
+        if bs is None or getattr(bs, "cluster_key", None) != "overlay_group_id":
+            raise PolicyBlockedError(
+                f"{ctx}requires selection_policy.bootstrap.cluster_key='overlay_group_id' under v2."
+            )
+        sg = getattr(selection_policy, "shortcut_gate", None)
+        if sg is None or getattr(sg, "baseline", None) == "metadata_plus_duration":
+            raise PolicyBlockedError(
+                f"{ctx}requires an XC-only selection_policy.shortcut_gate.baseline under v2."
+            )
+
     if cli_overlay_dir is not None:
-        return Path(cli_overlay_dir)
-    if getattr(cv_policy, "grouping_overlay_path", None):
-        return Path(str(cv_policy.grouping_overlay_path))
-    if callable(getattr(cv_policy, "uses_grouping_overlay", None)) and cv_policy.uses_grouping_overlay():
-        ctx = f"Command '{command_name}' " if command_name else ""
+        resolved = Path(cli_overlay_dir)
+    elif getattr(cv_policy, "grouping_overlay_path", None):
+        resolved = Path(str(cv_policy.grouping_overlay_path))
+    else:
         raise PolicyBlockedError(
             f"{ctx}requires a grouping overlay directory (--overlay-dir or development_cv_policy.grouping_overlay_path); "
             "refusing to silently fall back to legacy Stage 6 grouping."
         )
-    return None
+
+    if verify_manifest_on_disk:
+        man_p = resolved / "overlay_manifest.json"
+        if not man_p.is_file():
+            raise PolicyBlockedError(f"{ctx}grouping overlay manifest missing: {man_p}")
+        actual_sha = sha256_file(man_p)
+        if actual_sha != str(ov_sha):
+            raise PolicyBlockedError(
+                f"{ctx}grouping overlay manifest SHA-256 mismatch: "
+                f"policy={ov_sha!r}, disk={actual_sha!r} ({man_p})."
+            )
+        disk_meta = json.loads(man_p.read_text(encoding="utf-8"))
+        if str(disk_meta.get("grouping_overlay_version") or "") != str(ov_ver):
+            raise PolicyBlockedError(
+                f"{ctx}grouping overlay version mismatch: "
+                f"policy={ov_ver!r}, disk={disk_meta.get('grouping_overlay_version')!r}."
+            )
+    return resolved
 
 
 def verify_phase_1_5_readiness(

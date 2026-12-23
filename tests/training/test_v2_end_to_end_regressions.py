@@ -217,9 +217,12 @@ def test_cross_policy_v2_and_readiness_overlay_binding_fail_closed(tmp_path: Pat
 
     # Missing overlay dir must fail closed when policy uses overlay v2
     class _OvCV:
+        group_key = "overlay_group_id"
+        fold_col = "overlay_development_fold"
         grouping_overlay_path = None
         grouping_overlay_version = "2.0.0"
         overlay_manifest_sha256 = "a" * 64
+        metadata = type("M", (), {"owner_approved": True})()
         minimum_positive_groups_per_target_fold = 1
         minimum_negative_groups_per_target_fold = 1
         minimum_positive_hours_per_target_fold = 0.01
@@ -690,3 +693,267 @@ def test_kaggle_notebooks_consistent_and_notebook04_uses_xc_only_baseline() -> N
             assert "/metadata_plus_duration_oof_audit.json" not in text
             assert "from pathlib import Path" in "".join(nb["cells"][3]["source"])
     assert len(commits) == 1, f"All 8 notebooks must pin the same commit; found {commits}"
+
+
+def test_resolve_effective_overlay_dir_blocks_legacy_bypass_and_unapproved_v2(tmp_path: Path) -> None:
+    from biocase_training.labels.policy import load_development_cv_policy, load_selection_policy
+
+    # 1. Supplying --overlay-dir with a legacy v1 policy MUST fail closed (no CLI bypass!)
+    v1_cv, _ = load_development_cv_policy(Path("configs/training/development_cv_policy.yaml"), require_approved=True)
+    v1_sel, _ = load_selection_policy(Path("configs/training/selection_policy.yaml"), require_approved=True)
+    with pytest.raises(PolicyBlockedError, match="legacy v1 policy"):
+        resolve_effective_overlay_dir(
+            Path("releases/grouping_overlay_v2_0_0"),
+            v1_cv,
+            selection_policy=v1_sel,
+            command_name="train-mil",
+            require_approved=True,
+        )
+
+    # 2. Prepared v2 policy bundle MUST stay blocked when require_approved=True
+    v2_cv, _ = load_development_cv_policy(
+        Path("configs/training/v2_xc_primary/development_cv_policy.yaml"), require_approved=False
+    )
+    v2_sel, _ = load_selection_policy(
+        Path("configs/training/v2_xc_primary/selection_policy.yaml"), require_approved=False
+    )
+    with pytest.raises(PolicyBlockedError, match="not owner-approved"):
+        resolve_effective_overlay_dir(
+            Path("releases/grouping_overlay_v2_0_0"),
+            v2_cv,
+            selection_policy=v2_sel,
+            command_name="train-mil",
+            require_approved=True,
+        )
+
+    # 3. Read-only audit (require_approved=False) succeeds and verifies real overlay SHA-256 on disk
+    resolved = resolve_effective_overlay_dir(
+        Path("releases/grouping_overlay_v2_0_0"),
+        v2_cv,
+        selection_policy=v2_sel,
+        command_name="phase-1-5-audit",
+        require_approved=False,
+        verify_manifest_on_disk=True,
+    )
+    assert resolved == Path("releases/grouping_overlay_v2_0_0")
+
+    # 4. Tampered/mismatched overlay manifest SHA on disk fails closed
+    bad_ov_dir = tmp_path / "bad_overlay"
+    bad_ov_dir.mkdir()
+    (bad_ov_dir / "overlay_manifest.json").write_text('{"grouping_overlay_version":"2.0.0"}', encoding="utf-8")
+    with pytest.raises(PolicyBlockedError, match="SHA-256 mismatch"):
+        resolve_effective_overlay_dir(
+            bad_ov_dir,
+            v2_cv,
+            selection_policy=v2_sel,
+            command_name="phase-1-5-audit",
+            require_approved=False,
+            verify_manifest_on_disk=True,
+        )
+
+
+def test_prepared_v2_policy_bundle_has_zero_technical_issues_and_stays_unapproved() -> None:
+    summary, _ = build_policy_decision_report(
+        Path("configs/training/v2_xc_primary"),
+        expected_release_id="run_20261220T071549Z",
+        expected_schema_version="1.4",
+    )
+    # Never fabricated: must stay unapproved!
+    assert summary["all_required_approved"] is False
+    assert summary["phase_4_policies_approved"] is False
+    assert summary["phase_5_policies_approved"] is False
+    assert summary["cross_policy_issues"] == []
+
+    # Every unresolved issue on Phase 4 policies must be strictly approval metadata only
+    for name, info in summary["policies"].items():
+        assert info["owner_approved"] is False, f"{name} must remain owner_approved: false"
+        if name == "cross_target_experiment_policy":
+            assert info["enabled"] is False
+            continue
+        for issue in info["unresolved_phase_4"]:
+            assert any(
+                tok in issue for tok in ("owner_approved is false", "approved_by is unset", "approval_date is unset")
+            ), f"Unexpected technical unresolved issue in {name}: {issue}"
+
+
+def test_real_loader_and_training_path_enforces_xc_only_scope_and_preserves_v1_provenance(tmp_path: Path) -> None:
+    """Exercise _load_bag_samples_from_release -> run_mil_cross_validation directly."""
+    import soundfile as sf
+    from biocase_training.cli import _load_bag_samples_from_release
+    from biocase_training.release.reader import DatasetV1Reader
+
+    rel_root = tmp_path / "release"
+    (rel_root / "policy").mkdir(parents=True)
+    (rel_root / "audio" / "16k").mkdir(parents=True)
+
+    # Create 12 tiny 3.0s WAV files: 3 folds x (2 XC pos/neg, 1 RW pos, 1 ESC50 neg)
+    sr = 16000
+    rng = np.random.default_rng(7)
+    ewi_rows = []
+    mf_rows = []
+    for f in range(3):
+        for cohort, site, ds, tag, state, strat in (
+            ("xeno-canto", "xeno-canto", "xc", "xc", "1", "not_applicable"),
+            ("xeno-canto", "xeno-canto", "xc", "xc", "0", "other_bird_clean"),
+            ("rwtrain", "unknown", "unknown", "rwtrain", "1", "not_applicable"),
+            ("esc50", "esc50", "esc50", "esc50", "0", "environment_clean"),
+        ):
+            iid = f"{cohort}_f{f}_{state}"
+            rel_wav = f"audio/16k/{iid}.wav"
+            wav_p = rel_root / rel_wav
+            sig = rng.normal(0.0, 0.1, size=int(3.0 * sr)).astype(np.float32)
+            sf.write(str(wav_p), sig, sr)
+            w_sha = sha256_file(wav_p)
+            v1_gid = f"v1_orig_{iid}"
+            v1_fold = (f + 1) % 3  # deliberately different from overlay_development_fold!
+            ov_gid = f"og2_{iid}"
+            ov_fold = f
+            for wi, (s0, s1) in enumerate(((0.0, 1.5), (1.5, 3.0))):
+                ewi_rows.append(
+                    {
+                        "window_id": f"{iid}_w{wi}",
+                        "instance_id": iid,
+                        "recording_id": iid,
+                        "split_group_id": v1_gid,
+                        "hard_group_id": f"hg_{iid}",
+                        "session_cluster_id": f"sc_{iid}",
+                        "split_role": "train",
+                        "development_fold": v1_fold,
+                        "formal_use_status": "permitted",
+                        "possible_overlap_cross_split": False,
+                        "is_teacher_only_view": False,
+                        "canonical_32k_path": rel_wav,
+                        "canonical_16k_path": rel_wav,
+                        "window_length_s": 1.5,
+                        "start_s": s0,
+                        "end_s": s1,
+                        "eligible": True,
+                        "is_teacher_view": False,
+                        "is_padded": False,
+                    }
+                )
+            for tid in DEFAULT_TARGETS:
+                mf_rows.append(
+                    {
+                        "instance_id": iid,
+                        "target_id": tid,
+                        "split_group_id": v1_gid,
+                        "v1_split_group_id": v1_gid,
+                        "development_fold": v1_fold,
+                        "v1_development_fold": v1_fold,
+                        "overlay_group_id": ov_gid,
+                        "overlay_development_fold": ov_fold,
+                        "hard_group_id": f"hg_{iid}",
+                        "session_cluster_id": f"sc_{iid}",
+                        "split_role": "train",
+                        "formal_use_status": "permitted",
+                        "source_cohort": cohort,
+                        "source_site": site,
+                        "source_dataset": ds,
+                        "raw_source_tag": tag,
+                        "target_state": state,
+                        "bag_state": state,
+                        "release_loss_mask": 1 if state == "1" else 0,
+                        "label_origin": "folder_category",
+                        "label_strength": "weak",
+                        "contamination_screen_complete": True,
+                        "clean_negative_eligible": state == "0",
+                        "negative_stratum": strat,
+                        "decoded_duration_s": 3.0,
+                        "canonical_16k_path": rel_wav,
+                        "canonical_16k_sha256": w_sha,
+                        "rw_stream_key": f"rw_stream:quelea:tail={10 + f}" if cohort == "rwtrain" else None,
+                    }
+                )
+
+    ewi_df = pd.DataFrame(ewi_rows)
+    ewi_df.to_parquet(rel_root / "policy" / "evaluation_window_index.parquet", index=False)
+    mf_df = pd.DataFrame(mf_rows)
+
+    lp = TrainingLabelPolicy.model_validate(
+        {
+            "metadata": {
+                "version": "2.0.0",
+                "owner_approved": True,
+                "approved_by": "test",
+                "approval_date": "2026-12-23",
+                "rationale": "test",
+                "source_release_id": "run_test",
+                "dataset_schema_version": "1.4",
+            },
+            "allowed_development_roles": ["train", "validation"],
+            "positives": {"allowed_label_origins": ["folder_category"], "allowed_label_strengths": ["weak"]},
+            "negatives": {
+                "allowed_negative_strata": ["environment_clean", "other_bird_clean"],
+                "authorize_downstream_training_mask_override": True,
+            },
+            "per_target_loss_weights": {t: 1.0 for t in DEFAULT_TARGETS},
+            "balancing_strategy": "none",
+            "incomplete_screen_policy": "exclude",
+            "cross_split_overlap_policy": "flag_and_sensitivity",
+            "pretrained_exposure_policy": "not_applicable_task_trained",
+            "unknown_provenance_policy": "retain_disclose",
+            "training_cohort_scope": "xeno_canto_only",
+        }
+    )
+
+    fcfg = FeatureConfig(feature_type="log_mel", sample_rate_hz=16000, n_mels=16, f_max_hz=7500.0)
+    reader = DatasetV1Reader(rel_root)
+    samples, _, load_report = _load_bag_samples_from_release(
+        reader=reader,
+        manifest_df=mf_df,
+        label_policy=lp,
+        window_length_s=1.5,
+        sample_rate_hz=16000,
+        fixed_window_count=2,
+        feature_cfg=fcfg,
+        cache_dir=tmp_path / "cache",
+        seed=202604,
+        fold_col="overlay_development_fold",
+    )
+    assert load_report["training_cohort_scope"] == "xeno_canto_only"
+    assert load_report["retained_train_scope_instances"] == 6  # XC only!
+    assert load_report["retained_eval_only_cross_source_instances"] == 6  # RW + ESC-50 eval only!
+
+    for b in samples:
+        if b.source_cohort == "xeno-canto":
+            assert b.mask.sum() > 0
+        else:
+            assert b.mask.sum() == 0, f"Non-XC cohort {b.source_cohort} leaked into training mask!"
+            assert b.eval_mask is not None and b.eval_mask.sum() > 0
+
+    cfg = MILTrainConfig(
+        experiment_id="xc_scope_e2e",
+        model_family="crnn_mil",
+        pooling_mode="mean",
+        epochs=1,
+        batch_size_bags=4,
+        seed=202604,
+        bootstrap_replicates=20,
+        dataset_release_id="run_test",
+        dataset_manifest_sha256="1" * 64,
+        dataset_schema_version="1.4",
+        split_fold_protocol="option_a_five_fold_combined_train_validation",
+        grouping_overlay_version="2.0.0",
+        overlay_manifest_sha256="2" * 64,
+        group_key="overlay_group_id",
+        fold_col="overlay_development_fold",
+        primary_metric="within_xc_macro_average_precision",
+        threshold_source="xeno-canto_oof_only",
+    )
+    res = run_mil_cross_validation(
+        samples,
+        lambda: build_task_trained_crnn_mil(n_mels=16, base_channels=4, rnn_hidden=4, pooling_mode="mean", dropout=0.0, top_k=1),
+        cfg,
+        tmp_path / "out",
+    )
+    oof_df = pd.read_parquet(res["oof_predictions_path"])
+    assert {"v1_split_group_id", "v1_development_fold", "overlay_group_id", "overlay_development_fold", "in_training_scope"}.issubset(oof_df.columns)
+    assert set(oof_df["source_cohort"].unique()) == {"xeno-canto", "rwtrain", "esc50"}
+    assert oof_df.loc[oof_df["source_cohort"] == "xeno-canto", "in_training_scope"].all()
+    assert not oof_df.loc[oof_df["source_cohort"] != "xeno-canto", "in_training_scope"].any()
+    # Original Dataset v1 fold MUST remain preserved distinctly from overlay_development_fold
+    assert (oof_df["v1_development_fold"].astype(int) != oof_df["overlay_development_fold"].astype(int)).all()
+    assert res["threshold_source"] == "xeno-canto_oof_only"
+    assert res["deployment_thresholds_oof"] == res["primary_within_xc_headline"]["xc_thresholds"]
+

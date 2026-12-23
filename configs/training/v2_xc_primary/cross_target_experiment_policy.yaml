@@ -1,0 +1,23 @@
+# BioCASE v2 Cross-Target Negative Experiment Policy (DISABLED)
+
+metadata:
+  version: "2.0.0-draft"
+  owner_approved: false
+  approved_by: null
+  approval_date: null
+  rationale: >-
+    Cross-target negatives remain disabled because Dataset v1 has zero verified clean cross-target
+    negatives and absence of also_species is not proof of target absence.
+  source_release_id: "run_20261220T071549Z"
+  dataset_schema_version: "1.4"
+
+enabled: false
+separate_from_primary_arm: true
+never_modify_locked_test_labels: true
+require_explicit_exclusivity_evidence: true
+exclude_also_species: true
+exclude_conflicts: true
+exclude_unresolved_taxonomy: true
+exclude_contamination_flags: true
+exclude_incomplete_screens: true
+label_description: "heuristic_weak_supervision_experimental_only"

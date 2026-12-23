@@ -1,0 +1,58 @@
+# BioCASE v2 XC-Primary Shortcut Evaluation Policy (AWAITING FRESH OWNER SIGN-OFF)
+
+metadata:
+  version: "2.0.0-draft"
+  owner_approved: false
+  approved_by: null
+  approval_date: null
+  rationale: >-
+    Matches selection_policy.yaml practical_delta_macro_ap=0.02, expands shortcut feature allowlists
+    to cover bit rate, XC country, recordist, and call-activity/density tiers, and requires mandatory
+    within-xeno-canto shortcut checks on overlay v2.0.0 folds.
+  source_release_id: "run_20261220T071549Z"
+  dataset_schema_version: "1.4"
+
+metadata_duration_categorical_cols:
+  - source_site
+  - source_dataset
+  - container_format
+  - codec_name
+  - xc_country
+  - recordist
+  - peak_tier
+
+metadata_duration_numeric_cols:
+  - native_sample_rate_hz
+  - channels
+  - decoded_duration_s
+  - rms_dbfs
+  - noise_floor_dbfs
+  - dynamic_range_db
+  - effective_bandwidth_hz
+  - clipping_fraction
+  - dc_offset
+  - near_silence_fraction
+  - bit_rate_bps
+  - active_fraction
+  - low_fraction
+  - medium_fraction
+  - high_fraction
+
+inactive_audio_ltas_cols:
+  - low_act_ltas_b0
+  - low_act_ltas_b1
+  - low_act_ltas_b2
+  - low_act_ltas_b3
+  - low_act_ltas_b4
+  - low_act_ltas_b5
+  - low_act_ltas_b6
+  - low_act_ltas_b7
+  - low_act_centroid_hz
+  - low_act_flatness
+
+practical_delta_macro_ap: 0.02
+require_within_cohort_check: true
+disqualifying_outcomes:
+  - shortcut_gate_failed
+  - within_cohort_shortcut_failed
+  - insufficient_cohort_support

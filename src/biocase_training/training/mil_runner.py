@@ -109,6 +109,10 @@ class BagTensorSample:
     overlay_group_id: str | None = None
     overlay_development_fold: int | None = None
     rw_stream_key: str | None = None
+    v1_split_group_id: str | None = None
+    v1_development_fold: int | None = None
+    eval_y: np.ndarray | None = None  # optional cross-source eval labels (defaults to y)
+    eval_mask: np.ndarray | None = None  # optional cross-source eval mask (defaults to mask)
 
 
 def _sample_group_id(b: BagTensorSample, group_key: str) -> str:
@@ -217,8 +221,10 @@ def validate_baseline_before_training(samples: list[BagTensorSample], cfg: MILTr
     for b in samples:
         gid = _sample_group_id(b, cfg.group_key)
         fld = _sample_fold(b, cfg.fold_col)
+        ev_y = b.eval_y if b.eval_y is not None else b.y
+        ev_m = b.eval_mask if b.eval_mask is not None else b.mask
         for c, tid in enumerate(cfg.target_ids):
-            if b.mask[c] > 0:
+            if ev_m[c] > 0:
                 rec = {
                     "instance_id": b.instance_id,
                     "target_id": tid,
@@ -226,7 +232,7 @@ def validate_baseline_before_training(samples: list[BagTensorSample], cfg: MILTr
                     "development_fold": fld,
                     "split_role": b.split_role,
                     "source_cohort": b.source_cohort,
-                    "y": int(b.y[c]),
+                    "y": int(ev_y[c]),
                 }
                 if cfg.group_key == "overlay_group_id":
                     rec["overlay_group_id"] = gid
@@ -632,9 +638,11 @@ def train_single_fold_mil(
                 f"Resume checkpoint {ckpt_dir / 'latest.json'} is missing best_model.pt; cannot guarantee best-state restoration."
             )
 
-    # Index fit_samples ONLY by effective group_key for group-level epoch shuffling
+    # Index fit_samples ONLY by effective group_key for group-level epoch shuffling.
+    # Strictly exclude samples whose training mask is all-zero (e.g. non-XC cohorts under xeno_canto_only).
+    active_fit_samples = [b for b in fit_samples if float(np.asarray(b.mask).sum()) > 0.0]
     by_group: dict[str, list[BagTensorSample]] = {}
-    for b in fit_samples:
+    for b in active_fit_samples:
         by_group.setdefault(_sample_group_id(b, cfg.group_key), []).append(b)
     all_groups = list(by_group.keys())
 
@@ -779,18 +787,25 @@ def train_single_fold_mil(
     window_preds_available = True
     for idx, b in enumerate(val_samples):
         eff_gid = _sample_group_id(b, cfg.group_key)
+        ev_y = b.eval_y if b.eval_y is not None else b.y
+        ev_m = b.eval_mask if b.eval_mask is not None else b.mask
+        v1_gid = str(b.v1_split_group_id) if b.v1_split_group_id is not None else str(b.split_group_id)
+        v1_fld = int(b.v1_development_fold) if b.v1_development_fold is not None else int(b.development_fold)
         for c, tid in enumerate(cfg.target_ids):
-            if float(b.mask[c]) <= 0.0:
+            if float(ev_m[c]) <= 0.0:
                 continue
             row_o: dict[str, Any] = {
                 "instance_id": b.instance_id,
                 "split_group_id": eff_gid,
                 "development_fold": int(held_out_fold),
+                "v1_split_group_id": v1_gid,
+                "v1_development_fold": v1_fld,
                 "split_role": b.split_role,
                 "source_cohort": b.source_cohort,
                 "target_id": tid,
-                "y": int(b.y[c]),
+                "y": int(ev_y[c]),
                 "prob": float(val_probs[idx, c]),
+                "in_training_scope": bool(float(b.mask[c]) > 0.0),
                 "decoded_duration_s": float(b.decoded_duration_s),
                 "possible_overlap_cross_split": bool(b.possible_overlap_cross_split),
                 "n_windows": int(b.features.shape[0]),
@@ -1516,9 +1531,12 @@ def run_multi_seed_mil_cv(
             "instance_id",
             "split_group_id",
             "development_fold",
+            "v1_split_group_id",
+            "v1_development_fold",
             "overlay_group_id",
             "overlay_development_fold",
             "rw_stream_key",
+            "in_training_scope",
             "split_role",
             "source_cohort",
             "target_id",

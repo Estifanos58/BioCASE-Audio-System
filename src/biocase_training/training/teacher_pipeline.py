@@ -727,6 +727,8 @@ def generate_fitted_teacher_oof_from_folds(
                     "window_id": str(b.window_ids[w_i]),
                     "instance_id": b.instance_id,
                     "development_fold": int(f),
+                    "v1_split_group_id": str(b.v1_split_group_id) if b.v1_split_group_id is not None else str(b.split_group_id),
+                    "v1_development_fold": int(b.v1_development_fold) if b.v1_development_fold is not None else int(b.development_fold),
                     "window_index": int(w_i),
                     "start_s": float(b.window_starts_s[w_i]),
                     "end_s": float(b.window_ends_s[w_i]),
@@ -1210,6 +1212,8 @@ def generate_nested_teacher_oof_for_distillation(
                         "outer_fold": int(outer_f),
                         "inner_fold": int(inner_f),
                         "development_fold": int(inner_f),
+                        "v1_split_group_id": str(b.v1_split_group_id) if b.v1_split_group_id is not None else str(b.split_group_id),
+                        "v1_development_fold": int(b.v1_development_fold) if b.v1_development_fold is not None else int(b.development_fold),
                         "window_index": int(w_i),
                         "start_s": float(b.window_starts_s[w_i]),
                         "end_s": float(b.window_ends_s[w_i]),
@@ -1602,6 +1606,10 @@ def attach_aligned_teacher_targets_to_student_bags(
                 overlay_group_id=b.overlay_group_id,
                 overlay_development_fold=b.overlay_development_fold,
                 rw_stream_key=b.rw_stream_key,
+                v1_split_group_id=b.v1_split_group_id,
+                v1_development_fold=b.v1_development_fold,
+                eval_y=b.eval_y,
+                eval_mask=b.eval_mask,
             )
         )
     cov_frac = float(covered_cnt / total_cnt) if total_cnt else 0.0

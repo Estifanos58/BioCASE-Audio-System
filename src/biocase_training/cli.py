@@ -382,8 +382,14 @@ def _load_bag_samples_from_release(
     seed: int = 202604,
     load_raw_waveforms: bool = False,
     all_windows: bool = False,
+    fold_col: str = "development_fold",
 ) -> tuple[list[BagTensorSample], pd.DataFrame, dict]:
-    """Load real canonical audio bags & fingerprinted spectrograms strictly honoring no-padding & policy masks."""
+    """Load real canonical audio bags & fingerprinted spectrograms strictly honoring no-padding & policy masks.
+
+    Derives separate training masks (enforcing `training_cohort_scope`) and evaluation masks
+    (retaining cross-source RW/ESC-50 cohorts for diagnostics), while independently preserving
+    original Dataset v1 grouping fields (`v1_split_group_id`, `v1_development_fold`).
+    """
     ewi = reader.read_table("policy/evaluation_window_index.parquet")
     allowed_roles = set(getattr(label_policy, "allowed_development_roles")) - {"locked_test", "excluded"}
     bags, bag_stats = build_recording_bags(
@@ -395,11 +401,28 @@ def _load_bag_samples_from_release(
         allowed_roles=allowed_roles,
         sampling_strategy="uniform_stratified",
     )
-    masked = derive_training_masks(manifest_df, label_policy, held_out_fold=None, role_filter="eval_only")  # type: ignore[arg-type]
+    eff_fold_col = fold_col if fold_col in manifest_df.columns else "development_fold"
+    train_masked = derive_training_masks(
+        manifest_df,
+        label_policy,
+        held_out_fold=None,
+        role_filter="development_all",
+        apply_training_cohort_scope=True,
+        fold_col=eff_fold_col,
+    )
+    eval_masked = derive_training_masks(
+        manifest_df,
+        label_policy,
+        held_out_fold=None,
+        role_filter="eval_only",
+        apply_training_cohort_scope=False,
+        fold_col=eff_fold_col,
+    )
     mask_reason_counts = {
-        str(k): int(v) for k, v in masked["training_mask_reason"].value_counts().sort_index().items()
+        str(k): int(v) for k, v in train_masked["training_mask_reason"].value_counts().sort_index().items()
     }
-    by_iid = {str(k): g for k, g in masked.groupby("instance_id", sort=False)}
+    eval_by_iid = {str(k): g for k, g in eval_masked.groupby("instance_id", sort=False)}
+    train_by_iid = {str(k): g for k, g in train_masked.groupby("instance_id", sort=False)}
     cache = FingerprintedFeatureCache(cache_dir)
     f_fp = feature_cfg.fingerprint()
     sr_col = "canonical_32k_path" if int(sample_rate_hz) == 32000 else "canonical_16k_path"
@@ -412,15 +435,18 @@ def _load_bag_samples_from_release(
     dropped_all_masked = 0
     retained_pos_rows = 0
     retained_neg_rows = 0
+    retained_train_scope_instances = 0
+    retained_eval_only_cross_source_instances = 0
 
     for bag in bags:
         if all_windows and bag.selected_window_count < fixed_window_count:
             continue
-        sub = by_iid.get(bag.instance_id)
-        if sub is None:
+        sub_eval = eval_by_iid.get(bag.instance_id)
+        sub_train = train_by_iid.get(bag.instance_id)
+        if sub_eval is None:
             dropped_missing_manifest += 1
             continue
-        first = sub.iloc[0]
+        first = sub_eval.iloc[0]
         rel_p = str(first.get(sr_col) or "")
         a_sha = str(first.get(sha_col) or "")
         if not rel_p:
@@ -429,22 +455,34 @@ def _load_bag_samples_from_release(
         y = np.full(len(DEFAULT_TARGETS), np.nan, dtype=np.float32)
         m = np.zeros(len(DEFAULT_TARGETS), dtype=np.float32)
         w = np.ones(len(DEFAULT_TARGETS), dtype=np.float32)
+        ev_y = np.full(len(DEFAULT_TARGETS), np.nan, dtype=np.float32)
+        ev_m = np.zeros(len(DEFAULT_TARGETS), dtype=np.float32)
         for c, tid in enumerate(DEFAULT_TARGETS):
-            tr = sub[sub["target_id"] == tid]
-            if tr.empty:
-                continue
-            r = tr.iloc[0]
-            if float(r["training_loss_mask"]) > 0.0:
-                y[c] = float(r["training_y"])
-                m[c] = 1.0
-                w[c] = float(r["training_target_weight"])
-                if y[c] == 1.0:
-                    retained_pos_rows += 1
-                elif y[c] == 0.0:
-                    retained_neg_rows += 1
-        if m.sum() == 0:
+            tr_ev = sub_eval[sub_eval["target_id"] == tid]
+            if not tr_ev.empty:
+                re = tr_ev.iloc[0]
+                if float(re["training_loss_mask"]) > 0.0:
+                    ev_y[c] = float(re["training_y"])
+                    ev_m[c] = 1.0
+            if sub_train is not None:
+                tr_row = sub_train[sub_train["target_id"] == tid]
+                if not tr_row.empty:
+                    rt = tr_row.iloc[0]
+                    if float(rt["training_loss_mask"]) > 0.0:
+                        y[c] = float(rt["training_y"])
+                        m[c] = 1.0
+                        w[c] = float(rt["training_target_weight"])
+                        if y[c] == 1.0:
+                            retained_pos_rows += 1
+                        elif y[c] == 0.0:
+                            retained_neg_rows += 1
+        if m.sum() == 0 and ev_m.sum() == 0:
             dropped_all_masked += 1
             continue
+        if m.sum() > 0:
+            retained_train_scope_instances += 1
+        else:
+            retained_eval_only_cross_source_instances += 1
         win_sig = compute_window_signature(bag.window_ids, bag.start_s, bag.end_s)
         cached = cache.get(
             bag.instance_id,
@@ -512,6 +550,18 @@ def _load_bag_samples_from_release(
                     if "rw_stream_key" in first.index and pd.notna(first["rw_stream_key"]) and str(first["rw_stream_key"]).strip()
                     else None
                 ),
+                v1_split_group_id=(
+                    str(first["v1_split_group_id"])
+                    if "v1_split_group_id" in first.index and pd.notna(first["v1_split_group_id"])
+                    else str(bag.split_group_id)
+                ),
+                v1_development_fold=(
+                    int(first["v1_development_fold"])
+                    if "v1_development_fold" in first.index and pd.notna(first["v1_development_fold"])
+                    else int(bag.development_fold)
+                ),
+                eval_y=ev_y,
+                eval_mask=ev_m,
             )
         )
     report = {
@@ -521,8 +571,11 @@ def _load_bag_samples_from_release(
         "dropped_missing_audio_path": int(dropped_missing_audio),
         "dropped_all_targets_masked": int(dropped_all_masked),
         "retained_instances": int(len(samples)),
+        "retained_train_scope_instances": int(retained_train_scope_instances),
+        "retained_eval_only_cross_source_instances": int(retained_eval_only_cross_source_instances),
         "retained_positive_rows": int(retained_pos_rows),
         "retained_clean_negative_rows": int(retained_neg_rows),
+        "training_cohort_scope": getattr(label_policy, "training_cohort_scope", None),
         "mask_reason_counts": mask_reason_counts,
         "raw_waveforms_loaded_for_aug": bool(load_raw_waveforms),
     }
@@ -759,7 +812,14 @@ def phase_1_5_audit_cmd(
     reader = DatasetV1Reader(release_root)
     info = reader.preflight(verify_all_audio_checksums=False)
     cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=False)
-    eff_overlay_dir = resolve_effective_overlay_dir(overlay_dir, cvp, command_name="phase-1-5-audit")
+    selp_raw, _ = load_selection_policy(policy_dir / "selection_policy.yaml", require_approved=False)
+    eff_overlay_dir = resolve_effective_overlay_dir(
+        overlay_dir,
+        cvp,
+        selection_policy=selp_raw,
+        command_name="phase-1-5-audit",
+        require_approved=False,
+    )
     manifest_df = build_recording_target_manifest(
         reader,
         overlay_dir=eff_overlay_dir,
@@ -969,7 +1029,9 @@ def train_mil_cmd(
     raw_cfg = _load_yaml_dict_optional(cfg_path)
     aug_cfg = _load_augmentation_config(policy_dir, allow_val_sources_default=cvp.allow_validation_role_in_augmentation_pool)
 
-    eff_overlay_dir = resolve_effective_overlay_dir(overlay_dir, cvp, command_name="train-mil")
+    eff_overlay_dir = resolve_effective_overlay_dir(
+        overlay_dir, cvp, selection_policy=selp, command_name="train-mil", require_approved=True
+    )
     manifest_df = build_recording_target_manifest(
         reader,
         overlay_dir=eff_overlay_dir,
@@ -1022,6 +1084,7 @@ def train_mil_cmd(
         seed=seed_list[0],
         load_raw_waveforms=aug_cfg.has_waveform_transforms,
         all_windows=True,
+        fold_col=eff_fold_col,
     )
     atomic_write_json(output_dir / "data_loading_report.json", load_report)
     fold_aug_hashes = _compute_fold_aug_pool_hashes(reader, allow_validation_role_sources=cvp.allow_validation_role_in_augmentation_pool)
@@ -1316,7 +1379,9 @@ def benchmark_encoders_cmd(
             target_mapping=raw.get("target_label_mapping"),
         )
 
-    eff_overlay_dir = resolve_effective_overlay_dir(overlay_dir, cvp, command_name="benchmark-encoders")
+    eff_overlay_dir = resolve_effective_overlay_dir(
+        overlay_dir, cvp, selection_policy=selp, command_name="benchmark-encoders", require_approved=True
+    )
     manifest_df = build_recording_target_manifest(
         reader,
         overlay_dir=eff_overlay_dir,
@@ -1504,7 +1569,9 @@ def select_teacher_cmd(policy_dir: Path, overlay_dir: Path | None, release_root:
     selp, sel_sha = load_selection_policy(policy_dir / "selection_policy.yaml", require_approved=True)
     shortcut_policy, _ = load_shortcut_policy(policy_dir / "shortcut_policy.yaml", require_approved=True)
     label_policy, _ = load_training_label_policy(policy_dir / "training_label_policy.yaml", require_approved=True)
-    eff_overlay_dir = resolve_effective_overlay_dir(overlay_dir, cvp, command_name="select-teacher")
+    eff_overlay_dir = resolve_effective_overlay_dir(
+        overlay_dir, cvp, selection_policy=selp, command_name="select-teacher", require_approved=True
+    )
     candidate_manifest = build_recording_target_manifest(
         reader,
         overlay_dir=eff_overlay_dir,
@@ -1622,6 +1689,14 @@ def select_teacher_cmd(policy_dir: Path, overlay_dir: Path | None, release_root:
         for col in ("split_group_id", "development_fold", "split_role"):
             if not (compare[col].astype(str) == compare[f"{col}_expected"].astype(str)).all():
                 raise click.ClickException(f"Candidate OOF {col} assignments mismatch against frozen Dataset v1.")
+        if eff_overlay_dir is not None:
+            for v1_col in ("v1_split_group_id", "v1_development_fold"):
+                if v1_col in compare.columns and v1_col in expected_keyed.columns:
+                    v1_exp = expected_keyed[v1_col].reindex(compare.index)
+                    if not (compare[v1_col].astype(str) == v1_exp.astype(str)).all():
+                        raise click.ClickException(
+                            f"Candidate OOF {v1_col} provenance mismatch against original Dataset v1."
+                        )
         if not np.array_equal(
             pd.to_numeric(compare["y"], errors="coerce").to_numpy(dtype=np.float64),
             compare["training_y"].to_numpy(dtype=np.float64),
@@ -1937,6 +2012,7 @@ def select_teacher_cmd(policy_dir: Path, overlay_dir: Path | None, release_root:
                         output_dir / "_verify_feature_cache",
                         seed=bag_seed,
                         load_raw_waveforms=False,
+                        fold_col=eff_fold_col,
                     )
                     sample_cache[cache_k] = b_samples
                 val_bags = [
@@ -2158,7 +2234,9 @@ def generate_oof_cmd(
     )
     cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=True)
     selp, _ = load_selection_policy(policy_dir / "selection_policy.yaml", require_approved=True)
-    eff_overlay_dir = resolve_effective_overlay_dir(overlay_dir, cvp, command_name="generate-oof")
+    eff_overlay_dir = resolve_effective_overlay_dir(
+        overlay_dir, cvp, selection_policy=selp, command_name="generate-oof", require_approved=True
+    )
     manifest_df = build_recording_target_manifest(
         reader,
         overlay_dir=eff_overlay_dir,
@@ -2236,7 +2314,7 @@ def generate_oof_cmd(
             factory = lambda: build_task_trained_crnn_mil(n_mels=fcfg.n_mels, base_channels=int(model_config["base_channels"]), rnn_hidden=int(model_config["rnn_hidden"]), pooling_mode=str(model_config["pooling_mode"]), dropout=float(model_config.get("dropout", 0.25)), top_k=int(model_config.get("top_k", 2)), lse_temperature=float(model_config.get("lse_temperature", 1.0)))  # noqa: E731
         samples, _, load_report = _load_bag_samples_from_release(
             reader, manifest_df, lp, eff_window_length_s, fcfg.sample_rate_hz, eff_fixed_window_count, fcfg, output_dir / "feature_cache",
-            seed=seed, load_raw_waveforms=aug_cfg.has_waveform_transforms,
+            seed=seed, load_raw_waveforms=aug_cfg.has_waveform_transforms, fold_col=eff_fold_col,
         )
         atomic_write_json(output_dir / "data_loading_report.json", load_report)
         pp_cfg = frozen_pp
@@ -2315,7 +2393,8 @@ def generate_oof_cmd(
             fcfg = FeatureConfig(feature_type="log_mel", sample_rate_hz=sample_rate_hz, f_max_hz=min(14000.0, sample_rate_hz / 2.0 - 500.0))
             factory = lambda: build_task_trained_crnn_mil(n_mels=fcfg.n_mels, pooling_mode=pooling_mode)  # noqa: E731
         samples, _, _ = _load_bag_samples_from_release(
-            reader, manifest_df, lp, window_length_s, sample_rate_hz, fixed_window_count, fcfg, output_dir / "feature_cache"
+            reader, manifest_df, lp, window_length_s, sample_rate_hz, fixed_window_count, fcfg, output_dir / "feature_cache",
+            fold_col=eff_fold_col,
         )
         res = generate_fitted_teacher_oof_from_folds(
             samples=samples,
@@ -2482,7 +2561,9 @@ def train_student_cmd(
     lp, _ = load_training_label_policy(policy_dir / "training_label_policy.yaml", require_approved=True)
     cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=True)
     selp, sel_sha = load_selection_policy(policy_dir / "selection_policy.yaml", require_approved=True)
-    eff_overlay_dir = resolve_effective_overlay_dir(overlay_dir, cvp, command_name="train-student")
+    eff_overlay_dir = resolve_effective_overlay_dir(
+        overlay_dir, cvp, selection_policy=selp, command_name="train-student", require_approved=True
+    )
     manifest_df = build_recording_target_manifest(
         reader,
         overlay_dir=eff_overlay_dir,
@@ -2554,7 +2635,7 @@ def train_student_cmd(
     )
     base_samples, win_df, load_report = _load_bag_samples_from_release(
         reader, manifest_df, lp, eff_wl, eff_sr, eff_fwc, fcfg, output_dir / "feature_cache",
-        seed=seed_list[0], load_raw_waveforms=aug_cfg.has_waveform_transforms,
+        seed=seed_list[0], load_raw_waveforms=aug_cfg.has_waveform_transforms, fold_col=eff_fold_col,
     )
     atomic_write_json(output_dir / "data_loading_report.json", load_report)
     nested_oof, _ = verify_nested_teacher_oof_artifact(

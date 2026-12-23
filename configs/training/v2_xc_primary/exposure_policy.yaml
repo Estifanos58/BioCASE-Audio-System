@@ -1,0 +1,29 @@
+# BioCASE v2 Pretrained-Model & Cloud Exposure Policy (AWAITING FRESH OWNER SIGN-OFF)
+
+metadata:
+  version: "2.0.0-draft"
+  owner_approved: false
+  approved_by: null
+  approval_date: null
+  rationale: >-
+    Keeps Kaggle private audio upload DISABLED (false) and approved_pretrained_checkpoints empty
+    until external licenses and SHA-256 checkpoint digests are independently verified.
+  source_release_id: "run_20261220T071549Z"
+  dataset_schema_version: "1.4"
+
+required_cohorts:
+  - esc50
+  - xeno-canto
+  - rwtrain
+  - rwtest
+  - other_untagged
+
+allowed_exposure_labels:
+  - documented_overlap
+  - possible_overlap
+  - unknown
+  - documented_disjoint
+
+require_evidence_for_disjoint: true
+allow_kaggle_private_audio_upload: false
+approved_pretrained_checkpoints: []

@@ -108,16 +108,28 @@ def run_frozen_encoder_benchmark(
     cache = FingerprintedFeatureCache(cache_dir)
     preprocess_fp = f"{entry.model_name}_{entry.version}_{entry.sample_rate_hz}_{entry.segment_length_s}"
 
-    # Apply the EXACT approved training-label policy INCLUDING the model/cohort exposure matrix!
-    masked = derive_training_masks(
+    # Apply BOTH training-scope mask (for fitting) and full cross-source eval mask (for diagnostics)
+    train_masked = derive_training_masks(
+        manifest_df,
+        label_policy,
+        held_out_fold=None,
+        role_filter="development_all",
+        model_cohort_exposure=dict(exposures),
+        apply_training_cohort_scope=True,
+        fold_col=fold_col,
+    )
+    dev = derive_training_masks(
         manifest_df,
         label_policy,
         held_out_fold=None,
         role_filter="eval_only",
         model_cohort_exposure=dict(exposures),
+        apply_training_cohort_scope=False,
+        fold_col=fold_col,
     )
     allowed_roles = set(label_policy.allowed_development_roles) - set(label_policy.forbidden_roles) - {"locked_test", "excluded"}
-    dev = masked[masked["split_role"].isin(allowed_roles)].copy()
+    dev = dev[dev["split_role"].isin(allowed_roles)].copy()
+    train_masked = train_masked[train_masked["split_role"].isin(allowed_roles)].copy()
     assert_locked_test_excluded(dev["split_role"], f"encoder_benchmark:{entry.model_name}")
 
     target_ids = list(DEFAULT_TARGETS)
@@ -187,10 +199,14 @@ def run_frozen_encoder_benchmark(
                 continue
             eff_gid = str(r[group_key]) if group_key in r.index else str(r["split_group_id"])
             eff_fld = int(r[fold_col]) if fold_col in r.index else int(r["development_fold"])
+            v1_gid = str(r["v1_split_group_id"]) if "v1_split_group_id" in r.index else str(r["split_group_id"])
+            v1_fld = int(r["v1_development_fold"]) if "v1_development_fold" in r.index else int(r["development_fold"])
             zs_rec: dict[str, Any] = {
                 "instance_id": iid,
                 "split_group_id": eff_gid,
                 "development_fold": eff_fld,
+                "v1_split_group_id": v1_gid,
+                "v1_development_fold": v1_fld,
                 "split_role": str(r["split_role"]),
                 "source_cohort": str(r["source_cohort"]),
                 "target_id": tid,
@@ -288,25 +304,36 @@ def run_frozen_encoder_benchmark(
         }
 
     # 2. Build BagTensorSamples for frozen-embedding linear/MIL 5-fold CV (requires OOF!)
+    # Training uses `train_masked` (honoring training_cohort_scope); eval retains `dev` cross-source rows.
+    tr_by_iid = {str(k): g for k, g in train_masked.groupby("instance_id", sort=False)}
     samples: list[BagTensorSample] = []
     for iid in rec_ids:
         if common_eligible_ids is not None and iid not in common_eligible_ids:
             continue
         sub = dev[dev["instance_id"] == iid]
+        sub_tr = tr_by_iid.get(iid)
         first = sub.iloc[0]
         y = np.full(len(target_ids), np.nan, dtype=np.float32)
         m = np.zeros(len(target_ids), dtype=np.float32)
         w = np.ones(len(target_ids), dtype=np.float32)
+        ev_y = np.full(len(target_ids), np.nan, dtype=np.float32)
+        ev_m = np.zeros(len(target_ids), dtype=np.float32)
         for c, tid in enumerate(target_ids):
-            tr = sub[sub["target_id"] == tid]
-            if tr.empty:
-                continue
-            r = tr.iloc[0]
-            if float(r["training_loss_mask"]) > 0.0:
-                y[c] = float(r["training_y"])
-                m[c] = 1.0
-                w[c] = float(r["training_target_weight"])
-        if m.sum() == 0:
+            tr_ev = sub[sub["target_id"] == tid]
+            if not tr_ev.empty:
+                re = tr_ev.iloc[0]
+                if float(re["training_loss_mask"]) > 0.0:
+                    ev_y[c] = float(re["training_y"])
+                    ev_m[c] = 1.0
+            if sub_tr is not None:
+                tr_row = sub_tr[sub_tr["target_id"] == tid]
+                if not tr_row.empty:
+                    rt = tr_row.iloc[0]
+                    if float(rt["training_loss_mask"]) > 0.0:
+                        y[c] = float(rt["training_y"])
+                        m[c] = 1.0
+                        w[c] = float(rt["training_target_weight"])
+        if m.sum() == 0 and ev_m.sum() == 0:
             continue
         w_ids, w_starts, w_ends = window_meta_by_instance[iid]  # type: ignore[index]
         samples.append(
@@ -342,6 +369,10 @@ def run_frozen_encoder_benchmark(
                     if "rw_stream_key" in first.index and pd.notna(first["rw_stream_key"]) and str(first["rw_stream_key"]).strip()
                     else None
                 ),
+                v1_split_group_id=str(first["v1_split_group_id"]) if "v1_split_group_id" in first.index else str(first["split_group_id"]),
+                v1_development_fold=int(first["v1_development_fold"]) if "v1_development_fold" in first.index else int(first["development_fold"]),
+                eval_y=ev_y,
+                eval_mask=ev_m,
             )
         )
 
