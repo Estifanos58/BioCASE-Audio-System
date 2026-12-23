@@ -1,5 +1,8 @@
 # BioCASE Audio System — Dataset Preparation Pipeline (Stages 0–13)
 
+> **Current training governance:** Use the approved v2 XC-primary policies in `configs/training/v2_xc_primary/` and checksum-pinned grouping overlay v2.0.0. Estifanos Kebede recorded approval on 2026-12-23. The v1 decisions dated 2026-12-22 remain historical. Within-XC macro AP is primary, thresholds come from XC OOF only, and pooled metrics are diagnostic. Phase 4 remains blocked whenever the approved support or shortcut gates fail. Cross-target experimentation remains disabled. See [v2 owner decisions](docs/V2_OWNER_SIGN_OFF_DECISIONS.md) and [Kaggle execution](docs/kaggle_execution.md).
+
+
 Offline AI-Based Smart Pest Detection and Deterrence System for Ethiopian Smallholder Farms.
 
 This repository implements the complete **Stages 0–13** (Pass A1 and Pass A2) BioCASE Dataset v1 Preparation Pipeline ([docs/BioCASE_Dataset_Preparation_Pipeline_Master_Plan_v1.4.md](docs/BioCASE_Dataset_Preparation_Pipeline_Master_Plan_v1.4.md) and [docs/MASTER_PLAN_v1.4.md](docs/MASTER_PLAN_v1.4.md)).
@@ -112,15 +115,15 @@ python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml 
 
 Implemented as a **separate, modular package** under `src/biocase_training/` following [docs/Model_Training_Master_Plan.md](docs/Model_Training_Master_Plan.md) (v1.2). It treats the frozen Dataset v1 release (`../biocase_dataset_v1_r2`) strictly **read-only** and does not modify `src/biocase_pipeline/` (Stages `0–13`).
 
-- **Owner-approved evidence-backed Phase 4 policies:** All 44 technical decisions and 15 formal approval fields are recorded in the five active policy files and [Owner_Decisions_Resolution_Report.md](Owner_Decisions_Resolution_Report.md) (approved by Estifanos Kebede on `2026-12-22`). `allow_kaggle_private_audio_upload: false` and `approved_pretrained_checkpoints: []` remain intentionally conservative; Phase 5 checkpoints are not required for Phase 4. Cross-target negatives, silver supervision, and human-localized window supervision remain disabled.
+- **Historical v1 owner-approved evidence-backed policies:** All 44 technical decisions and 15 formal approval fields are recorded in the five active policy files and [Owner_Decisions_Resolution_Report.md](Owner_Decisions_Resolution_Report.md) (approved by Estifanos Kebede on `2026-12-22`). `allow_kaggle_private_audio_upload: false` and `approved_pretrained_checkpoints: []` remain intentionally conservative; Phase 5 checkpoints are not required for Phase 4. Cross-target negatives, silver supervision, and human-localized window supervision remain disabled.
 - **Thin Kaggle orchestration notebooks:** `notebooks/kaggle/00_release_preflight.ipynb` through `07_final_evaluation.ipynb`.
 - **Read-only audit commands (executable before policy approval):**
   ```powershell
   python -m biocase_training runtime-info
   python -m biocase_training preflight --release-root ../biocase_dataset_v1_r2 [--verify-audio]
   python -m biocase_training build-manifests --release-root ../biocase_dataset_v1_r2
-  python -m biocase_training audit-policies --policy-dir configs/training --release-root ../biocase_dataset_v1_r2
-  python -m biocase_training phase-1-5-audit --release-root ../biocase_dataset_v1_r2 --policy-dir configs/training --run-shortcut-baselines
+  python -m biocase_training audit-policies --policy-dir configs/training/v2_xc_primary --release-root ../biocase_dataset_v1_r2
+  python -m biocase_training phase-1-5-audit --release-root ../biocase_dataset_v1_r2 --policy-dir configs/training/v2_xc_primary --run-shortcut-baselines
   ```
 - **Gated executable commands (phase-specific fail-closed gates):** `train-mil`, `benchmark-encoders`, `select-teacher`, `generate-oof`, `train-student`, `export-student`, `eval-locked-test`.
   - **Phase-specific gate dependencies:** `train-mil` (`phase_4_task_trained`) enforces every label, CV, shortcut, provenance, cross-split overlap, cloud-upload, and Phase 1.5 safeguard **without** requiring unrelated Phase 5 pretrained checkpoint SHA-256 digests. `benchmark-encoders` (`phase_5_pretrained_benchmark`) additionally requires a verified, approved checkpoint SHA-256 in `exposure_policy.yaml` and a model-level `pretrained_exposure_policy` (not `'not_applicable_task_trained'`). Phases 6, 7, 8, and 10 enforce their corresponding verified artifacts (`teacher_freeze.json`, `nested_oof_teacher_audit.json`, `distillation.yaml`, `FinalLockedTestPermit`, and pretrained allowlist when the selected model is pretrained).

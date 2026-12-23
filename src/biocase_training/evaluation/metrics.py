@@ -516,6 +516,7 @@ def compute_cohort_metrics(
     cohort_col: str = "source_cohort",
     y_col: str = "y",
     target_col: str = "target_id",
+    thresholds: dict[str, float] | None = None,
 ) -> list[dict[str, Any]]:
     """Report cohort-level metrics strictly marking single-class cohorts as non-discrimination coverage."""
     rows: list[dict[str, Any]] = []
@@ -523,6 +524,7 @@ def compute_cohort_metrics(
         m = compute_binary_target_metrics(
             g[y_col].to_numpy(dtype=np.int64),
             g[prob_col].to_numpy(dtype=np.float64),
+            threshold=float(thresholds[str(tid)]) if thresholds is not None else 0.5,
             n_groups=int(g["split_group_id"].nunique()) if "split_group_id" in g.columns else None,
         )
         rows.append({"source_cohort": str(cohort), "target_id": str(tid), **m})

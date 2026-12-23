@@ -67,6 +67,9 @@ def verify_all_training_gates(
     cvp, cv_sha = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=True)
     selp, sel_sha = load_selection_policy(policy_dir / "selection_policy.yaml", require_approved=True)
     shp, sh_sha = load_shortcut_policy(policy_dir / "shortcut_policy.yaml", require_approved=True)
+    if cvp.uses_grouping_overlay():
+        from biocase_training.shortcuts.suite import validate_policy_features
+        validate_policy_features(shp)
     exp, ex_sha = load_exposure_policy(
         policy_dir / "exposure_policy.yaml",
         require_approved=True,
@@ -404,6 +407,8 @@ def verify_phase_1_5_readiness(
             )
 
     if req_ov_sha is not None or req_ov_ver is not None:
+        if data.get("shortcut_suite_verified") is not True:
+            raise PolicyBlockedError("Phase 1.5 requires a complete verified shortcut suite.")
         from biocase_training.shortcuts.baselines import check_xc_fold_support
         from biocase_training.labels.policy import DEFAULT_TARGETS
         from biocase_training.registry.run_registry import get_training_code_fingerprint

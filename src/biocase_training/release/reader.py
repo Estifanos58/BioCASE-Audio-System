@@ -277,7 +277,7 @@ class DatasetV1Reader:
             raise FileNotFoundError(f"Dataset v1 release root not found: {self.release_root}")
         self._info: ReleaseInfo | None = None
 
-    def preflight(self, verify_all_audio_checksums: bool = False) -> ReleaseInfo:
+    def preflight(self, verify_all_audio_checksums: bool = False, *, metadata_only: bool = False) -> ReleaseInfo:
         """Verify Stage 13 release validation, manifest, schemas, and checksums without modifying files."""
         missing = [rel for rel in REQUIRED_RELEASE_FILES if not (self.release_root / rel).exists()]
         if missing:
@@ -309,12 +309,13 @@ class DatasetV1Reader:
             expected_sha = artifacts_sha.get(rel)
             if not expected_sha:
                 raise RuntimeError(f"Table '{rel}' missing from release_manifest.json artifacts_sha256.")
-            actual_sha = sha256_file(full_p)
-            if actual_sha != expected_sha:
-                raise AssertionError(
-                    f"Checksum mismatch for '{rel}': expected={expected_sha}, actual={actual_sha}"
-                )
-            verified_tables[rel] = actual_sha
+            if not metadata_only:
+                actual_sha = sha256_file(full_p)
+                if actual_sha != expected_sha:
+                    raise AssertionError(
+                        f"Checksum mismatch for '{rel}': expected={expected_sha}, actual={actual_sha}"
+                    )
+                verified_tables[rel] = actual_sha
 
             schema = pq.read_schema(full_p)
             present = {f.name for f in schema}
@@ -355,6 +356,8 @@ class DatasetV1Reader:
         verified_non_audio = 0
         verified_audio = 0
         for rel, expected in artifacts_sha.items():
+            if metadata_only:
+                continue
             if rel.startswith("canonical_audio/"):
                 if not verify_all_audio_checksums:
                     continue

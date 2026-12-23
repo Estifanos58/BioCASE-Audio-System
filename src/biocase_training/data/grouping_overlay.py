@@ -553,6 +553,7 @@ def load_grouping_overlay(
     *,
     expected_parent_manifest_sha256: str | None = None,
     require_parent_match: bool = False,
+    development_only: bool = False,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Load and SHA-256 verify a versioned grouping overlay release (fail-closed)."""
     overlay_dir = Path(overlay_dir)
@@ -577,7 +578,10 @@ def load_grouping_overlay(
         act_sha = sha256_file(fp)
         if act_sha != exp_sha:
             raise AssertionError(f"Grouping overlay checksum mismatch for '{rel}': expected={exp_sha}, actual={act_sha}")
-    assign_df = pd.read_parquet(overlay_dir / "overlay_group_assignments.parquet")
+    assign_df = pd.read_parquet(
+        overlay_dir / "overlay_group_assignments.parquet",
+        filters=[("split_role", "in", ["train", "validation"])] if development_only else None,
+    )
     required_cols = {"instance_id", "overlay_group_id", "overlay_development_fold"}
     missing_cols = sorted(required_cols - set(assign_df.columns))
     if missing_cols:

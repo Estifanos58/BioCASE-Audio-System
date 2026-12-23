@@ -83,7 +83,7 @@ from biocase_training.registry.run_registry import (
     validate_dataset_provenance,
 )
 from biocase_training.release.reader import DatasetV1Reader, assert_output_outside_release
-from biocase_training.shortcuts.suite import SPECS as XC_SUITE_SPECS, SUITE_ID, write_suite, load_suite, compare_suite
+from biocase_training.shortcuts.suite import SPECS as XC_SUITE_SPECS, SUITE_ID, write_suite, load_suite, compare_suite, validate_policy_features
 from biocase_training.shortcuts.baselines import run_task_matched_shortcut_baseline
 from biocase_training.shortcuts.baselines import (
     build_phase_1_5_data_adequacy_report,
@@ -773,7 +773,7 @@ def build_manifests_cmd(release_root: Path, output_dir: Path) -> None:
 
 
 @main.command("audit-policies")
-@click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"))
+@click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training/v2_xc_primary"))
 @click.option("--release-root", type=click.Path(path_type=Path), default=None, help="Optional Dataset v1 release root to verify release ID and schema version.")
 @click.option("--output-dir", type=click.Path(path_type=Path), default=Path("reports/model_training/release_preflight"))
 def audit_policies_cmd(policy_dir: Path, release_root: Path | None, output_dir: Path) -> None:
@@ -800,7 +800,7 @@ def audit_policies_cmd(policy_dir: Path, release_root: Path | None, output_dir: 
 
 @main.command("phase-1-5-audit")
 @click.option("--release-root", type=click.Path(path_type=Path), required=True)
-@click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"))
+@click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training/v2_xc_primary"))
 @click.option("--overlay-dir", type=click.Path(path_type=Path), default=None, help="Versioned grouping overlay directory (e.g. releases/grouping_overlay_v2_0_0). Fail-closed if missing or mismatched.")
 @click.option("--output-dir", type=click.Path(path_type=Path), default=Path("reports/model_training/data_adequacy"))
 @click.option("--run-shortcut-baselines", is_flag=True, default=False)
@@ -818,7 +818,8 @@ def phase_1_5_audit_cmd(
     source_git_dirty = is_git_dirty()
     source_code_fp = get_training_code_fingerprint()
     assert_output_outside_release(output_dir, release_root)
-    reader = DatasetV1Reader(release_root)
+    from biocase_training.release.development_reader import DevelopmentAuditReader
+    reader = DevelopmentAuditReader(release_root)
     info = reader.preflight(verify_all_audio_checksums=False)
     cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=False)
     selp_raw, _ = load_selection_policy(policy_dir / "selection_policy.yaml", require_approved=False)
@@ -829,6 +830,10 @@ def phase_1_5_audit_cmd(
         command_name="phase-1-5-audit",
         require_approved=False,
     )
+    if cvp.uses_grouping_overlay():
+        shortcut_policy, _ = load_shortcut_policy(policy_dir / "shortcut_policy.yaml", require_approved=True)
+        validate_policy_features(shortcut_policy)
+        run_shortcut_baselines = True
     manifest_df = build_recording_target_manifest(
         reader,
         overlay_dir=eff_overlay_dir,
@@ -894,7 +899,7 @@ def phase_1_5_audit_cmd(
                 (reader.read_table("facts/source_metadata.parquet"), ["recordist"]),
                 (reader.read_table("facts/audio_measurements.parquet"), ["bit_rate_bps"]),
                 (reader.read_table("facts/activity_summary.parquet"), ["active_fraction", "low_fraction", "medium_fraction", "high_fraction", "peak_tier"]),
-                (manifest_df, ["xc_country"]),
+                (manifest_df, ["xc_country", "source_site", "source_dataset"]),
             ]
             for table, columns in sources:
                 extra = [c for c in columns if c not in features.columns]
@@ -905,6 +910,14 @@ def phase_1_5_audit_cmd(
             if not required.issubset(features.columns):
                 raise ValueError(f"Missing registered XC shortcut features: {required - set(features.columns)}")
             xc = eligible[eligible["source_cohort"].eq("xeno-canto")].copy()
+            xc_features = xc[["instance_id"]].drop_duplicates().merge(
+                features, on="instance_id", how="left", validate="one_to_one")
+            union_cols = sum((list(cols) for cols in XC_SUITE_SPECS[SUITE_ID]), [])
+            feature_coverage = {}
+            for col in union_cols:
+                values = xc_features[col]
+                observed = values.notna() & values.astype(str).str.strip().ne("")
+                feature_coverage[col] = {"observed": int(observed.sum()), "recordings": int(len(values))}
             for name, (cats, nums) in XC_SUITE_SPECS.items():
                 odf, summary = run_task_matched_shortcut_baseline(
                     xc, features, name, cats, nums, bootstrap_replicates=bootstrap_replicates,
@@ -925,6 +938,7 @@ def phase_1_5_audit_cmd(
                         "bootstrap_replicates": bootstrap_replicates,
                         "group_col": eff_group_col,
                         "fold_col": eff_fold_col,
+                        **({"feature_coverage": feature_coverage} if name == SUITE_ID else {}),
                     },
                     dataset_release_id=info.run_id,
                     dataset_manifest_sha256=info.manifest_sha256,
@@ -946,6 +960,11 @@ def phase_1_5_audit_cmd(
                 "dataset_schema_version": info.schema_version, "policy_versions_and_hashes": policy_hashes,
                 "grouping_overlay_version": ov_version, "overlay_manifest_sha256": ov_manifest_sha,
             }, generated={name for name, df in oofs.items() if not df.empty})
+            load_suite(suite_path, {
+                "dataset_release_id": info.run_id, "dataset_manifest_sha256": info.manifest_sha256,
+                "dataset_schema_version": info.schema_version, "policy_versions_and_hashes": policy_hashes,
+                "grouping_overlay_version": ov_version, "overlay_manifest_sha256": ov_manifest_sha,
+            })
 
     payload, md = build_phase_1_5_data_adequacy_report(
         reader,
@@ -975,12 +994,14 @@ def phase_1_5_audit_cmd(
         xc_min_pos=cvp.minimum_within_xc_positive_groups_per_target_fold if eff_overlay_dir else None,
         xc_min_neg=cvp.minimum_within_xc_negative_groups_per_target_fold if eff_overlay_dir else None,
         xc_targets=DEFAULT_TARGETS,
+        shortcut_suite_verified=bool(run_shortcut_baselines and suite_path is not None),
     )
     if run_shortcut_baselines and suite_path is not None:
         payload["shortcut_suite_manifest_sha256"] = sha256_file(suite_path)
     payload.update(source_git_commit=source_git_commit, source_git_dirty=source_git_dirty,
                    training_code_fingerprint=source_code_fp, dataset_release_id=info.run_id,
-                   dataset_schema_version=info.schema_version)
+                   dataset_schema_version=info.schema_version,
+                   release_integrity_scope="manifest_and_development_projection; full release verification required before training")
     atomic_write_json(output_dir / "phase_1_5_data_adequacy.json", payload)
     atomic_write_text(output_dir / "phase_1_5_data_adequacy.md", md)
     p15_out_hashes = _collect_artifact_hashes(
@@ -1027,7 +1048,7 @@ def phase_1_5_audit_cmd(
 
 @main.command("train-mil")
 @click.option("--release-root", type=click.Path(path_type=Path), required=True)
-@click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"))
+@click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training/v2_xc_primary"))
 @click.option("--overlay-dir", type=click.Path(path_type=Path), default=None, help="Versioned grouping overlay directory (e.g. releases/grouping_overlay_v2_0_0). Fail-closed if missing or mismatched.")
 @click.option("--phase-1-5-report", type=click.Path(path_type=Path), default=Path("reports/model_training/data_adequacy/phase_1_5_data_adequacy.json"))
 @click.option("--config", "cfg_path", type=click.Path(path_type=Path), default=Path("configs/training/baseline_mil.yaml"))
@@ -1393,7 +1414,7 @@ def train_mil_cmd(
 
 @main.command("benchmark-encoders")
 @click.option("--release-root", type=click.Path(path_type=Path), required=True)
-@click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"))
+@click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training/v2_xc_primary"))
 @click.option("--overlay-dir", type=click.Path(path_type=Path), default=None, help="Versioned grouping overlay directory (e.g. releases/grouping_overlay_v2_0_0). Fail-closed if missing or mismatched.")
 @click.option("--phase-1-5-report", type=click.Path(path_type=Path), default=Path("reports/model_training/data_adequacy/phase_1_5_data_adequacy.json"))
 @click.option("--model-type", type=click.Choice(["birdnet_v3", "perch_v2"]), required=True)
@@ -1636,7 +1657,7 @@ def benchmark_encoders_cmd(
 
 
 @main.command("select-teacher")
-@click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"))
+@click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training/v2_xc_primary"))
 @click.option("--overlay-dir", type=click.Path(path_type=Path), default=None, help="Versioned grouping overlay directory (e.g. releases/grouping_overlay_v2_0_0). Fail-closed if missing or mismatched.")
 @click.option("--release-root", type=click.Path(path_type=Path), required=True, help="Dataset v1 release root required for manifest provenance.")
 @click.option("--candidate-summary", "summaries", type=click.Path(path_type=Path), multiple=True, required=True)
@@ -2293,7 +2314,7 @@ def select_teacher_cmd(policy_dir: Path, overlay_dir: Path | None, release_root:
 
 @main.command("generate-oof")
 @click.option("--release-root", type=click.Path(path_type=Path), required=True)
-@click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"))
+@click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training/v2_xc_primary"))
 @click.option("--overlay-dir", type=click.Path(path_type=Path), default=None, help="Versioned grouping overlay directory (e.g. releases/grouping_overlay_v2_0_0). Fail-closed if missing or mismatched.")
 @click.option("--oof-windows", type=click.Path(path_type=Path), default=None, help="Existing OOF window parquet to package & audit.")
 @click.option("--fold-checkpoints-dir", type=click.Path(path_type=Path), default=None, help="Generate fitted-head OOF from fold_*/checkpoints/best_model.pt.")
@@ -2626,7 +2647,7 @@ def generate_oof_cmd(
 
 @main.command("train-student")
 @click.option("--release-root", type=click.Path(path_type=Path), required=True)
-@click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"))
+@click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training/v2_xc_primary"))
 @click.option("--overlay-dir", type=click.Path(path_type=Path), default=None, help="Versioned grouping overlay directory (e.g. releases/grouping_overlay_v2_0_0). Fail-closed if missing or mismatched.")
 @click.option("--student-config", type=click.Path(path_type=Path), default=Path("configs/training/student.yaml"))
 @click.option("--distillation-config", type=click.Path(path_type=Path), default=Path("configs/training/distillation.yaml"))
@@ -3081,9 +3102,11 @@ def export_student_cmd(student_config: Path, checkpoint: Path, release_root: Pat
 @click.option("--infer-from-checkpoint", is_flag=True, default=False, help="Run inference directly from --checkpoint over locked-test canonical audio AFTER lock acquisition.")
 @click.option("--model-family", type=click.Choice(["dscnn_student", "crnn_mil"]), default="dscnn_student")
 @click.option("--checkpoint", type=click.Path(path_type=Path), required=True)
-@click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"), show_default=True, help="Complete policy directory; every required policy must be approved.")
-@click.option("--label-policy", type=click.Path(path_type=Path), default=Path("configs/training/training_label_policy.yaml"))
-@click.option("--selection-policy", type=click.Path(path_type=Path), default=Path("configs/training/selection_policy.yaml"))
+@click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training/v2_xc_primary"), show_default=True)
+@click.option("--label-policy", type=click.Path(path_type=Path), default=None)
+@click.option("--selection-policy", type=click.Path(path_type=Path), default=None)
+@click.option("--threshold-oof", type=click.Path(path_type=Path), default=None, help="Checkpoint-bound development OOF parquet for XC threshold verification.")
+@click.option("--threshold-summary", type=click.Path(path_type=Path), default=None, help="Single-seed CV summary containing checkpoint and OOF bindings.")
 @click.option("--preprocessing-config", type=click.Path(path_type=Path), required=True, help="Actual YAML/JSON preprocessing config artifact used to compute the fingerprint.")
 @click.option("--shared-lock-uri", type=str, default=None, envvar="BIOCASE_SHARED_LOCK_URI", help="Shared persistent lock URI (`gs://`, `s3://`, or `file://`) for cross-machine / Kaggle one-shot enforcement.")
 @click.option("--allow-local-only-lock", is_flag=True, default=False, help="Explicitly permit host-local ~/.biocase_locks only on non-shared hosts (not recommended in Kaggle).")
@@ -3097,8 +3120,10 @@ def eval_locked_test_cmd(
     model_family: str,
     checkpoint: Path,
     policy_dir: Path | None,
-    label_policy: Path,
-    selection_policy: Path,
+    label_policy: Path | None,
+    selection_policy: Path | None,
+    threshold_oof: Path | None,
+    threshold_summary: Path | None,
     preprocessing_config: Path,
     shared_lock_uri: str | None,
     allow_local_only_lock: bool,
@@ -3106,14 +3131,23 @@ def eval_locked_test_cmd(
 ) -> None:
     """Phase 10: One-shot pre-registered report-only locked-test evaluation (atomic, non-overridable release lock)."""
     assert_output_outside_release(output_dir, release_root)
+    policy_dir = policy_dir or Path("configs/training/v2_xc_primary")
+    label_policy = label_policy or policy_dir / "training_label_policy.yaml"
+    selection_policy = selection_policy or policy_dir / "selection_policy.yaml"
+    cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=True)
+    if not cvp.uses_grouping_overlay():
+        raise click.ClickException("Final evaluation requires the approved v2 XC policy.")
+    if threshold_oof is None or threshold_summary is None:
+        raise click.ClickException("Final evaluation requires --threshold-oof and --threshold-summary.")
     if bool(predictions) == bool(infer_from_checkpoint):
         raise click.UsageError("Supply exactly one of `--infer-from-checkpoint` or `--predictions` (with `--predictions-provenance`).")
     if not permit_file.exists():
         raise click.ClickException(f"Locked-test permit file missing: {permit_file}")
     permit = FinalLockedTestPermit(**json.loads(permit_file.read_text(encoding="utf-8")))
     reader = DatasetV1Reader(release_root)
-    info = reader.preflight(verify_all_audio_checksums=False)
-    preds_df = pd.read_parquet(predictions) if predictions is not None else None
+    info = reader.preflight(metadata_only=True)
+    overlay_dir = resolve_effective_overlay_dir(None, cvp, command_name="eval-locked-test", require_approved=True)
+    preds_df = None
     prov_path = (
         predictions_provenance
         if predictions_provenance is not None
@@ -3157,11 +3191,13 @@ def eval_locked_test_cmd(
     def _infer_locked_test() -> pd.DataFrame:
         import torch
 
+        reader.preflight()
         assert verified_infer_bundle is not None
         model, fcfg, wl, fwc = verified_infer_bundle
         model.eval()
-        ewi = reader.read_table("policy/evaluation_window_index.parquet")
-        mf_lt = build_recording_target_manifest(reader, allowed_roles={"locked_test"})
+        ewi = reader.read_table("policy/evaluation_window_index.parquet", filters=[("split_role", "==", "locked_test")])
+        mf_lt = build_recording_target_manifest(reader, allowed_roles={"locked_test"}, overlay_dir=overlay_dir,
+                                                expected_parent_manifest_sha256=info.manifest_sha256)
         bags, _ = build_recording_bags(
             ewi,
             window_length_s=wl,
@@ -3196,6 +3232,11 @@ def eval_locked_test_cmd(
                     rows.append({"instance_id": bag.instance_id, "target_id": tid, "prob": float(probs[c])})
         return pd.DataFrame(rows)
 
+    def _load_locked_manifest():
+        reader.preflight()
+        return build_recording_target_manifest(reader, allowed_roles={"locked_test"}, overlay_dir=overlay_dir,
+                                               expected_parent_manifest_sha256=info.manifest_sha256)
+
     res = run_one_shot_locked_test_evaluation(
         permit=permit,
         predictions_df=preds_df,
@@ -3207,7 +3248,7 @@ def eval_locked_test_cmd(
         label_policy_path=label_policy,
         selection_policy_path=selection_policy,
         preprocessing_config_path=preprocessing_config,
-        manifest_loader=lambda: build_recording_target_manifest(reader, allowed_roles={"locked_test"}),
+        manifest_loader=_load_locked_manifest,
         cross_split_candidates_loader=lambda: reader.read_table("facts/cross_split_candidates.parquet"),
         dataset_release_id=info.run_id,
         dataset_schema_version=info.schema_version,
@@ -3217,6 +3258,8 @@ def eval_locked_test_cmd(
         predictions_provenance_path=prov_path,
         shared_lock_uri=shared_lock_uri,
         require_shared_lock=(False if allow_local_only_lock else None),
+        threshold_oof_path=threshold_oof,
+        threshold_summary_path=threshold_summary,
     )
     lt_inputs = dict(info.verified_table_checksums)
     lt_inputs["permit_file"] = sha256_file(permit_file)
@@ -3301,7 +3344,7 @@ def build_grouping_overlay_cmd(
 
 @main.command("run-confounding-audit")
 @click.option("--release-root", type=click.Path(path_type=Path), required=True)
-@click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training"))
+@click.option("--policy-dir", type=click.Path(path_type=Path), default=Path("configs/training/v2_xc_primary"))
 @click.option("--overlay-dir", type=click.Path(path_type=Path), default=Path("releases/grouping_overlay_v2_0_0"))
 @click.option("--output-dir", type=click.Path(path_type=Path), default=Path("reports/model_training/confounding_audit"))
 @click.option("--bootstrap-replicates", type=int, default=300)
