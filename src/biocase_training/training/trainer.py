@@ -174,7 +174,7 @@ def verify_all_training_gates(
             raise PolicyBlockedError(
                 "grouping overlay v2 policy requires selection_policy.pooled_is_headline_metric=false"
             )
-        if selp.shortcut_gate.baseline == "metadata_plus_duration":
+        if selp.shortcut_gate.baseline != "within_xc_all_non_species_shortcuts":
             raise PolicyBlockedError(
                 "grouping overlay v2 policy requires an XC-only selection_policy.shortcut_gate.baseline"
             )
@@ -286,7 +286,7 @@ def resolve_effective_overlay_dir(
                 f"{ctx}requires selection_policy.bootstrap.cluster_key='overlay_group_id' under v2."
             )
         sg = getattr(selection_policy, "shortcut_gate", None)
-        if sg is None or getattr(sg, "baseline", None) == "metadata_plus_duration":
+        if sg is None or getattr(sg, "baseline", None) != "within_xc_all_non_species_shortcuts":
             raise PolicyBlockedError(
                 f"{ctx}requires an XC-only selection_policy.shortcut_gate.baseline under v2."
             )
@@ -411,6 +411,16 @@ def verify_phase_1_5_readiness(
             raise PolicyBlockedError("Phase 1.5 training code fingerprint missing or stale.")
         if not data.get("source_git_commit") or data.get("source_git_commit") == "nogit" or data.get("source_git_dirty") is not False:
             raise PolicyBlockedError("Phase 1.5 requires a recorded clean source checkout.")
+        import subprocess
+        from pathlib import Path
+        try:
+            revision = str(data["source_git_commit"])
+            if len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
+                raise ValueError("Invalid source revision")
+            subprocess.run(["git", "merge-base", "--is-ancestor", revision, "HEAD"],
+                           cwd=Path(__file__).resolve().parents[3], check=True, capture_output=True)
+        except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as exc:
+            raise PolicyBlockedError("Phase 1.5 source revision is unavailable or unrelated.") from exc
         from biocase_training.shortcuts.suite import load_suite
         from biocase_training.registry.run_registry import sha256_file
         suite_path = report_path.parent.parent / "shortcut_baselines" / "within_xc_shortcut_suite.json"

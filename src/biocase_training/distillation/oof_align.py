@@ -194,6 +194,8 @@ def audit_oof_teacher_predictions(
         provenance_cols = ["instance_id", "development_fold", "overlay_group_id", "overlay_development_fold", "v1_split_group_id", "v1_development_fold"]
         if oof_df[provenance_cols].isna().any().any():
             raise OOFLeakageError("Null overlay v2 OOF provenance.")
+        if "split_group_id" in oof_df and (oof_df["split_group_id"].isna().any() or not oof_df["split_group_id"].eq(oof_df["overlay_group_id"]).all()):
+            raise OOFLeakageError("Generic split_group_id differs from active overlay group.")
         if not oof_df["development_fold"].eq(oof_df["overlay_development_fold"]).all():
             raise OOFLeakageError("Generic development_fold differs from active overlay fold.")
         identity = ["instance_id", "window_id"] if "window_id" in oof_df else ["instance_id", "target_id"] if "target_id" in oof_df else ["instance_id", "start_s", "end_s"]
