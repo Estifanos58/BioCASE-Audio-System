@@ -39,7 +39,7 @@ def test_complete_overlay_matches_fixed_parent_transform():
     assert len(loaded) == len(parent)
 
 
-def test_final_evidence_and_policy_bindings():
+def test_final_evidence_and_policy_bindings(monkeypatch):
     inv = read(ROOT / "package_inventory.json")
     for name, digest in inv["artifacts_sha256"].items():
         assert sha256_file(ROOT / name) == digest, name
@@ -63,9 +63,9 @@ def test_final_evidence_and_policy_bindings():
     assert "phase_4_ready" not in audit and not audit["support_failures"]
     suite_path = ROOT / "shortcut_baselines/within_xc_shortcut_suite.json"
     suite = read(suite_path)
-    # The complete proposal is historical evidence, bound to its generating code.
-    assert suite["code_fingerprint"] == inv["code_fingerprint"]
-    assert len(suite["components"]) == 10
-    for entry in suite["components"].values():
-        assert sha256_file(suite_path.parent / entry["oof"]) == entry["oof_sha256"]
-        assert sha256_file(suite_path.parent / entry["audit"]) == entry["audit_sha256"]
+    # Verify the historical suite against its recorded source fingerprint.
+    import biocase_training.shortcuts.suite as suite_module
+    monkeypatch.setattr(suite_module, "get_training_code_fingerprint", lambda: inv["code_fingerprint"])
+    keys = ("dataset_release_id", "dataset_manifest_sha256", "dataset_schema_version",
+            "policy_versions_and_hashes", "grouping_overlay_version", "overlay_manifest_sha256")
+    assert len(load_suite(suite_path, {k: suite[k] for k in keys})) == 10

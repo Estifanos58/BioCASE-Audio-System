@@ -1,6 +1,6 @@
 # BioCASE Audio System — Dataset Preparation Pipeline (Stages 0–13)
 
-> **Current training governance:** Use the approved v2 XC-primary policies in `configs/training/v2_xc_primary/` and checksum-pinned grouping overlay v2.0.0. Estifanos Kebede recorded approval on 2026-12-23. The v1 decisions dated 2026-12-22 remain historical. Within-XC macro AP is primary, thresholds come from XC OOF only, and pooled metrics are diagnostic. Phase 4 remains blocked whenever the approved support or shortcut gates fail. Cross-target experimentation remains disabled. See [v2 owner decisions](docs/V2_OWNER_SIGN_OFF_DECISIONS.md) and [Kaggle execution](docs/kaggle_execution.md).
+> **Current training governance:** The approved v2.1.0 configuration is in `configs/training/v2_1_0_xc_primary/`. Estifanos Kebede approved the configuration on 2026-12-23. Training remains unauthorized until a separate owner decision. The v2.0.0 and v1 decisions remain available for audit. See the [v2.1.0 promotion record](docs/biocase_v210_owner_promotion.md).
 
 
 Offline AI-Based Smart Pest Detection and Deterrence System for Ethiopian Smallholder Farms.
