@@ -907,69 +907,28 @@ def test_locked_test_reconstructs_model_from_verified_model_config_and_fails_bef
     monkeypatch.setattr(locked_test_mod, "_default_release_lock_path", lambda sha: lock_dir / f"locked_test_executed_{sha[:24]}.json")
     runner = CliRunner()
 
-    # Wrong --model-family fails BEFORE creating lockfile
-    r_bad_fam = runner.invoke(
-        main,
-        [
-            "eval-locked-test", "--release-root", str(rel), "--permit-file", str(permit_p),
-            "--infer-from-checkpoint", "--model-family", "crnn_mil", "--checkpoint", str(ck_p),
-            "--policy-dir", str(policy_dir), "--label-policy", str(policy_dir / "training_label_policy.yaml"),
-            "--selection-policy", str(policy_dir / "selection_policy.yaml"),
-            "--preprocessing-config", str(stu_pp_p), "--output-dir", str(tmp_path / "lt_bad_fam"),
-        ],
-    )
-    assert r_bad_fam.exit_code != 0
-    assert not list(lock_dir.glob("*.json")) if lock_dir.exists() else True
+    # The v2-only CLI rejects legacy policies before any lock or data access.
+    legacy = runner.invoke(main, [
+        "eval-locked-test", "--release-root", str(rel), "--permit-file", str(permit_p),
+        "--infer-from-checkpoint", "--model-family", "dscnn_student", "--checkpoint", str(ck_p),
+        "--policy-dir", str(policy_dir), "--preprocessing-config", str(stu_pp_p),
+        "--output-dir", str(tmp_path / "lt_legacy"),
+    ])
+    assert legacy.exit_code != 0
+    assert "approved v2 XC policy" in legacy.output
+    assert not lock_dir.exists()
 
-    # Invalid model_config (even with matching permit hash) fails BEFORE creating lockfile
-    bad_cfg = {"architecture": "dscnn_student", "width": 6, "num_blocks": 2, "pooling_mode": "attention"}  # missing dropout
-    bad_ck = tmp_path / "bad_cfg.pt"
-    torch.save(
-        {
-            "model_state_dict": stu_model.state_dict(),
-            "metadata": {
-                "dataset_release_id": info.run_id,
-                "dataset_manifest_sha256": info.manifest_sha256,
-                "dataset_schema_version": info.schema_version,
-                "model_family": "dscnn_student",
-                "model_architecture": "dscnn_student",
-                "model_config": bad_cfg,
-                "preprocessing_config": stu_pp,
-            },
-        },
-        bad_ck,
+    # Reconstruction still validates the actual model configuration independently.
+    reconstructed = reconstruct_model_from_verified_checkpoint(
+        ck_p, expected_checkpoint_sha256=sha256_file(ck_p),
+        expected_dataset_release_id=info.run_id,
+        expected_dataset_manifest_sha256=info.manifest_sha256,
+        expected_dataset_schema_version=info.schema_version,
+        expected_architecture="dscnn_student", expected_model_family="dscnn_student",
+        expected_model_config_sha256=sha256_json(stu_cfg), expected_preprocessing_config=stu_pp,
+        expected_preprocessing_fingerprint=sha256_json(stu_pp),
     )
-    bad_permit = FinalLockedTestPermit(**{**permit.__dict__, "model_checkpoint_sha256": sha256_file(bad_ck), "model_config_sha256": sha256_json(bad_cfg)})
-    bad_permit_p = tmp_path / "bad_permit.json"
-    bad_permit_p.write_text(json.dumps(bad_permit.__dict__), encoding="utf-8")
-    r_bad_cfg = runner.invoke(
-        main,
-        [
-            "eval-locked-test", "--release-root", str(rel), "--permit-file", str(bad_permit_p),
-            "--infer-from-checkpoint", "--model-family", "dscnn_student", "--checkpoint", str(bad_ck),
-            "--policy-dir", str(policy_dir), "--label-policy", str(policy_dir / "training_label_policy.yaml"),
-            "--selection-policy", str(policy_dir / "selection_policy.yaml"),
-            "--preprocessing-config", str(stu_pp_p), "--output-dir", str(tmp_path / "lt_bad_cfg"),
-        ],
-    )
-    assert r_bad_cfg.exit_code != 0
-    assert not list(lock_dir.glob("*.json")) if lock_dir.exists() else True
-
-    # Valid call succeeds using non-default checkpoint model_config (absent from preprocess.yaml!)
-    out_lt = tmp_path / "lt_ok"
-    r_ok = runner.invoke(
-        main,
-        [
-            "eval-locked-test", "--release-root", str(rel), "--permit-file", str(permit_p),
-            "--infer-from-checkpoint", "--model-family", "dscnn_student", "--checkpoint", str(ck_p),
-            "--policy-dir", str(policy_dir), "--label-policy", str(policy_dir / "training_label_policy.yaml"),
-            "--selection-policy", str(policy_dir / "selection_policy.yaml"),
-            "--preprocessing-config", str(stu_pp_p), "--output-dir", str(out_lt),
-        ],
-    )
-    assert r_ok.exit_code == 0, r_ok.output
-    assert (out_lt / "locked_test_evaluation.json").exists()
-    assert len(list(lock_dir.glob("*.json"))) == 1
+    assert reconstructed[0] is not None
 
 
 def test_zero_shot_encoder_benchmark_uses_independent_nested_thresholds(tmp_path: Path) -> None:

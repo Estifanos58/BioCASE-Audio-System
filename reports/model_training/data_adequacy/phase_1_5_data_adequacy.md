@@ -116,22 +116,22 @@ XC support failures: ('red_billed_quelea', 3, 'validation'): positive groups 3/4
 
 | Diagnostic Probe | Scope | Macro-AP | 95% Cluster-Bootstrap CI | OOF Rows |
 |---|---|---:|---|---:|
-| `duration_only` | pooled dev | `0.6064` | `[0.45678, 0.72642]` | 7029 |
-| `source_only` | pooled dev | `0.88682` | `[0.66133, 0.95064]` | 7029 |
-| `codec_format_only` | pooled dev | `0.76659` | `[0.67382, 0.8584]` | 7029 |
-| `signal_chain_no_source_no_duration` | pooled dev | `0.61057` | `[0.45964, 0.70921]` | 7029 |
-| `metadata_plus_duration` | pooled dev | `0.84248` | `[0.76435, 0.9139]` | 7029 |
-| `low_activity_ltas` | pooled dev | `0.74118` | `[0.57464, 0.832]` | 7029 |
-| `within_xc_metadata_plus_duration` | within `xeno-canto` | `0.35642` | `[0.29843, 0.44086]` | 2106 |
-| `within_xc_duration_only` | within `xeno-canto` | `0.2037` | `[0.14244, 0.29422]` | 2106 |
-| `within_xc_low_activity_ltas` | within `xeno-canto` | `0.39059` | `[0.32915, 0.4805]` | 2106 |
-| `within_xc_codec_sr_ch_bitrate` | within `xeno-canto` | `0.32171` | `[0.27478, 0.39621]` | 2106 |
-| `within_xc_bandwidth_only` | within `xeno-canto` | `0.26252` | `[0.20173, 0.34959]` | 2106 |
-| `within_xc_signal_chain` | within `xeno-canto` | `0.26596` | `[0.20496, 0.35288]` | 2106 |
-| `within_xc_call_density_activity` | within `xeno-canto` | `0.31709` | `[0.24614, 0.41291]` | 2106 |
-| `within_xc_country_location` | within `xeno-canto` | `0.47492` | `[0.41147, 0.55229]` | 2106 |
-| `within_xc_recordist_only` | within `xeno-canto` | `0.32368` | `[0.28293, 0.37942]` | 2106 |
-| `within_xc_all_non_species_shortcuts` | within `xeno-canto` | `0.60896` | `[0.54077, 0.71482]` | 2106 |
+| `duration_only` | pooled dev | `0.6064` | `[0.45633, 0.72525]` | 7029 |
+| `source_only` | pooled dev | `0.88682` | `[0.65268, 0.94948]` | 7029 |
+| `codec_format_only` | pooled dev | `0.76659` | `[0.66972, 0.86172]` | 7029 |
+| `signal_chain_no_source_no_duration` | pooled dev | `0.61057` | `[0.45555, 0.70929]` | 7029 |
+| `metadata_plus_duration` | pooled dev | `0.84248` | `[0.76176, 0.91457]` | 7029 |
+| `low_activity_ltas` | pooled dev | `0.74118` | `[0.56773, 0.83256]` | 7029 |
+| `within_xc_metadata_plus_duration` | within `xeno-canto` | `0.35642` | `[0.29499, 0.44485]` | 2106 |
+| `within_xc_duration_only` | within `xeno-canto` | `0.2037` | `[0.14485, 0.30557]` | 2106 |
+| `within_xc_low_activity_ltas` | within `xeno-canto` | `0.39059` | `[0.32858, 0.47728]` | 2106 |
+| `within_xc_codec_sr_ch_bitrate` | within `xeno-canto` | `0.32171` | `[0.27126, 0.40004]` | 2106 |
+| `within_xc_bandwidth_only` | within `xeno-canto` | `0.26252` | `[0.20199, 0.3511]` | 2106 |
+| `within_xc_signal_chain` | within `xeno-canto` | `0.26596` | `[0.20528, 0.35056]` | 2106 |
+| `within_xc_call_density_activity` | within `xeno-canto` | `0.31709` | `[0.24559, 0.40903]` | 2106 |
+| `within_xc_country_location` | within `xeno-canto` | `0.47492` | `[0.41668, 0.55089]` | 2106 |
+| `within_xc_recordist_only` | within `xeno-canto` | `0.32368` | `[0.27813, 0.37756]` | 2106 |
+| `within_xc_all_non_species_shortcuts` | within `xeno-canto` | `0.59117` | `[0.51538, 0.70907]` | 2106 |
 
 ## 6. Proceed / Block Recommendation
 

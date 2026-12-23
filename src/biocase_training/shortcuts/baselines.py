@@ -47,7 +47,7 @@ def _build_logistic_pipe(cat_cols: list[str], num_cols: list[str], seed: int = 2
         transformers.append(
             (
                 "cat",
-                Pipeline([("imp", SimpleImputer(strategy="most_frequent")), ("ohe", OneHotEncoder(handle_unknown="ignore"))]),
+                Pipeline([("imp", SimpleImputer(strategy="most_frequent", keep_empty_features=True)), ("ohe", OneHotEncoder(handle_unknown="ignore"))]),
                 cat_cols,
             )
         )
@@ -55,7 +55,7 @@ def _build_logistic_pipe(cat_cols: list[str], num_cols: list[str], seed: int = 2
         transformers.append(
             (
                 "num",
-                Pipeline([("imp", SimpleImputer(strategy="median")), ("sc", StandardScaler())]),
+                Pipeline([("imp", SimpleImputer(strategy="median", keep_empty_features=True)), ("sc", StandardScaler())]),
                 num_cols,
             )
         )
@@ -346,6 +346,7 @@ def build_phase_1_5_data_adequacy_report(
     xc_min_pos: int | None = None,
     xc_min_neg: int | None = None,
     xc_targets: tuple[str, ...] = (),
+    shortcut_suite_verified: bool = False,
 ) -> tuple[dict[str, Any], str]:
     """Generate Phase 1.5 data adequacy, per-fold support, cohort, Perch 5s, and 16k vs 32k audit."""
     eff_group_col = group_col or ("overlay_group_id" if "overlay_group_id" in manifest_df.columns else "split_group_id")
@@ -454,6 +455,8 @@ def build_phase_1_5_data_adequacy_report(
         gate_status = "blocked_below_minimum_fold_support"
     elif not policies_ready_p4:
         gate_status = "blocked_incomplete_or_unapproved_policies"
+    elif grouping_overlay_version is not None and not shortcut_suite_verified:
+        gate_status = "blocked_missing_or_invalid_shortcut_suite"
     else:
         gate_status = "ready_for_supervised_phase_4"
     phase_5_ready = bool(gate_status == "ready_for_supervised_phase_4" and policies_ready_p5)
@@ -467,6 +470,7 @@ def build_phase_1_5_data_adequacy_report(
         "fold_col": eff_fold_col,
         "grouping_overlay_version": grouping_overlay_version,
         "overlay_manifest_sha256": overlay_manifest_sha256,
+        "shortcut_suite_verified": bool(shortcut_suite_verified),
         "policy_hashes": dict(policy_hashes or {}),
         "approved_label_policy": bool(approved_label_policy),
         "all_required_policies_approved": bool(all_required_policies_approved),

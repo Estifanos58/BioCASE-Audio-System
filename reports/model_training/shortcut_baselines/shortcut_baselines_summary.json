@@ -123,31 +123,31 @@
       "cluster_key": "split_group_id",
       "confidence_level": 0.95,
       "n_groups": 966,
-      "replicates_requested": 500,
+      "replicates_requested": 1000,
       "macro_ap": {
-        "mean": 0.58514,
-        "ci_low": 0.45678,
-        "ci_high": 0.72642,
-        "replicates_valid": 500
+        "mean": 0.58548,
+        "ci_low": 0.45633,
+        "ci_high": 0.72525,
+        "replicates_valid": 1000
       },
       "per_target_ap": {
         "common_bulbul": {
-          "mean": 0.48959,
-          "ci_low": 0.28038,
-          "ci_high": 0.66269,
-          "replicates_valid": 500
+          "mean": 0.49218,
+          "ci_low": 0.29021,
+          "ci_high": 0.66701,
+          "replicates_valid": 1000
         },
         "red_billed_quelea": {
-          "mean": 0.97099,
-          "ci_low": 0.9198,
-          "ci_high": 0.99206,
-          "replicates_valid": 500
+          "mean": 0.96888,
+          "ci_low": 0.91004,
+          "ci_high": 0.99182,
+          "replicates_valid": 1000
         },
         "village_weaver": {
-          "mean": 0.29485,
-          "ci_low": 0.05396,
-          "ci_high": 0.62345,
-          "replicates_valid": 500
+          "mean": 0.2954,
+          "ci_low": 0.05432,
+          "ci_high": 0.62565,
+          "replicates_valid": 1000
         }
       }
     },
@@ -730,31 +730,31 @@
       "cluster_key": "split_group_id",
       "confidence_level": 0.95,
       "n_groups": 966,
-      "replicates_requested": 500,
+      "replicates_requested": 1000,
       "macro_ap": {
-        "mean": 0.81701,
-        "ci_low": 0.66133,
-        "ci_high": 0.95064,
-        "replicates_valid": 500
+        "mean": 0.81712,
+        "ci_low": 0.65268,
+        "ci_high": 0.94948,
+        "replicates_valid": 1000
       },
       "per_target_ap": {
         "common_bulbul": {
-          "mean": 0.88866,
-          "ci_low": 0.7189,
-          "ci_high": 0.96398,
-          "replicates_valid": 500
+          "mean": 0.88818,
+          "ci_low": 0.72024,
+          "ci_high": 0.96354,
+          "replicates_valid": 1000
         },
         "red_billed_quelea": {
-          "mean": 0.98757,
-          "ci_low": 0.96142,
-          "ci_high": 0.99784,
-          "replicates_valid": 500
+          "mean": 0.98633,
+          "ci_low": 0.95431,
+          "ci_high": 0.99767,
+          "replicates_valid": 1000
         },
         "village_weaver": {
-          "mean": 0.57481,
-          "ci_low": 0.14194,
-          "ci_high": 0.92558,
-          "replicates_valid": 500
+          "mean": 0.57687,
+          "ci_low": 0.1413,
+          "ci_high": 0.92469,
+          "replicates_valid": 1000
         }
       }
     },
@@ -1340,31 +1340,31 @@
       "cluster_key": "split_group_id",
       "confidence_level": 0.95,
       "n_groups": 966,
-      "replicates_requested": 500,
+      "replicates_requested": 1000,
       "macro_ap": {
-        "mean": 0.75903,
-        "ci_low": 0.67382,
-        "ci_high": 0.8584,
-        "replicates_valid": 500
+        "mean": 0.75842,
+        "ci_low": 0.66972,
+        "ci_high": 0.86172,
+        "replicates_valid": 1000
       },
       "per_target_ap": {
         "common_bulbul": {
-          "mean": 0.88267,
+          "mean": 0.88256,
           "ci_low": 0.72544,
-          "ci_high": 0.9572,
-          "replicates_valid": 500
+          "ci_high": 0.95814,
+          "replicates_valid": 1000
         },
         "red_billed_quelea": {
-          "mean": 0.98071,
-          "ci_low": 0.94994,
-          "ci_high": 0.99501,
-          "replicates_valid": 500
+          "mean": 0.97949,
+          "ci_low": 0.94054,
+          "ci_high": 0.99487,
+          "replicates_valid": 1000
         },
         "village_weaver": {
-          "mean": 0.41371,
-          "ci_low": 0.2204,
-          "ci_high": 0.67403,
-          "replicates_valid": 500
+          "mean": 0.41322,
+          "ci_low": 0.21619,
+          "ci_high": 0.67497,
+          "replicates_valid": 1000
         }
       }
     },
@@ -1952,31 +1952,31 @@
       "cluster_key": "split_group_id",
       "confidence_level": 0.95,
       "n_groups": 966,
-      "replicates_requested": 500,
+      "replicates_requested": 1000,
       "macro_ap": {
-        "mean": 0.58364,
-        "ci_low": 0.45964,
-        "ci_high": 0.70921,
-        "replicates_valid": 500
+        "mean": 0.58208,
+        "ci_low": 0.45555,
+        "ci_high": 0.70929,
+        "replicates_valid": 1000
       },
       "per_target_ap": {
         "common_bulbul": {
-          "mean": 0.6095,
-          "ci_low": 0.36521,
-          "ci_high": 0.76509,
-          "replicates_valid": 500
+          "mean": 0.61119,
+          "ci_low": 0.37827,
+          "ci_high": 0.76845,
+          "replicates_valid": 1000
         },
         "red_billed_quelea": {
-          "mean": 0.81592,
-          "ci_low": 0.64807,
-          "ci_high": 0.90879,
-          "replicates_valid": 500
+          "mean": 0.8096,
+          "ci_low": 0.60339,
+          "ci_high": 0.90634,
+          "replicates_valid": 1000
         },
         "village_weaver": {
-          "mean": 0.3255,
-          "ci_low": 0.1065,
-          "ci_high": 0.61093,
-          "replicates_valid": 500
+          "mean": 0.32546,
+          "ci_low": 0.10478,
+          "ci_high": 0.60992,
+          "replicates_valid": 1000
         }
       }
     },
@@ -2572,31 +2572,31 @@
       "cluster_key": "split_group_id",
       "confidence_level": 0.95,
       "n_groups": 966,
-      "replicates_requested": 500,
+      "replicates_requested": 1000,
       "macro_ap": {
-        "mean": 0.8363,
-        "ci_low": 0.76435,
-        "ci_high": 0.9139,
-        "replicates_valid": 500
+        "mean": 0.83529,
+        "ci_low": 0.76176,
+        "ci_high": 0.91457,
+        "replicates_valid": 1000
       },
       "per_target_ap": {
         "common_bulbul": {
-          "mean": 0.94429,
-          "ci_low": 0.84833,
-          "ci_high": 0.98427,
-          "replicates_valid": 500
+          "mean": 0.94407,
+          "ci_low": 0.84913,
+          "ci_high": 0.98416,
+          "replicates_valid": 1000
         },
         "red_billed_quelea": {
-          "mean": 0.99225,
-          "ci_low": 0.9745,
-          "ci_high": 0.99878,
-          "replicates_valid": 500
+          "mean": 0.99141,
+          "ci_low": 0.97033,
+          "ci_high": 0.99871,
+          "replicates_valid": 1000
         },
         "village_weaver": {
-          "mean": 0.57237,
-          "ci_low": 0.37505,
-          "ci_high": 0.7873,
-          "replicates_valid": 500
+          "mean": 0.57038,
+          "ci_low": 0.36974,
+          "ci_high": 0.78876,
+          "replicates_valid": 1000
         }
       }
     },
@@ -3187,31 +3187,31 @@
       "cluster_key": "split_group_id",
       "confidence_level": 0.95,
       "n_groups": 966,
-      "replicates_requested": 500,
+      "replicates_requested": 1000,
       "macro_ap": {
-        "mean": 0.70494,
-        "ci_low": 0.57464,
-        "ci_high": 0.832,
-        "replicates_valid": 500
+        "mean": 0.70356,
+        "ci_low": 0.56773,
+        "ci_high": 0.83256,
+        "replicates_valid": 1000
       },
       "per_target_ap": {
         "common_bulbul": {
-          "mean": 0.75175,
-          "ci_low": 0.51915,
-          "ci_high": 0.87597,
-          "replicates_valid": 500
+          "mean": 0.75104,
+          "ci_low": 0.52535,
+          "ci_high": 0.87729,
+          "replicates_valid": 1000
         },
         "red_billed_quelea": {
-          "mean": 0.90194,
-          "ci_low": 0.7883,
-          "ci_high": 0.95701,
-          "replicates_valid": 500
+          "mean": 0.89833,
+          "ci_low": 0.78261,
+          "ci_high": 0.95337,
+          "replicates_valid": 1000
         },
         "village_weaver": {
-          "mean": 0.46113,
-          "ci_low": 0.17376,
-          "ci_high": 0.77125,
-          "replicates_valid": 500
+          "mean": 0.4613,
+          "ci_low": 0.17292,
+          "ci_high": 0.76964,
+          "replicates_valid": 1000
         }
       }
     },
@@ -3807,31 +3807,31 @@
       "cluster_key": "split_group_id",
       "confidence_level": 0.95,
       "n_groups": 288,
-      "replicates_requested": 500,
+      "replicates_requested": 1000,
       "macro_ap": {
-        "mean": 0.36646,
-        "ci_low": 0.29843,
-        "ci_high": 0.44086,
-        "replicates_valid": 500
+        "mean": 0.36686,
+        "ci_low": 0.29499,
+        "ci_high": 0.44485,
+        "replicates_valid": 1000
       },
       "per_target_ap": {
         "common_bulbul": {
-          "mean": 0.57084,
-          "ci_low": 0.46529,
-          "ci_high": 0.6723,
-          "replicates_valid": 500
+          "mean": 0.57223,
+          "ci_low": 0.45252,
+          "ci_high": 0.68047,
+          "replicates_valid": 1000
         },
         "red_billed_quelea": {
-          "mean": 0.09363,
-          "ci_low": 0.04465,
-          "ci_high": 0.16558,
-          "replicates_valid": 500
+          "mean": 0.09326,
+          "ci_low": 0.04462,
+          "ci_high": 0.1704,
+          "replicates_valid": 1000
         },
         "village_weaver": {
-          "mean": 0.43492,
-          "ci_low": 0.31454,
-          "ci_high": 0.57623,
-          "replicates_valid": 500
+          "mean": 0.4351,
+          "ci_low": 0.31361,
+          "ci_high": 0.57013,
+          "replicates_valid": 1000
         }
       }
     },
@@ -3962,31 +3962,31 @@
       "cluster_key": "split_group_id",
       "confidence_level": 0.95,
       "n_groups": 288,
-      "replicates_requested": 500,
+      "replicates_requested": 1000,
       "macro_ap": {
-        "mean": 0.21452,
-        "ci_low": 0.14244,
-        "ci_high": 0.29422,
-        "replicates_valid": 500
+        "mean": 0.21378,
+        "ci_low": 0.14485,
+        "ci_high": 0.30557,
+        "replicates_valid": 1000
       },
       "per_target_ap": {
         "common_bulbul": {
-          "mean": 0.32306,
-          "ci_low": 0.22067,
-          "ci_high": 0.44853,
-          "replicates_valid": 500
+          "mean": 0.32241,
+          "ci_low": 0.2193,
+          "ci_high": 0.45276,
+          "replicates_valid": 1000
         },
         "red_billed_quelea": {
-          "mean": 0.08709,
-          "ci_low": 0.04017,
-          "ci_high": 0.15741,
-          "replicates_valid": 500
+          "mean": 0.08612,
+          "ci_low": 0.0396,
+          "ci_high": 0.16047,
+          "replicates_valid": 1000
         },
         "village_weaver": {
-          "mean": 0.23342,
-          "ci_low": 0.13644,
-          "ci_high": 0.35386,
-          "replicates_valid": 500
+          "mean": 0.23279,
+          "ci_low": 0.13961,
+          "ci_high": 0.35666,
+          "replicates_valid": 1000
         }
       }
     },
@@ -4126,31 +4126,31 @@
       "cluster_key": "split_group_id",
       "confidence_level": 0.95,
       "n_groups": 288,
-      "replicates_requested": 500,
+      "replicates_requested": 1000,
       "macro_ap": {
-        "mean": 0.40008,
-        "ci_low": 0.32915,
-        "ci_high": 0.4805,
-        "replicates_valid": 500
+        "mean": 0.39933,
+        "ci_low": 0.32858,
+        "ci_high": 0.47728,
+        "replicates_valid": 1000
       },
       "per_target_ap": {
         "common_bulbul": {
-          "mean": 0.3942,
-          "ci_low": 0.30833,
-          "ci_high": 0.49484,
-          "replicates_valid": 500
+          "mean": 0.39544,
+          "ci_low": 0.30362,
+          "ci_high": 0.49674,
+          "replicates_valid": 1000
         },
         "red_billed_quelea": {
-          "mean": 0.42572,
-          "ci_low": 0.27567,
-          "ci_high": 0.59982,
-          "replicates_valid": 500
+          "mean": 0.4234,
+          "ci_low": 0.27042,
+          "ci_high": 0.5924,
+          "replicates_valid": 1000
         },
         "village_weaver": {
-          "mean": 0.38033,
-          "ci_low": 0.29708,
-          "ci_high": 0.46862,
-          "replicates_valid": 500
+          "mean": 0.37915,
+          "ci_low": 0.2938,
+          "ci_high": 0.46926,
+          "replicates_valid": 1000
         }
       }
     },
@@ -4286,31 +4286,31 @@
       "cluster_key": "split_group_id",
       "confidence_level": 0.95,
       "n_groups": 288,
-      "replicates_requested": 500,
+      "replicates_requested": 1000,
       "macro_ap": {
-        "mean": 0.33169,
-        "ci_low": 0.27478,
-        "ci_high": 0.39621,
-        "replicates_valid": 500
+        "mean": 0.33156,
+        "ci_low": 0.27126,
+        "ci_high": 0.40004,
+        "replicates_valid": 1000
       },
       "per_target_ap": {
         "common_bulbul": {
-          "mean": 0.55171,
-          "ci_low": 0.46494,
-          "ci_high": 0.64502,
-          "replicates_valid": 500
+          "mean": 0.552,
+          "ci_low": 0.46485,
+          "ci_high": 0.64452,
+          "replicates_valid": 1000
         },
         "red_billed_quelea": {
-          "mean": 0.07894,
-          "ci_low": 0.04167,
-          "ci_high": 0.14482,
-          "replicates_valid": 500
+          "mean": 0.07886,
+          "ci_low": 0.04131,
+          "ci_high": 0.14436,
+          "replicates_valid": 1000
         },
         "village_weaver": {
-          "mean": 0.36442,
-          "ci_low": 0.27265,
-          "ci_high": 0.46905,
-          "replicates_valid": 500
+          "mean": 0.36382,
+          "ci_low": 0.26933,
+          "ci_high": 0.47258,
+          "replicates_valid": 1000
         }
       }
     },
@@ -4441,31 +4441,31 @@
       "cluster_key": "split_group_id",
       "confidence_level": 0.95,
       "n_groups": 288,
-      "replicates_requested": 500,
+      "replicates_requested": 1000,
       "macro_ap": {
-        "mean": 0.27089,
-        "ci_low": 0.20173,
-        "ci_high": 0.34959,
-        "replicates_valid": 500
+        "mean": 0.27085,
+        "ci_low": 0.20199,
+        "ci_high": 0.3511,
+        "replicates_valid": 1000
       },
       "per_target_ap": {
         "common_bulbul": {
-          "mean": 0.42059,
-          "ci_low": 0.33286,
-          "ci_high": 0.52414,
-          "replicates_valid": 500
+          "mean": 0.42214,
+          "ci_low": 0.33209,
+          "ci_high": 0.52709,
+          "replicates_valid": 1000
         },
         "red_billed_quelea": {
-          "mean": 0.09256,
-          "ci_low": 0.04761,
-          "ci_high": 0.15863,
-          "replicates_valid": 500
+          "mean": 0.09236,
+          "ci_low": 0.04686,
+          "ci_high": 0.15881,
+          "replicates_valid": 1000
         },
         "village_weaver": {
-          "mean": 0.29951,
-          "ci_low": 0.17502,
-          "ci_high": 0.43598,
-          "replicates_valid": 500
+          "mean": 0.29803,
+          "ci_low": 0.1805,
+          "ci_high": 0.44156,
+          "replicates_valid": 1000
         }
       }
     },
@@ -4602,31 +4602,31 @@
       "cluster_key": "split_group_id",
       "confidence_level": 0.95,
       "n_groups": 288,
-      "replicates_requested": 500,
+      "replicates_requested": 1000,
       "macro_ap": {
-        "mean": 0.27535,
-        "ci_low": 0.20496,
-        "ci_high": 0.35288,
-        "replicates_valid": 500
+        "mean": 0.27568,
+        "ci_low": 0.20528,
+        "ci_high": 0.35056,
+        "replicates_valid": 1000
       },
       "per_target_ap": {
         "common_bulbul": {
-          "mean": 0.44146,
-          "ci_low": 0.34018,
-          "ci_high": 0.54999,
-          "replicates_valid": 500
+          "mean": 0.44357,
+          "ci_low": 0.33922,
+          "ci_high": 0.56306,
+          "replicates_valid": 1000
         },
         "red_billed_quelea": {
-          "mean": 0.09196,
-          "ci_low": 0.04866,
-          "ci_high": 0.16016,
-          "replicates_valid": 500
+          "mean": 0.09168,
+          "ci_low": 0.04633,
+          "ci_high": 0.15931,
+          "replicates_valid": 1000
         },
         "village_weaver": {
-          "mean": 0.29263,
-          "ci_low": 0.18172,
-          "ci_high": 0.41413,
-          "replicates_valid": 500
+          "mean": 0.29179,
+          "ci_low": 0.18692,
+          "ci_high": 0.41128,
+          "replicates_valid": 1000
         }
       }
     },
@@ -4763,31 +4763,31 @@
       "cluster_key": "split_group_id",
       "confidence_level": 0.95,
       "n_groups": 288,
-      "replicates_requested": 500,
+      "replicates_requested": 1000,
       "macro_ap": {
-        "mean": 0.32765,
-        "ci_low": 0.24614,
-        "ci_high": 0.41291,
-        "replicates_valid": 500
+        "mean": 0.32706,
+        "ci_low": 0.24559,
+        "ci_high": 0.40903,
+        "replicates_valid": 1000
       },
       "per_target_ap": {
         "common_bulbul": {
-          "mean": 0.38021,
-          "ci_low": 0.28905,
-          "ci_high": 0.47139,
-          "replicates_valid": 500
+          "mean": 0.38032,
+          "ci_low": 0.29166,
+          "ci_high": 0.47159,
+          "replicates_valid": 1000
         },
         "red_billed_quelea": {
-          "mean": 0.24397,
-          "ci_low": 0.11851,
-          "ci_high": 0.40393,
-          "replicates_valid": 500
+          "mean": 0.24269,
+          "ci_low": 0.11808,
+          "ci_high": 0.40007,
+          "replicates_valid": 1000
         },
         "village_weaver": {
-          "mean": 0.35878,
-          "ci_low": 0.26547,
-          "ci_high": 0.456,
-          "replicates_valid": 500
+          "mean": 0.35815,
+          "ci_low": 0.26716,
+          "ci_high": 0.45043,
+          "replicates_valid": 1000
         }
       }
     },
@@ -4918,31 +4918,31 @@
       "cluster_key": "split_group_id",
       "confidence_level": 0.95,
       "n_groups": 288,
-      "replicates_requested": 500,
+      "replicates_requested": 1000,
       "macro_ap": {
-        "mean": 0.48111,
-        "ci_low": 0.41147,
-        "ci_high": 0.55229,
-        "replicates_valid": 500
+        "mean": 0.48028,
+        "ci_low": 0.41668,
+        "ci_high": 0.55089,
+        "replicates_valid": 1000
       },
       "per_target_ap": {
         "common_bulbul": {
-          "mean": 0.83283,
-          "ci_low": 0.74825,
-          "ci_high": 0.90286,
-          "replicates_valid": 500
+          "mean": 0.83299,
+          "ci_low": 0.75355,
+          "ci_high": 0.9038,
+          "replicates_valid": 1000
         },
         "red_billed_quelea": {
-          "mean": 0.15435,
-          "ci_low": 0.07859,
-          "ci_high": 0.24745,
-          "replicates_valid": 500
+          "mean": 0.15311,
+          "ci_low": 0.07333,
+          "ci_high": 0.24995,
+          "replicates_valid": 1000
         },
         "village_weaver": {
-          "mean": 0.45614,
-          "ci_low": 0.359,
-          "ci_high": 0.56448,
-          "replicates_valid": 500
+          "mean": 0.45475,
+          "ci_low": 0.35769,
+          "ci_high": 0.56219,
+          "replicates_valid": 1000
         }
       }
     },
@@ -5073,31 +5073,31 @@
       "cluster_key": "split_group_id",
       "confidence_level": 0.95,
       "n_groups": 288,
-      "replicates_requested": 500,
+      "replicates_requested": 1000,
       "macro_ap": {
-        "mean": 0.32806,
-        "ci_low": 0.28293,
-        "ci_high": 0.37942,
-        "replicates_valid": 500
+        "mean": 0.32791,
+        "ci_low": 0.27813,
+        "ci_high": 0.37756,
+        "replicates_valid": 1000
       },
       "per_target_ap": {
         "common_bulbul": {
-          "mean": 0.51571,
-          "ci_low": 0.44457,
-          "ci_high": 0.59112,
-          "replicates_valid": 500
+          "mean": 0.51628,
+          "ci_low": 0.44033,
+          "ci_high": 0.59079,
+          "replicates_valid": 1000
         },
         "red_billed_quelea": {
-          "mean": 0.09037,
-          "ci_low": 0.03827,
-          "ci_high": 0.15648,
-          "replicates_valid": 500
+          "mean": 0.08881,
+          "ci_low": 0.03667,
+          "ci_high": 0.15536,
+          "replicates_valid": 1000
         },
         "village_weaver": {
-          "mean": 0.3781,
-          "ci_low": 0.29632,
-          "ci_high": 0.46415,
-          "replicates_valid": 500
+          "mean": 0.37865,
+          "ci_low": 0.29417,
+          "ci_high": 0.4617,
+          "replicates_valid": 1000
         }
       }
     },
@@ -5116,15 +5116,17 @@
     "fold_col": "overlay_development_fold",
     "features_used": {
       "categorical": [
+        "source_site",
+        "source_dataset",
         "container_format",
         "codec_name",
         "xc_country",
+        "recordist",
         "peak_tier"
       ],
       "numeric": [
         "native_sample_rate_hz",
         "channels",
-        "bit_rate_bps",
         "decoded_duration_s",
         "rms_dbfs",
         "noise_floor_dbfs",
@@ -5133,7 +5135,11 @@
         "clipping_fraction",
         "dc_offset",
         "near_silence_fraction",
+        "bit_rate_bps",
         "active_fraction",
+        "low_fraction",
+        "medium_fraction",
+        "high_fraction",
         "low_act_ltas_b0",
         "low_act_ltas_b1",
         "low_act_ltas_b2",
@@ -5147,7 +5153,7 @@
       ]
     },
     "oof_rows": 2106,
-    "macro_average_precision": 0.60896,
+    "macro_average_precision": 0.59117,
     "per_target": {
       "common_bulbul": {
         "status": "ok",
@@ -5157,29 +5163,29 @@
         "positives": 275,
         "negatives": 548,
         "prevalence": 0.33414,
-        "average_precision": 0.8609,
-        "roc_auc": 0.90457,
-        "brier_score": 0.10626,
-        "ece": 0.03498,
+        "average_precision": 0.83459,
+        "roc_auc": 0.88493,
+        "brier_score": 0.11819,
+        "ece": 0.03469,
         "ece_caveat": "binned_ece_with_fixed_bins",
-        "threshold": 0.4,
-        "precision": 0.75265,
-        "recall": 0.77455,
-        "f1": 0.76344,
-        "specificity": 0.87226,
-        "tp": 213,
-        "fp": 70,
-        "tn": 478,
-        "fn": 62,
+        "threshold": 0.38,
+        "precision": 0.76471,
+        "recall": 0.75636,
+        "f1": 0.76051,
+        "specificity": 0.88321,
+        "tp": 208,
+        "fp": 64,
+        "tn": 484,
+        "fn": 67,
         "threshold_eval_mode": "nested_out_of_fold",
         "threshold_method": "max_f1",
-        "deployment_threshold": 0.4,
+        "deployment_threshold": 0.38,
         "nested_oof_thresholds_by_fold": {
-          "0": 0.4,
-          "1": 0.4,
-          "2": 0.29,
-          "3": 0.42,
-          "4": 0.42
+          "0": 0.38,
+          "1": 0.38,
+          "2": 0.36,
+          "3": 0.38,
+          "4": 0.38
         }
       },
       "red_billed_quelea": {
@@ -5190,29 +5196,29 @@
         "positives": 41,
         "negatives": 548,
         "prevalence": 0.06961,
-        "average_precision": 0.34571,
-        "roc_auc": 0.82958,
-        "brier_score": 0.05781,
-        "ece": 0.02868,
+        "average_precision": 0.33827,
+        "roc_auc": 0.80354,
+        "brier_score": 0.05844,
+        "ece": 0.02517,
         "ece_caveat": "binned_ece_with_fixed_bins",
-        "threshold": 0.21,
-        "precision": 0.45098,
-        "recall": 0.56098,
-        "f1": 0.5,
-        "specificity": 0.94891,
-        "tp": 23,
-        "fp": 28,
-        "tn": 520,
-        "fn": 18,
+        "threshold": 0.25,
+        "precision": 0.35714,
+        "recall": 0.4878,
+        "f1": 0.41237,
+        "specificity": 0.93431,
+        "tp": 20,
+        "fp": 36,
+        "tn": 512,
+        "fn": 21,
         "threshold_eval_mode": "nested_out_of_fold",
         "threshold_method": "max_f1",
-        "deployment_threshold": 0.21,
+        "deployment_threshold": 0.25,
         "nested_oof_thresholds_by_fold": {
-          "0": 0.21,
-          "1": 0.24,
-          "2": 0.22,
-          "3": 0.21,
-          "4": 0.21
+          "0": 0.27,
+          "1": 0.17,
+          "2": 0.25,
+          "3": 0.17,
+          "4": 0.13
         }
       },
       "village_weaver": {
@@ -5223,29 +5229,29 @@
         "positives": 146,
         "negatives": 548,
         "prevalence": 0.21037,
-        "average_precision": 0.62027,
-        "roc_auc": 0.84664,
-        "brier_score": 0.11777,
-        "ece": 0.0341,
+        "average_precision": 0.60064,
+        "roc_auc": 0.83112,
+        "brier_score": 0.12475,
+        "ece": 0.06045,
         "ece_caveat": "binned_ece_with_fixed_bins",
-        "threshold": 0.25,
-        "precision": 0.50725,
-        "recall": 0.71918,
-        "f1": 0.5949,
-        "specificity": 0.81387,
-        "tp": 105,
-        "fp": 102,
-        "tn": 446,
-        "fn": 41,
+        "threshold": 0.22,
+        "precision": 0.53247,
+        "recall": 0.56164,
+        "f1": 0.54667,
+        "specificity": 0.86861,
+        "tp": 82,
+        "fp": 72,
+        "tn": 476,
+        "fn": 64,
         "threshold_eval_mode": "nested_out_of_fold",
         "threshold_method": "max_f1",
-        "deployment_threshold": 0.25,
+        "deployment_threshold": 0.22,
         "nested_oof_thresholds_by_fold": {
-          "0": 0.16,
-          "1": 0.25,
-          "2": 0.27,
-          "3": 0.16,
-          "4": 0.25
+          "0": 0.29,
+          "1": 0.29,
+          "2": 0.29,
+          "3": 0.13,
+          "4": 0.32
         }
       }
     },
@@ -5254,31 +5260,31 @@
       "cluster_key": "split_group_id",
       "confidence_level": 0.95,
       "n_groups": 288,
-      "replicates_requested": 500,
+      "replicates_requested": 1000,
       "macro_ap": {
-        "mean": 0.62051,
-        "ci_low": 0.54077,
-        "ci_high": 0.71482,
-        "replicates_valid": 500
+        "mean": 0.6048,
+        "ci_low": 0.51538,
+        "ci_high": 0.70907,
+        "replicates_valid": 1000
       },
       "per_target_ap": {
         "common_bulbul": {
-          "mean": 0.86086,
-          "ci_low": 0.80609,
-          "ci_high": 0.90789,
-          "replicates_valid": 500
+          "mean": 0.83555,
+          "ci_low": 0.76514,
+          "ci_high": 0.89226,
+          "replicates_valid": 1000
         },
         "red_billed_quelea": {
-          "mean": 0.37591,
-          "ci_low": 0.19473,
-          "ci_high": 0.61063,
-          "replicates_valid": 500
+          "mean": 0.37242,
+          "ci_low": 0.17869,
+          "ci_high": 0.61002,
+          "replicates_valid": 1000
         },
         "village_weaver": {
-          "mean": 0.62477,
-          "ci_low": 0.5365,
-          "ci_high": 0.70953,
-          "replicates_valid": 500
+          "mean": 0.60642,
+          "ci_low": 0.51024,
+          "ci_high": 0.69535,
+          "replicates_valid": 1000
         }
       }
     },

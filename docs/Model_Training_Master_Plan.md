@@ -1,3 +1,5 @@
+> **Current governance:** Use `configs/training/v2_xc_primary/` and the checksum-pinned v2.0.0 overlay. The five active policies record owner approval on 2026-12-23. Earlier v1 methodology and approvals below are historical. Within-XC macro AP is primary, XC-only OOF thresholds are required, and pooled metrics are diagnostic. Phase 4 requires a verified complete shortcut suite and all approved support floors.
+
 # BioCASE Model-Training Master Plan
 
 **Version:** 1.2  

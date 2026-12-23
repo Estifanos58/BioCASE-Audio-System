@@ -49,6 +49,9 @@ def compute_oof_fold_rows_sha256(oof_df: pd.DataFrame) -> str:
     if missing:
         raise ValueError(f"OOF rows missing required columns for canonical hash: {missing}")
     norm = oof_df[required].copy()
+    extra = [c for c in ("source_cohort", "overlay_group_id", "overlay_development_fold") if c in oof_df]
+    if extra:
+        norm = pd.concat([norm, oof_df[extra]], axis=1)
     norm["instance_id"] = norm["instance_id"].astype(str)
     norm["target_id"] = norm["target_id"].astype(str)
     norm["split_group_id"] = norm["split_group_id"].astype(str)
@@ -68,6 +71,10 @@ def compute_oof_fold_rows_sha256(oof_df: pd.DataFrame) -> str:
         }
         for r in norm.sort_values(["instance_id", "target_id"]).itertuples(index=False)
     ]
+    if extra:
+        for record, row in zip(records, norm.sort_values(["instance_id", "target_id"]).itertuples(index=False)):
+            for col in extra:
+                record[col] = str(getattr(row, col))
     return sha256_json(records)
 
 

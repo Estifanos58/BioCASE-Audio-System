@@ -8,7 +8,8 @@ from typing import Any
 import pandas as pd
 
 from biocase_training.shortcuts.baselines import DEFAULT_META_CAT_COLS, DEFAULT_META_NUM_COLS, DEFAULT_LOW_ACT_LTAS_COLS
-from biocase_training.registry.run_registry import get_training_code_fingerprint, sha256_file, atomic_write_json
+from biocase_training.registry.run_registry import get_training_code_fingerprint, sha256_file, sha256_json, atomic_write_json
+from biocase_training.labels.policy import DEFAULT_TARGETS
 
 SUITE_ID = "within_xc_all_non_species_shortcuts"
 SIGNAL = ["rms_dbfs", "noise_floor_dbfs", "dynamic_range_db", "effective_bandwidth_hz",
@@ -24,12 +25,21 @@ SPECS = {
     "within_xc_recordist_only": (["recordist"], []),
     "within_xc_low_activity_ltas": ([], DEFAULT_LOW_ACT_LTAS_COLS),
     "within_xc_metadata_plus_duration": (DEFAULT_META_CAT_COLS, DEFAULT_META_NUM_COLS),
-    SUITE_ID: (["container_format", "codec_name", "xc_country", "peak_tier"],
-        ["native_sample_rate_hz", "channels", "bit_rate_bps", "decoded_duration_s"] + SIGNAL +
-        ["active_fraction"] + DEFAULT_LOW_ACT_LTAS_COLS),
+    SUITE_ID: (["source_site", "source_dataset", "container_format", "codec_name", "xc_country", "recordist", "peak_tier"],
+        ["native_sample_rate_hz", "channels", "decoded_duration_s", *SIGNAL,
+         "bit_rate_bps", "active_fraction", "low_fraction", "medium_fraction", "high_fraction", *DEFAULT_LOW_ACT_LTAS_COLS]),
 }
 KEYS = ["instance_id", "target_id", "split_group_id", "development_fold", "split_role",
         "overlay_group_id", "overlay_development_fold", "v1_split_group_id", "v1_development_fold", "y"]
+
+
+def validate_policy_features(policy: Any) -> None:
+    """Require the registered union to implement the complete active policy."""
+    cats, nums = SPECS[SUITE_ID]
+    expected_cats = list(policy.metadata_duration_categorical_cols)
+    expected_nums = list(policy.metadata_duration_numeric_cols) + list(policy.inactive_audio_ltas_cols)
+    if cats != expected_cats or nums != expected_nums or len(set(cats + nums)) != len(cats + nums):
+        raise ValueError("Registered XC shortcut union differs from the approved shortcut policy.")
 
 
 def row_identity(df: pd.DataFrame) -> pd.DataFrame:
@@ -40,6 +50,12 @@ def row_identity(df: pd.DataFrame) -> pd.DataFrame:
     if not df["split_group_id"].eq(df["overlay_group_id"]).all() or not df["development_fold"].eq(df["overlay_development_fold"]).all():
         raise ValueError("XC suite active group/fold alias mismatch.")
     return df[KEYS].sort_values(["instance_id", "target_id"]).reset_index(drop=True)
+
+
+def validate_complete_identity(df: pd.DataFrame) -> None:
+    cells = df.groupby(["target_id", "development_fold"])["y"].agg(lambda x: set(x))
+    if set(cells.index) != {(t, f) for t in DEFAULT_TARGETS for f in range(5)} or not all(v == {0, 1} for v in cells):
+        raise ValueError("XC shortcut suite requires both classes in all 15 target/fold cells.")
 
 
 def write_suite(directory: Path, provenance: dict[str, Any], generated: set[str] | None = None) -> Path:
@@ -53,7 +69,9 @@ def write_suite(directory: Path, provenance: dict[str, Any], generated: set[str]
             failures.append(f"missing {name}")
             continue
         try:
-            current = row_identity(pd.read_parquet(oof))
+            frame = pd.read_parquet(oof)
+            current = row_identity(frame)
+            validate_complete_identity(frame)
             if identity is None:
                 identity = current
             elif not identity.equals(current):
@@ -92,17 +110,31 @@ def load_suite(path: Path, expected: dict[str, Any]) -> dict[str, tuple[pd.DataF
         if audit.get("baseline_id") != name or audit.get("oof_predictions_sha256") != entry["oof_sha256"]:
             raise ValueError(f"Shortcut suite audit mismatch: {name}")
         config = audit.get("baseline_config", {}).get("features_used", {})
+        if audit.get("baseline_config_sha256") != sha256_json(audit.get("baseline_config")):
+            raise ValueError(f"Shortcut suite config hash mismatch: {name}")
         cats, nums = SPECS[name]
-        if set(config.get("categorical", [])) != set(cats) or set(config.get("numeric", [])) != set(nums):
+        if config.get("categorical") != cats or config.get("numeric") != nums:
             raise ValueError(f"Shortcut suite registered features mismatch: {name}")
+        if audit.get("baseline_config", {}).get("allowed_roles") != ["train", "validation"]:
+            raise ValueError(f"Shortcut suite development roles mismatch: {name}")
+        if audit.get("baseline_config", {}).get("group_col") != "overlay_group_id" or audit.get("baseline_config", {}).get("fold_col") != "overlay_development_fold":
+            raise ValueError(f"Shortcut suite grouping configuration mismatch: {name}")
         if audit.get("cohort_scope") != "xeno-canto":
             raise ValueError(f"Shortcut suite cohort mismatch: {name}")
+        if name == SUITE_ID:
+            coverage = audit["baseline_config"].get("feature_coverage") or {}
+            if set(coverage) != set(cats + nums) or any(
+                not isinstance(v, dict) or not 0 <= v.get("observed", -1) <= v.get("recordings", -1)
+                for v in coverage.values()
+            ):
+                raise ValueError("XC shortcut union feature coverage audit is incomplete.")
         for key in ("dataset_release_id", "dataset_manifest_sha256", "dataset_schema_version",
                     "policy_versions_and_hashes", "overlay_manifest_sha256", "grouping_overlay_version", "code_fingerprint"):
             if audit.get(key) != manifest.get(key):
                 raise ValueError(f"Shortcut component provenance mismatch: {name}/{key}")
         df = pd.read_parquet(op)
         current = row_identity(df)
+        validate_complete_identity(df)
         if identity is None:
             identity = current
         elif not identity.equals(current):

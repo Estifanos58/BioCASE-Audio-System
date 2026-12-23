@@ -563,6 +563,8 @@ def run_one_shot_locked_test_evaluation(
     predictions_provenance_path: Path | None = None,
     shared_lock_uri: str | None = None,
     require_shared_lock: bool | None = None,
+    threshold_oof_path: Path | None = None,
+    threshold_summary_path: Path | None = None,
 ) -> dict[str, Any]:
     """Execute the single pre-registered report-only locked-test evaluation (Master Plan Section 9.9).
 
@@ -613,6 +615,15 @@ def run_one_shot_locked_test_evaluation(
         phase="phase_10_locked_test",
         require_pretrained_checkpoint=req_pt,
     )
+    from biocase_training.labels.policy import load_development_cv_policy
+    cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml", require_approved=True)
+    if cvp.uses_grouping_overlay():
+        from biocase_training.evaluation.final_v2 import verify_v2_checkpoint
+        import torch
+        metadata = torch.load(str(checkpoint_path), map_location="cpu", weights_only=False)["metadata"]
+        verify_v2_checkpoint(metadata, approved_policy_hashes, permit.thresholds_by_target, threshold_oof_path,
+                             overlay_sha=cvp.overlay_manifest_sha256, overlay_version=cvp.grouping_overlay_version,
+                             threshold_summary=threshold_summary_path, checkpoint_sha=permit.model_checkpoint_sha256)
     if (
         approved_policy_hashes.get("training_label_policy") != sha256_file(label_policy_path)
         or approved_policy_hashes.get("selection_policy") != sha256_file(selection_policy_path)
@@ -656,13 +667,15 @@ def run_one_shot_locked_test_evaluation(
         )
     if manifest_loader is None:
         raise ValueError("A lazy manifest_loader is required so locked-test labels are not accessed before lock acquisition.")
-    if checkpoint_inference_fn is None and predictions_df is None:
+    if checkpoint_inference_fn is None and predictions_df is None and predictions_file_path is None:
         raise ValueError("Supply either checkpoint_inference_fn or predictions_df with binding provenance sidecar.")
 
     prediction_source = "checkpoint_direct_inference" if checkpoint_inference_fn is not None else "precomputed_verified_sidecar"
     pre_validated_preds: pd.DataFrame | None = None
     verified_pred_prov: dict[str, Any] = {}
     if checkpoint_inference_fn is None:
+        if predictions_df is None and predictions_file_path is not None:
+            predictions_df = pd.read_parquet(predictions_file_path)
         assert predictions_df is not None
         pre_validated_preds = _validate_prediction_schema_and_values(predictions_df)
         if predictions_provenance_path is None:
@@ -779,7 +792,15 @@ def run_one_shot_locked_test_evaluation(
             thresholds=permit.thresholds_by_target,
         )
         ci = cluster_bootstrap_macro_ap(joined, prob_col="prob", replicates=bootstrap_replicates, seed=seed)
-        cohort_res = compute_cohort_metrics(joined, prob_col="prob")
+        cohort_res = compute_cohort_metrics(joined, prob_col="prob", thresholds=permit.thresholds_by_target)
+        primary = None
+        if cvp.uses_grouping_overlay():
+            from biocase_training.evaluation.final_v2 import within_xc_primary
+            primary = within_xc_primary(joined, permit.thresholds_by_target,
+                                        int(selp.minimum_support.per_target_per_cohort_both_classes), "overlay_group_id")
+            clean = joined[~joined["instance_id"].astype(str).isin(cand_excl_ids)]
+            primary["candidate_overlap_excluded_sensitivity"] = within_xc_primary(
+                clean, permit.thresholds_by_target, int(selp.minimum_support.per_target_per_cohort_both_classes), "overlay_group_id")
 
         out_pred_p = output_dir / "locked_test_predictions.parquet"
         joined[
@@ -826,6 +847,8 @@ def run_one_shot_locked_test_evaluation(
             },
             "predictions_sha256": sha256_file(out_pred_p),
             "full_and_candidate_overlap_sensitivity": sens,
+            "primary_evaluation": primary,
+            "pooled_metrics_role": "diagnostic_only" if primary is not None else "legacy",
             "cluster_bootstrap": ci,
             "cohort_metrics": cohort_res,
             "claim_boundaries": [
@@ -877,8 +900,9 @@ def run_one_shot_locked_test_evaluation(
         f"- **Release Lock:** `{release_lock_path}` (`scope={eff_lock_scope}`, `cross_machine_guaranteed={cross_machine_guaranteed}`)",
         f"- **Eligible Pairs Evaluated:** `{payload['coverage']['eligible_pairs_evaluated']}` (ignored non-eligible locked-test rows: `{payload['coverage']['ignored_non_eligible_locked_test_rows']}`)",
         f"- **Model Checkpoint SHA-256:** `{permit.model_checkpoint_sha256}`",
-        f"- **Full-Set Macro-AP:** `{sens['full_set']['macro_average_precision']}` (95% cluster-bootstrap CI: `[{ci.get('macro_ap', {}).get('ci_low')}, {ci.get('macro_ap', {}).get('ci_high')}]`)",
-        f"- **Candidate-Overlap-Excluded Macro-AP:** `{sens['candidate_overlap_excluded_sensitivity']['macro_average_precision']}` (excluded instances=`{sens['excluded_instance_count']}`)",
+        *([f"- **Within-XC macro AP:** `{primary['within_xc_macro_average_precision']}` (`{primary['status']}`)"] if primary is not None else []),
+        f"- **Pooled diagnostic macro AP:** `{sens['full_set']['macro_average_precision']}`",
+        f"- **Pooled overlap-excluded diagnostic macro AP:** `{sens['candidate_overlap_excluded_sensitivity']['macro_average_precision']}`",
         "",
         "## Lock Persistence Limitation",
         "",

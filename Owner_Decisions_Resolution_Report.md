@@ -1,3 +1,5 @@
+> **Historical v1 record.** The decisions below were approved on 2026-12-22. Current v2 XC-primary approvals dated 2026-12-23 are recorded in [the v2 sign-off](docs/V2_OWNER_SIGN_OFF_DECISIONS.md). The v2 overlay and its support floors remain unchanged.
+
 # BioCASE — Owner Decisions Resolution Report (All 59 Decisions)
 
 **Dataset Release:** `run_20261220T071549Z` (`1.0.0`, schema `1.4`, `manifest_sha256=bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f`)  

@@ -284,6 +284,7 @@ def build_recording_target_manifest(
             Path(overlay_dir),
             expected_parent_manifest_sha256=exp_sha,
             require_parent_match=True,
+            development_only=bool(getattr(reader, "development_only", False)),
         )
         df = apply_grouping_overlay_to_manifest(df, ov_df, ov_manifest, require_full_coverage=True)
     return df
