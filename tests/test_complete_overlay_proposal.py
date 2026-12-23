@@ -40,7 +40,7 @@ def test_sensitivity_reproducible_and_rejects_locked_rows():
                 for target in DEFAULT_TARGETS:
                     rows.append(dict(instance_id=f"{fold}-{group}-{i}", target_id=target,
                         overlay_group_id=f"{fold}-{group}", overlay_development_fold=fold,
-                        split_role="train", source_cohort="xeno-canto", y=group, prob=.8 if group else .5))
+                        split_role="train", source_cohort="xeno-canto", y=group, prob=.5 if group else .8))
     df = pd.DataFrame(rows)
     a = group_balanced_sensitivity(df, replicates=100)
     assert a == group_balanced_sensitivity(df, replicates=100)

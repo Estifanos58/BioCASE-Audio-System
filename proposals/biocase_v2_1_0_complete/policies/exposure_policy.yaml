@@ -1,0 +1,24 @@
+metadata:
+  version: 2.1.0
+  owner_approved: false
+  approved_by: null
+  approval_date: null
+  rationale: Unapproved proposal for label-stratified five-fold development CV over
+    unchanged indivisible overlay groups. All other policy decisions remain as in
+    v2.0.0.
+  source_release_id: run_20261220T071549Z
+  dataset_schema_version: '1.4'
+required_cohorts:
+- esc50
+- xeno-canto
+- rwtrain
+- rwtest
+- other_untagged
+allowed_exposure_labels:
+- documented_overlap
+- possible_overlap
+- unknown
+- documented_disjoint
+require_evidence_for_disjoint: true
+allow_kaggle_private_audio_upload: false
+approved_pretrained_checkpoints: []
