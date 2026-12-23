@@ -4,7 +4,7 @@
 
 ## Provenance
 
-- Clean source revision `2ec8fbdba822179824c91f548d22510dbc528638`
+- Clean source revision `55f8c863a73f620d62d7028bf67a0d21c45f6aa7`
 - Training code fingerprint `d15eaa5f86fcf017`
 - Dataset `run_20261220T071549Z`, manifest `bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f`
 - Overlay `2.0.0`, manifest `3cdd1da14a428fad4acd57e8008fdb8a5a1293d6804e1d9228a5344d18f40f86`

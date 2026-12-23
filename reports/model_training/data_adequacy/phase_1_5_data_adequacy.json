@@ -7453,7 +7453,7 @@
     }
   },
   "shortcut_suite_manifest_sha256": "bfab79ebe45b3a24bd66941b847adf419fd4b55472de165d32807c77fe461bb7",
-  "source_git_commit": "2ec8fbdba822179824c91f548d22510dbc528638",
+  "source_git_commit": "55f8c863a73f620d62d7028bf67a0d21c45f6aa7",
   "source_git_dirty": false,
   "training_code_fingerprint": "d15eaa5f86fcf017",
   "dataset_release_id": "run_20261220T071549Z",
