@@ -347,6 +347,7 @@ def build_phase_1_5_data_adequacy_report(
     xc_min_neg: int | None = None,
     xc_targets: tuple[str, ...] = (),
     shortcut_suite_verified: bool = False,
+    training_authorized: bool | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Generate Phase 1.5 data adequacy, per-fold support, cohort, Perch 5s, and 16k vs 32k audit."""
     eff_group_col = group_col or ("overlay_group_id" if "overlay_group_id" in manifest_df.columns else "split_group_id")
@@ -449,6 +450,8 @@ def build_phase_1_5_data_adequacy_report(
     all_folds_have_both = bool(fold_df["both_classes_present"].all()) if not fold_df.empty else False
     policies_ready_p4 = bool(approved_label_policy and eff_p4_approved and eff_p4_unresolved == 0)
     policies_ready_p5 = bool(approved_label_policy and all_required_policies_approved and int(policy_unresolved_count) == 0)
+    if training_authorized is None:
+        training_authorized = grouping_overlay_version != "2.1.0"
     if not all_folds_have_both:
         gate_status = "blocked_missing_class_in_fold"
     elif support_failures:
@@ -457,12 +460,15 @@ def build_phase_1_5_data_adequacy_report(
         gate_status = "blocked_incomplete_or_unapproved_policies"
     elif grouping_overlay_version is not None and not shortcut_suite_verified:
         gate_status = "blocked_missing_or_invalid_shortcut_suite"
+    elif not training_authorized:
+        gate_status = "blocked_training_not_authorized"
     else:
         gate_status = "ready_for_supervised_phase_4"
     phase_5_ready = bool(gate_status == "ready_for_supervised_phase_4" and policies_ready_p5)
 
     payload: dict[str, Any] = {
         "gate_status": gate_status,
+        "training_authorized": bool(training_authorized),
         "phase_4_ready": bool(gate_status == "ready_for_supervised_phase_4"),
         "phase_5_pretrained_ready": phase_5_ready,
         "dataset_manifest_sha256": str(dataset_manifest_sha256),

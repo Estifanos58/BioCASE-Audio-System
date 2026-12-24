@@ -1,0 +1,15 @@
+{
+  "approved_candidate_inventory_sha256": "0ebc17b75a4f45a6d81909f26a1c2cc8f789dc3e16086c804c0a4c93d52c6bd8",
+  "approved_candidate_manifest_sha256": "a90133a138d4ddfd2b06cfbbdb358570b0ee916409446a087eb422b95166dd22",
+  "overlay_manifest_sha256": "add8588d1142503e429c7b22db07e481b9da0a711c5596b10eaede42e7f0c7d8",
+  "policy_hashes": {
+    "cross_target_experiment_policy": "52c8a207328aaeda3695189512536709d10da67d1d66ca1259a59c00963a03ea",
+    "development_cv_policy": "0af6a4e253511e984d2fea3a0d57ec2ac483951fe31435ab092eb6e660a7a27d",
+    "exposure_policy": "9bed421a14db38c865e113d41e307721b455c8d288862fbe239bce7ef94dfb25",
+    "selection_policy": "2e052d8609939e2ce7af527222767bb64ccf9c27788a31a2203cd1664137f27f",
+    "shortcut_policy": "d3d5e3d70fe606b97edb8ca1522a3f629a90fb0b7d20f55a4c6fe1256c4c20a3",
+    "training_label_policy": "026d0433e497939fb6f2671445ba7c304cac87e238679aa48cfc109862110d4c"
+  },
+  "status": "APPROVED_CONFIGURATION",
+  "training_authorized": false
+}

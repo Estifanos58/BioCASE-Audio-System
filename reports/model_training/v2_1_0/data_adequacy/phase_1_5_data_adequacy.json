@@ -1,0 +1,1222 @@
+{
+  "all_cohort_validation_and_complement_support": [
+    {
+      "clean_neg_groups": 149,
+      "clean_neg_hours": 1.2352530268172086,
+      "fold": 0,
+      "partition": "validation",
+      "pos_groups": 6,
+      "pos_hours": 0.19533075123220586,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 646,
+      "clean_neg_hours": 6.4636855690980095,
+      "fold": 0,
+      "partition": "training",
+      "pos_groups": 28,
+      "pos_hours": 1.2507798830585477,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 146,
+      "clean_neg_hours": 1.2078445322735576,
+      "fold": 1,
+      "partition": "validation",
+      "pos_groups": 7,
+      "pos_hours": 0.12629490567523305,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 649,
+      "clean_neg_hours": 6.49109406364166,
+      "fold": 1,
+      "partition": "training",
+      "pos_groups": 27,
+      "pos_hours": 1.31981572861552,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 147,
+      "clean_neg_hours": 0.9809425935374149,
+      "fold": 2,
+      "partition": "validation",
+      "pos_groups": 7,
+      "pos_hours": 0.2637559748992189,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 648,
+      "clean_neg_hours": 6.717996002377803,
+      "fold": 2,
+      "partition": "training",
+      "pos_groups": 27,
+      "pos_hours": 1.1823546593915342,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 164,
+      "clean_neg_hours": 1.538193917036722,
+      "fold": 3,
+      "partition": "validation",
+      "pos_groups": 6,
+      "pos_hours": 0.30686626942791007,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 631,
+      "clean_neg_hours": 6.160744678878495,
+      "fold": 3,
+      "partition": "training",
+      "pos_groups": 28,
+      "pos_hours": 1.1392443648628432,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 189,
+      "clean_neg_hours": 2.736704526250315,
+      "fold": 4,
+      "partition": "validation",
+      "pos_groups": 8,
+      "pos_hours": 0.5538627330561855,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 606,
+      "clean_neg_hours": 4.962234069664903,
+      "fold": 4,
+      "partition": "training",
+      "pos_groups": 26,
+      "pos_hours": 0.8922479012345679,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 149,
+      "clean_neg_hours": 1.2352530268172086,
+      "fold": 0,
+      "partition": "validation",
+      "pos_groups": 15,
+      "pos_hours": 0.9213800790107709,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 646,
+      "clean_neg_hours": 6.4636855690980095,
+      "fold": 0,
+      "partition": "training",
+      "pos_groups": 55,
+      "pos_hours": 1.6210512037037037,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 146,
+      "clean_neg_hours": 1.2078445322735576,
+      "fold": 1,
+      "partition": "validation",
+      "pos_groups": 14,
+      "pos_hours": 0.16343930673658352,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 649,
+      "clean_neg_hours": 6.49109406364166,
+      "fold": 1,
+      "partition": "training",
+      "pos_groups": 56,
+      "pos_hours": 2.378991975977891,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 147,
+      "clean_neg_hours": 0.9809425935374149,
+      "fold": 2,
+      "partition": "validation",
+      "pos_groups": 14,
+      "pos_hours": 0.43568112197656844,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 648,
+      "clean_neg_hours": 6.717996002377803,
+      "fold": 2,
+      "partition": "training",
+      "pos_groups": 56,
+      "pos_hours": 2.1067501607379064,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 164,
+      "clean_neg_hours": 1.538193917036722,
+      "fold": 3,
+      "partition": "validation",
+      "pos_groups": 13,
+      "pos_hours": 0.4019933555366591,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 631,
+      "clean_neg_hours": 6.160744678878495,
+      "fold": 3,
+      "partition": "training",
+      "pos_groups": 57,
+      "pos_hours": 2.1404379271778153,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 189,
+      "clean_neg_hours": 2.736704526250315,
+      "fold": 4,
+      "partition": "validation",
+      "pos_groups": 14,
+      "pos_hours": 0.6199374194538927,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 606,
+      "clean_neg_hours": 4.962234069664903,
+      "fold": 4,
+      "partition": "training",
+      "pos_groups": 56,
+      "pos_hours": 1.9224938632605821,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 149,
+      "clean_neg_hours": 1.2352530268172086,
+      "fold": 0,
+      "partition": "validation",
+      "pos_groups": 29,
+      "pos_hours": 0.39018849926776267,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 646,
+      "clean_neg_hours": 6.4636855690980095,
+      "fold": 0,
+      "partition": "training",
+      "pos_groups": 121,
+      "pos_hours": 3.5613649812248216,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 146,
+      "clean_neg_hours": 1.2078445322735576,
+      "fold": 1,
+      "partition": "validation",
+      "pos_groups": 32,
+      "pos_hours": 0.8071249108552383,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 649,
+      "clean_neg_hours": 6.49109406364166,
+      "fold": 1,
+      "partition": "training",
+      "pos_groups": 118,
+      "pos_hours": 3.144428569637346,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 147,
+      "clean_neg_hours": 0.9809425935374149,
+      "fold": 2,
+      "partition": "validation",
+      "pos_groups": 30,
+      "pos_hours": 0.6569692571924602,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 648,
+      "clean_neg_hours": 6.717996002377803,
+      "fold": 2,
+      "partition": "training",
+      "pos_groups": 120,
+      "pos_hours": 3.2945842233001237,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 164,
+      "clean_neg_hours": 1.538193917036722,
+      "fold": 3,
+      "partition": "validation",
+      "pos_groups": 30,
+      "pos_hours": 0.5163452164430588,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 631,
+      "clean_neg_hours": 6.160744678878495,
+      "fold": 3,
+      "partition": "training",
+      "pos_groups": 120,
+      "pos_hours": 3.435208264049525,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 189,
+      "clean_neg_hours": 2.736704526250315,
+      "fold": 4,
+      "partition": "validation",
+      "pos_groups": 29,
+      "pos_hours": 1.580925596734064,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 606,
+      "clean_neg_hours": 4.962234069664903,
+      "fold": 4,
+      "partition": "training",
+      "pos_groups": 121,
+      "pos_hours": 2.37062788375852,
+      "target_id": "common_bulbul"
+    }
+  ],
+  "all_required_policies_approved": false,
+  "all_target_folds_have_both_classes": true,
+  "approved_label_policy": true,
+  "bandwidth_and_duration_by_cohort": {
+    "esc50": {
+      "canonical_16k_ok": 782,
+      "canonical_32k_ok": 782,
+      "frac_above_8khz": 0.1624,
+      "instances": 782,
+      "mean_duration_s": 5.0,
+      "median_bandwidth_hz": 2885.4,
+      "median_duration_s": 5.0
+    },
+    "other_untagged": {
+      "canonical_16k_ok": 68,
+      "canonical_32k_ok": 68,
+      "frac_above_8khz": 0.0441,
+      "instances": 68,
+      "mean_duration_s": 5.0,
+      "median_bandwidth_hz": 2680.9,
+      "median_duration_s": 5.0
+    },
+    "rwtest": {
+      "canonical_16k_ok": 519,
+      "canonical_32k_ok": 519,
+      "frac_above_8khz": 0.0886,
+      "instances": 519,
+      "mean_duration_s": 3.0,
+      "median_bandwidth_hz": 6296.9,
+      "median_duration_s": 3.0
+    },
+    "rwtrain": {
+      "canonical_16k_ok": 2058,
+      "canonical_32k_ok": 2058,
+      "frac_above_8khz": 0.0855,
+      "instances": 2058,
+      "mean_duration_s": 2.999,
+      "median_bandwidth_hz": 6296.9,
+      "median_duration_s": 3.0
+    },
+    "xeno-canto": {
+      "canonical_16k_ok": 1165,
+      "canonical_32k_ok": 1165,
+      "frac_above_8khz": 0.081,
+      "instances": 1185,
+      "mean_duration_s": 45.532,
+      "median_bandwidth_hz": 5124.9,
+      "median_duration_s": 32.235
+    }
+  },
+  "cohort_label_crosstab": [
+    {
+      "both_classes_present": false,
+      "clean_negative_rows": 782,
+      "quarantined_rows": 0,
+      "source_cohort": "esc50",
+      "target_id": "common_bulbul",
+      "total_rows": 782,
+      "unknown_rows": 0,
+      "weak_positive_rows": 0
+    },
+    {
+      "both_classes_present": false,
+      "clean_negative_rows": 782,
+      "quarantined_rows": 0,
+      "source_cohort": "esc50",
+      "target_id": "red_billed_quelea",
+      "total_rows": 782,
+      "unknown_rows": 0,
+      "weak_positive_rows": 0
+    },
+    {
+      "both_classes_present": false,
+      "clean_negative_rows": 782,
+      "quarantined_rows": 0,
+      "source_cohort": "esc50",
+      "target_id": "village_weaver",
+      "total_rows": 782,
+      "unknown_rows": 0,
+      "weak_positive_rows": 0
+    },
+    {
+      "both_classes_present": false,
+      "clean_negative_rows": 0,
+      "quarantined_rows": 0,
+      "source_cohort": "other_untagged",
+      "target_id": "common_bulbul",
+      "total_rows": 68,
+      "unknown_rows": 68,
+      "weak_positive_rows": 0
+    },
+    {
+      "both_classes_present": false,
+      "clean_negative_rows": 0,
+      "quarantined_rows": 0,
+      "source_cohort": "other_untagged",
+      "target_id": "red_billed_quelea",
+      "total_rows": 68,
+      "unknown_rows": 68,
+      "weak_positive_rows": 0
+    },
+    {
+      "both_classes_present": false,
+      "clean_negative_rows": 0,
+      "quarantined_rows": 0,
+      "source_cohort": "other_untagged",
+      "target_id": "village_weaver",
+      "total_rows": 68,
+      "unknown_rows": 68,
+      "weak_positive_rows": 0
+    },
+    {
+      "both_classes_present": false,
+      "clean_negative_rows": 0,
+      "quarantined_rows": 0,
+      "source_cohort": "rwtest",
+      "target_id": "common_bulbul",
+      "total_rows": 519,
+      "unknown_rows": 388,
+      "weak_positive_rows": 131
+    },
+    {
+      "both_classes_present": false,
+      "clean_negative_rows": 0,
+      "quarantined_rows": 0,
+      "source_cohort": "rwtest",
+      "target_id": "red_billed_quelea",
+      "total_rows": 519,
+      "unknown_rows": 309,
+      "weak_positive_rows": 210
+    },
+    {
+      "both_classes_present": false,
+      "clean_negative_rows": 0,
+      "quarantined_rows": 0,
+      "source_cohort": "rwtest",
+      "target_id": "village_weaver",
+      "total_rows": 519,
+      "unknown_rows": 341,
+      "weak_positive_rows": 178
+    },
+    {
+      "both_classes_present": false,
+      "clean_negative_rows": 0,
+      "quarantined_rows": 0,
+      "source_cohort": "rwtrain",
+      "target_id": "common_bulbul",
+      "total_rows": 2058,
+      "unknown_rows": 1569,
+      "weak_positive_rows": 489
+    },
+    {
+      "both_classes_present": false,
+      "clean_negative_rows": 0,
+      "quarantined_rows": 0,
+      "source_cohort": "rwtrain",
+      "target_id": "red_billed_quelea",
+      "total_rows": 2058,
+      "unknown_rows": 1216,
+      "weak_positive_rows": 842
+    },
+    {
+      "both_classes_present": false,
+      "clean_negative_rows": 0,
+      "quarantined_rows": 0,
+      "source_cohort": "rwtrain",
+      "target_id": "village_weaver",
+      "total_rows": 2058,
+      "unknown_rows": 1331,
+      "weak_positive_rows": 727
+    },
+    {
+      "both_classes_present": true,
+      "clean_negative_rows": 548,
+      "quarantined_rows": 59,
+      "source_cohort": "xeno-canto",
+      "target_id": "common_bulbul",
+      "total_rows": 1185,
+      "unknown_rows": 289,
+      "weak_positive_rows": 281
+    },
+    {
+      "both_classes_present": true,
+      "clean_negative_rows": 548,
+      "quarantined_rows": 59,
+      "source_cohort": "xeno-canto",
+      "target_id": "red_billed_quelea",
+      "total_rows": 1185,
+      "unknown_rows": 528,
+      "weak_positive_rows": 42
+    },
+    {
+      "both_classes_present": true,
+      "clean_negative_rows": 548,
+      "quarantined_rows": 59,
+      "source_cohort": "xeno-canto",
+      "target_id": "village_weaver",
+      "total_rows": 1185,
+      "unknown_rows": 422,
+      "weak_positive_rows": 148
+    }
+  ],
+  "composite_shortcut_gate": "not_evaluated_without_model_oof",
+  "cross_target_clean_negative_rows": 0,
+  "dataset_manifest_sha256": "bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f",
+  "dataset_release_id": "run_20261220T071549Z",
+  "dataset_schema_version": "1.4",
+  "duration_bins_dev": {
+    "1.5-3s": 4,
+    "10-30s": 420,
+    "3-5s": 2612,
+    "5-10s": 937,
+    "<1.5s": 0,
+    ">=30s": 639
+  },
+  "fold_col": "overlay_development_fold",
+  "gate_status": "blocked_training_not_authorized",
+  "generation_provenance": {
+    "code_fingerprint": "014561aa7ce06988",
+    "package_inventory_sha256": "0ebc17b75a4f45a6d81909f26a1c2cc8f789dc3e16086c804c0a4c93d52c6bd8",
+    "phase_1_5_sha256": "6dffdcff0840a15ae58dbc94367224a73a0b6205c763fe699d4eeae17b22f72c",
+    "source_git_commit": "677d459b9262993a99fa131b7bab5e8505b4d14c",
+    "suite_sha256": "9434b57edd3b397847a6baae5dad0a8c25d21f8ba60fdc8a04d38aa87e6c092a"
+  },
+  "group_col": "overlay_group_id",
+  "grouping_overlay_version": "2.1.0",
+  "low_activity_ltas_baseline": null,
+  "metadata_duration_baseline": null,
+  "negative_duration_budget": {
+    "identity_rule": "one_row_per_unique_hard_group_id_using_max_decoded_duration_s",
+    "target_summed_hours_all": 23.0142,
+    "target_summed_hours_formal": 23.0142,
+    "union_by_split_role": {
+      "train": {
+        "union_dedup_hours": 6.6646,
+        "unique_hard_groups": 1100,
+        "unique_instances": 1104
+      },
+      "validation": {
+        "union_dedup_hours": 1.0067,
+        "unique_hard_groups": 226,
+        "unique_instances": 226
+      }
+    },
+    "union_unique_hard_groups_all": 1326,
+    "union_unique_hard_groups_formal": 1326,
+    "union_unique_hours_all": 7.6714,
+    "union_unique_hours_formal": 7.6714,
+    "union_unique_instances_all": 1330,
+    "union_unique_instances_formal": 1330
+  },
+  "overlay_manifest_sha256": "add8588d1142503e429c7b22db07e481b9da0a711c5596b10eaede42e7f0c7d8",
+  "per_target_fold_support": [
+    {
+      "both_classes_present": true,
+      "clean_neg_groups": 149,
+      "clean_neg_hours": 1.2353,
+      "clean_neg_instances": 233,
+      "development_fold": 0,
+      "orig_train_rows": 1118,
+      "orig_val_rows": 240,
+      "pos_groups": 29,
+      "pos_hours": 0.3902,
+      "pos_instances": 37,
+      "target_id": "common_bulbul"
+    },
+    {
+      "both_classes_present": true,
+      "clean_neg_groups": 146,
+      "clean_neg_hours": 1.2078,
+      "clean_neg_instances": 224,
+      "development_fold": 1,
+      "orig_train_rows": 612,
+      "orig_val_rows": 136,
+      "pos_groups": 32,
+      "pos_hours": 0.8071,
+      "pos_instances": 388,
+      "target_id": "common_bulbul"
+    },
+    {
+      "both_classes_present": true,
+      "clean_neg_groups": 147,
+      "clean_neg_hours": 0.9809,
+      "clean_neg_instances": 220,
+      "development_fold": 2,
+      "orig_train_rows": 557,
+      "orig_val_rows": 134,
+      "pos_groups": 30,
+      "pos_hours": 0.657,
+      "pos_instances": 111,
+      "target_id": "common_bulbul"
+    },
+    {
+      "both_classes_present": true,
+      "clean_neg_groups": 164,
+      "clean_neg_hours": 1.5382,
+      "clean_neg_instances": 300,
+      "development_fold": 3,
+      "orig_train_rows": 642,
+      "orig_val_rows": 127,
+      "pos_groups": 30,
+      "pos_hours": 0.5163,
+      "pos_instances": 242,
+      "target_id": "common_bulbul"
+    },
+    {
+      "both_classes_present": true,
+      "clean_neg_groups": 189,
+      "clean_neg_hours": 2.7367,
+      "clean_neg_instances": 353,
+      "development_fold": 4,
+      "orig_train_rows": 855,
+      "orig_val_rows": 171,
+      "pos_groups": 29,
+      "pos_hours": 1.5809,
+      "pos_instances": 117,
+      "target_id": "common_bulbul"
+    },
+    {
+      "both_classes_present": true,
+      "clean_neg_groups": 149,
+      "clean_neg_hours": 1.2353,
+      "clean_neg_instances": 233,
+      "development_fold": 0,
+      "orig_train_rows": 1118,
+      "orig_val_rows": 240,
+      "pos_groups": 6,
+      "pos_hours": 0.1953,
+      "pos_instances": 129,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "both_classes_present": true,
+      "clean_neg_groups": 146,
+      "clean_neg_hours": 1.2078,
+      "clean_neg_instances": 224,
+      "development_fold": 1,
+      "orig_train_rows": 612,
+      "orig_val_rows": 136,
+      "pos_groups": 7,
+      "pos_hours": 0.1263,
+      "pos_instances": 88,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "both_classes_present": true,
+      "clean_neg_groups": 147,
+      "clean_neg_hours": 0.9809,
+      "clean_neg_instances": 220,
+      "development_fold": 2,
+      "orig_train_rows": 557,
+      "orig_val_rows": 134,
+      "pos_groups": 7,
+      "pos_hours": 0.2638,
+      "pos_instances": 284,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "both_classes_present": true,
+      "clean_neg_groups": 164,
+      "clean_neg_hours": 1.5382,
+      "clean_neg_instances": 300,
+      "development_fold": 3,
+      "orig_train_rows": 642,
+      "orig_val_rows": 127,
+      "pos_groups": 6,
+      "pos_hours": 0.3069,
+      "pos_instances": 129,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "both_classes_present": true,
+      "clean_neg_groups": 189,
+      "clean_neg_hours": 2.7367,
+      "clean_neg_instances": 353,
+      "development_fold": 4,
+      "orig_train_rows": 855,
+      "orig_val_rows": 171,
+      "pos_groups": 8,
+      "pos_hours": 0.5539,
+      "pos_instances": 463,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "both_classes_present": true,
+      "clean_neg_groups": 149,
+      "clean_neg_hours": 1.2353,
+      "clean_neg_instances": 233,
+      "development_fold": 0,
+      "orig_train_rows": 1118,
+      "orig_val_rows": 240,
+      "pos_groups": 15,
+      "pos_hours": 0.9214,
+      "pos_instances": 918,
+      "target_id": "village_weaver"
+    },
+    {
+      "both_classes_present": true,
+      "clean_neg_groups": 146,
+      "clean_neg_hours": 1.2078,
+      "clean_neg_instances": 224,
+      "development_fold": 1,
+      "orig_train_rows": 612,
+      "orig_val_rows": 136,
+      "pos_groups": 14,
+      "pos_hours": 0.1634,
+      "pos_instances": 15,
+      "target_id": "village_weaver"
+    },
+    {
+      "both_classes_present": true,
+      "clean_neg_groups": 147,
+      "clean_neg_hours": 0.9809,
+      "clean_neg_instances": 220,
+      "development_fold": 2,
+      "orig_train_rows": 557,
+      "orig_val_rows": 134,
+      "pos_groups": 14,
+      "pos_hours": 0.4357,
+      "pos_instances": 33,
+      "target_id": "village_weaver"
+    },
+    {
+      "both_classes_present": true,
+      "clean_neg_groups": 164,
+      "clean_neg_hours": 1.5382,
+      "clean_neg_instances": 300,
+      "development_fold": 3,
+      "orig_train_rows": 642,
+      "orig_val_rows": 127,
+      "pos_groups": 13,
+      "pos_hours": 0.402,
+      "pos_instances": 35,
+      "target_id": "village_weaver"
+    },
+    {
+      "both_classes_present": true,
+      "clean_neg_groups": 189,
+      "clean_neg_hours": 2.7367,
+      "clean_neg_instances": 353,
+      "development_fold": 4,
+      "orig_train_rows": 855,
+      "orig_val_rows": 171,
+      "pos_groups": 14,
+      "pos_hours": 0.6199,
+      "pos_instances": 50,
+      "target_id": "village_weaver"
+    }
+  ],
+  "perch_5s_coverage": {
+    "by_cohort": [
+      {
+        "eligible_5s": 782,
+        "source_cohort": "esc50",
+        "total": 782
+      },
+      {
+        "eligible_5s": 68,
+        "source_cohort": "other_untagged",
+        "total": 68
+      },
+      {
+        "eligible_5s": 0,
+        "source_cohort": "rwtest",
+        "total": 519
+      },
+      {
+        "eligible_5s": 0,
+        "source_cohort": "rwtrain",
+        "total": 2058
+      },
+      {
+        "eligible_5s": 1127,
+        "source_cohort": "xeno-canto",
+        "total": 1185
+      }
+    ],
+    "by_split_role": [
+      {
+        "eligible_5s": 1630,
+        "split_role": "train",
+        "total": 3798
+      },
+      {
+        "eligible_5s": 347,
+        "split_role": "validation",
+        "total": 814
+      }
+    ],
+    "by_target_fold": [
+      {
+        "clean_neg_eligible_5s": 269,
+        "development_fold": 0,
+        "pos_eligible_5s": 55,
+        "target_id": "common_bulbul"
+      },
+      {
+        "clean_neg_eligible_5s": 246,
+        "development_fold": 1,
+        "pos_eligible_5s": 48,
+        "target_id": "common_bulbul"
+      },
+      {
+        "clean_neg_eligible_5s": 263,
+        "development_fold": 2,
+        "pos_eligible_5s": 57,
+        "target_id": "common_bulbul"
+      },
+      {
+        "clean_neg_eligible_5s": 259,
+        "development_fold": 3,
+        "pos_eligible_5s": 52,
+        "target_id": "common_bulbul"
+      },
+      {
+        "clean_neg_eligible_5s": 269,
+        "development_fold": 4,
+        "pos_eligible_5s": 51,
+        "target_id": "common_bulbul"
+      },
+      {
+        "clean_neg_eligible_5s": 269,
+        "development_fold": 0,
+        "pos_eligible_5s": 10,
+        "target_id": "red_billed_quelea"
+      },
+      {
+        "clean_neg_eligible_5s": 246,
+        "development_fold": 1,
+        "pos_eligible_5s": 7,
+        "target_id": "red_billed_quelea"
+      },
+      {
+        "clean_neg_eligible_5s": 263,
+        "development_fold": 2,
+        "pos_eligible_5s": 8,
+        "target_id": "red_billed_quelea"
+      },
+      {
+        "clean_neg_eligible_5s": 259,
+        "development_fold": 3,
+        "pos_eligible_5s": 7,
+        "target_id": "red_billed_quelea"
+      },
+      {
+        "clean_neg_eligible_5s": 269,
+        "development_fold": 4,
+        "pos_eligible_5s": 9,
+        "target_id": "red_billed_quelea"
+      },
+      {
+        "clean_neg_eligible_5s": 269,
+        "development_fold": 0,
+        "pos_eligible_5s": 27,
+        "target_id": "village_weaver"
+      },
+      {
+        "clean_neg_eligible_5s": 246,
+        "development_fold": 1,
+        "pos_eligible_5s": 25,
+        "target_id": "village_weaver"
+      },
+      {
+        "clean_neg_eligible_5s": 263,
+        "development_fold": 2,
+        "pos_eligible_5s": 35,
+        "target_id": "village_weaver"
+      },
+      {
+        "clean_neg_eligible_5s": 259,
+        "development_fold": 3,
+        "pos_eligible_5s": 26,
+        "target_id": "village_weaver"
+      },
+      {
+        "clean_neg_eligible_5s": 269,
+        "development_fold": 4,
+        "pos_eligible_5s": 33,
+        "target_id": "village_weaver"
+      }
+    ],
+    "eligible_5s_instances": 1977,
+    "note": "Do NOT zero-pad short recordings to qualify them for Perch v2.",
+    "skipped_below_5s_or_excluded": 2635,
+    "total_instances": 4612
+  },
+  "phase_4_policies_approved": true,
+  "phase_4_policy_unresolved_count": 0,
+  "phase_4_ready": false,
+  "phase_5_pretrained_ready": false,
+  "policy_hashes": {
+    "development_cv_policy": "0af6a4e253511e984d2fea3a0d57ec2ac483951fe31435ab092eb6e660a7a27d",
+    "exposure_policy": "9bed421a14db38c865e113d41e307721b455c8d288862fbe239bce7ef94dfb25",
+    "selection_policy": "2e052d8609939e2ce7af527222767bb64ccf9c27788a31a2203cd1664137f27f",
+    "shortcut_policy": "d3d5e3d70fe606b97edb8ca1522a3f629a90fb0b7d20f55a4c6fe1256c4c20a3",
+    "training_label_policy": "026d0433e497939fb6f2671445ba7c304cac87e238679aa48cfc109862110d4c"
+  },
+  "policy_unresolved_count": 1,
+  "release_integrity_scope": "manifest and development projection only",
+  "shortcut_ablation_summaries": {},
+  "shortcut_suite_manifest_sha256": "37eea76f956bd989f0bbbfdf36197d2e6d5e890b3217e9841596b9f1dd3df9b6",
+  "shortcut_suite_verified": true,
+  "source_git_commit": "677d459b9262993a99fa131b7bab5e8505b4d14c",
+  "support_failures": [],
+  "support_filter_applied": {
+    "exclude_cross_split_overlap": false,
+    "exclude_incomplete_screen": true,
+    "exclude_unknown_provenance": false,
+    "excluded_screen_incomplete_rows": 60
+  },
+  "training_authorized": false,
+  "training_code_fingerprint": "014561aa7ce06988",
+  "validation_code_fingerprint": "92688b9c404d6756",
+  "validation_source_git_commit": "31bd122b4cebd3a41e199f921cc1159917b95bd1",
+  "validation_source_git_dirty": false,
+  "within_xc_fold_support": [
+    {
+      "clean_neg_groups": 28,
+      "clean_neg_hours": 1.0296974712616527,
+      "clean_neg_instances": 85,
+      "development_fold": 0,
+      "partition": "validation",
+      "pos_groups": 5,
+      "pos_hours": 0.09199473560720585,
+      "pos_instances": 5,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 110,
+      "clean_neg_hours": 5.583130013542454,
+      "clean_neg_instances": 463,
+      "development_fold": 0,
+      "partition": "training",
+      "pos_groups": 19,
+      "pos_hours": 0.47742563826688084,
+      "pos_instances": 36,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 28,
+      "clean_neg_hours": 1.014788976718002,
+      "clean_neg_instances": 85,
+      "development_fold": 1,
+      "partition": "validation",
+      "pos_groups": 5,
+      "pos_hours": 0.05712650289745528,
+      "pos_instances": 5,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 110,
+      "clean_neg_hours": 5.598038508086105,
+      "clean_neg_instances": 463,
+      "development_fold": 1,
+      "partition": "training",
+      "pos_groups": 19,
+      "pos_hours": 0.5122938709766315,
+      "pos_instances": 36,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 28,
+      "clean_neg_hours": 0.7920537046485262,
+      "clean_neg_instances": 84,
+      "development_fold": 2,
+      "partition": "validation",
+      "pos_groups": 4,
+      "pos_hours": 0.030416686704774504,
+      "pos_instances": 4,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 110,
+      "clean_neg_hours": 5.820773780155581,
+      "clean_neg_instances": 464,
+      "development_fold": 2,
+      "partition": "training",
+      "pos_groups": 20,
+      "pos_hours": 0.5390036871693121,
+      "pos_instances": 37,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 27,
+      "clean_neg_hours": 1.3118050281478333,
+      "clean_neg_instances": 137,
+      "development_fold": 3,
+      "partition": "validation",
+      "pos_groups": 5,
+      "pos_hours": 0.21186388227513225,
+      "pos_instances": 15,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 111,
+      "clean_neg_hours": 5.301022456656273,
+      "clean_neg_instances": 411,
+      "development_fold": 3,
+      "partition": "training",
+      "pos_groups": 19,
+      "pos_hours": 0.3575564915989545,
+      "pos_instances": 26,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 27,
+      "clean_neg_hours": 2.4644823040280928,
+      "clean_neg_instances": 157,
+      "development_fold": 4,
+      "partition": "validation",
+      "pos_groups": 5,
+      "pos_hours": 0.1780185663895188,
+      "pos_instances": 12,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 111,
+      "clean_neg_hours": 4.148345180776014,
+      "clean_neg_instances": 391,
+      "development_fold": 4,
+      "partition": "training",
+      "pos_groups": 19,
+      "pos_hours": 0.3914018074845679,
+      "pos_instances": 29,
+      "target_id": "red_billed_quelea"
+    },
+    {
+      "clean_neg_groups": 28,
+      "clean_neg_hours": 1.0296974712616527,
+      "clean_neg_instances": 85,
+      "development_fold": 0,
+      "partition": "validation",
+      "pos_groups": 14,
+      "pos_hours": 0.16802537414965987,
+      "pos_instances": 14,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 110,
+      "clean_neg_hours": 5.583130013542454,
+      "clean_neg_instances": 463,
+      "development_fold": 0,
+      "partition": "training",
+      "pos_groups": 54,
+      "pos_hours": 1.6202178577727389,
+      "pos_instances": 132,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 28,
+      "clean_neg_hours": 1.014788976718002,
+      "clean_neg_instances": 85,
+      "development_fold": 1,
+      "partition": "validation",
+      "pos_groups": 14,
+      "pos_hours": 0.16343930673658352,
+      "pos_instances": 15,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 110,
+      "clean_neg_hours": 5.598038508086105,
+      "clean_neg_instances": 463,
+      "development_fold": 1,
+      "partition": "training",
+      "pos_groups": 54,
+      "pos_hours": 1.624803925185815,
+      "pos_instances": 131,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 28,
+      "clean_neg_hours": 0.7920537046485262,
+      "clean_neg_instances": 84,
+      "development_fold": 2,
+      "partition": "validation",
+      "pos_groups": 14,
+      "pos_hours": 0.43568112197656844,
+      "pos_instances": 33,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 110,
+      "clean_neg_hours": 5.820773780155581,
+      "clean_neg_instances": 464,
+      "development_fold": 2,
+      "partition": "training",
+      "pos_groups": 54,
+      "pos_hours": 1.35256210994583,
+      "pos_instances": 113,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 27,
+      "clean_neg_hours": 1.3118050281478333,
+      "clean_neg_instances": 137,
+      "development_fold": 3,
+      "partition": "validation",
+      "pos_groups": 13,
+      "pos_hours": 0.4019933555366591,
+      "pos_instances": 35,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 111,
+      "clean_neg_hours": 5.301022456656273,
+      "clean_neg_instances": 411,
+      "development_fold": 3,
+      "partition": "training",
+      "pos_groups": 55,
+      "pos_hours": 1.3862498763857392,
+      "pos_instances": 111,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 27,
+      "clean_neg_hours": 2.4644823040280928,
+      "clean_neg_instances": 157,
+      "development_fold": 4,
+      "partition": "validation",
+      "pos_groups": 13,
+      "pos_hours": 0.6191040735229276,
+      "pos_instances": 49,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 111,
+      "clean_neg_hours": 4.148345180776014,
+      "clean_neg_instances": 391,
+      "development_fold": 4,
+      "partition": "training",
+      "pos_groups": 55,
+      "pos_hours": 1.169139158399471,
+      "pos_instances": 97,
+      "target_id": "village_weaver"
+    },
+    {
+      "clean_neg_groups": 28,
+      "clean_neg_hours": 1.0296974712616527,
+      "clean_neg_instances": 85,
+      "development_fold": 0,
+      "partition": "validation",
+      "pos_groups": 29,
+      "pos_hours": 0.39018849926776267,
+      "pos_instances": 37,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 110,
+      "clean_neg_hours": 5.583130013542454,
+      "clean_neg_instances": 463,
+      "development_fold": 0,
+      "partition": "training",
+      "pos_groups": 112,
+      "pos_hours": 3.045569634002599,
+      "pos_instances": 238,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 28,
+      "clean_neg_hours": 1.014788976718002,
+      "clean_neg_instances": 85,
+      "development_fold": 1,
+      "partition": "validation",
+      "pos_groups": 28,
+      "pos_hours": 0.5146161348135715,
+      "pos_instances": 37,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 110,
+      "clean_neg_hours": 5.598038508086105,
+      "clean_neg_instances": 463,
+      "development_fold": 1,
+      "partition": "training",
+      "pos_groups": 113,
+      "pos_hours": 2.92114199845679,
+      "pos_instances": 238,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 28,
+      "clean_neg_hours": 0.7920537046485262,
+      "clean_neg_instances": 84,
+      "development_fold": 2,
+      "partition": "validation",
+      "pos_groups": 28,
+      "pos_hours": 0.6011341790674604,
+      "pos_instances": 44,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 110,
+      "clean_neg_hours": 5.820773780155581,
+      "clean_neg_instances": 464,
+      "development_fold": 2,
+      "partition": "training",
+      "pos_groups": 113,
+      "pos_hours": 2.834623954202901,
+      "pos_instances": 231,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 27,
+      "clean_neg_hours": 1.3118050281478333,
+      "clean_neg_instances": 137,
+      "development_fold": 3,
+      "partition": "validation",
+      "pos_groups": 28,
+      "pos_hours": 0.3505077164430587,
+      "pos_instances": 43,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 111,
+      "clean_neg_hours": 5.301022456656273,
+      "clean_neg_instances": 411,
+      "development_fold": 3,
+      "partition": "training",
+      "pos_groups": 113,
+      "pos_hours": 3.085250416827303,
+      "pos_instances": 232,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 27,
+      "clean_neg_hours": 2.4644823040280928,
+      "clean_neg_instances": 157,
+      "development_fold": 4,
+      "partition": "validation",
+      "pos_groups": 28,
+      "pos_hours": 1.5793116036785086,
+      "pos_instances": 114,
+      "target_id": "common_bulbul"
+    },
+    {
+      "clean_neg_groups": 111,
+      "clean_neg_hours": 4.148345180776014,
+      "clean_neg_instances": 391,
+      "development_fold": 4,
+      "partition": "training",
+      "pos_groups": 113,
+      "pos_hours": 1.8564465295918533,
+      "pos_instances": 161,
+      "target_id": "common_bulbul"
+    }
+  ],
+  "within_xc_support_failures": []
+}

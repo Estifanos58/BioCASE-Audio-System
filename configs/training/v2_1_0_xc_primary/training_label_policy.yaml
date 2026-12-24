@@ -1,0 +1,70 @@
+metadata:
+  version: 2.1.0
+  owner_approved: true
+  approved_by: Estifanos Kebede
+  approval_date: '2026-12-23'
+  rationale: Owner-approved BioCASE v2.1.0 fixed five-fold group-stratified development
+    protocol.
+  source_release_id: run_20261220T071549Z
+  dataset_schema_version: '1.4'
+target_ids:
+- red_billed_quelea
+- village_weaver
+- common_bulbul
+allowed_formal_use_statuses:
+- permitted
+allowed_development_roles:
+- train
+- validation
+forbidden_roles:
+- locked_test
+- excluded
+positives:
+  source_table: policy/target_labels.parquet
+  primary_key: target_label_id
+  logical_key:
+  - entity_id
+  - target_id
+  - label_scope
+  join_column: entity_id
+  split_join_column: instance_id
+  required_label_scope: recording
+  required_state: '1'
+  required_release_loss_mask: 1
+  allowed_label_origins:
+  - folder_and_source_corroborated
+  - folder_category
+  - source_metadata
+  allowed_label_strengths:
+  - weak
+  exclude_label_conflicts: true
+  exclude_unsupported_weak_positives: false
+negatives:
+  source_table: policy/negative_strata.parquet
+  primary_key: negative_record_id
+  logical_key:
+  - instance_id
+  - target_id
+  join_column: instance_id
+  required_bag_state: '0'
+  require_clean_negative_eligible: true
+  require_contamination_screen_complete: true
+  allowed_negative_strata:
+  - environment_clean
+  - other_bird_clean
+  authorize_downstream_training_mask_override: true
+  preserve_release_loss_mask: true
+per_target_loss_weights:
+  red_billed_quelea: 1.0
+  village_weaver: 1.0
+  common_bulbul: 1.0
+balancing_strategy: none
+incomplete_screen_policy: exclude
+cross_split_overlap_policy: flag_and_sensitivity
+pretrained_exposure_policy: not_applicable_task_trained
+unknown_provenance_policy: retain_disclose
+training_cohort_scope: xeno_canto_only
+allow_cross_target_negatives: false
+cross_target_policy_path: null
+allow_silver_window_loss: false
+allow_human_localized_window_loss: false

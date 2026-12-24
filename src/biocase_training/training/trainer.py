@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import yaml
 
 from biocase_training.labels.policy import (
     PolicyBlockedError,
@@ -33,6 +34,27 @@ VALID_GATE_PHASES = frozenset(
         "all",
     }
 )
+
+
+def training_authorization_granted(policy_dir: Path, cv_policy: Any, policy_hashes: dict[str, str],
+                                   *, phase: str = "phase_4_task_trained") -> bool:
+    """Require a separate, hash-bound owner decision for the v2.1 protocol."""
+    if getattr(cv_policy, "grouping_overlay_version", None) != "2.1.0":
+        return True  # Preserve the historical v2.0 protocol.
+    try:
+        raw = yaml.safe_load((policy_dir / "training_authorization.yaml").read_text(encoding="utf8"))
+        meta = raw["metadata"]
+        phases = raw["authorized_phases"]
+        return (
+            raw.get("training_authorized") is True and meta.get("owner_approved") is True
+            and bool(meta.get("approved_by")) and bool(meta.get("approval_date"))
+            and raw.get("overlay_manifest_sha256") == cv_policy.overlay_manifest_sha256
+            and raw.get("policy_versions_and_hashes") == policy_hashes
+            and isinstance(phases, list)
+            and (set(VALID_GATE_PHASES) - {"all"} <= set(phases) if phase == "all" else phase in phases)
+        )
+    except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError):
+        return False
 
 
 def verify_all_training_gates(
@@ -106,6 +128,9 @@ def verify_all_training_gates(
         ctp_loaded, ct_sha = load_cross_target_policy(ct_path, require_approved_if_enabled=True)
         if ctp_loaded.enabled:
             digests["cross_target_experiment_policy"] = ct_sha
+
+    if not training_authorization_granted(policy_dir, cvp, digests, phase=phase):
+        raise PolicyBlockedError("v2.1 training and execution remain blocked pending separate owner authorization.")
 
     # Cross-policy consistency checks
     rids = {
@@ -414,14 +439,23 @@ def verify_phase_1_5_readiness(
         from biocase_training.shortcuts.baselines import check_xc_fold_support
         from biocase_training.labels.policy import DEFAULT_TARGETS
         from biocase_training.registry.run_registry import get_training_code_fingerprint
-        if data.get("training_code_fingerprint") != get_training_code_fingerprint():
+        historical = data.get("generation_provenance") is not None
+        if historical:
+            from biocase_training.registry.historical_evidence import validate_historical_phase
+            try:
+                validate_historical_phase(data)
+            except (ValueError, OSError, KeyError) as exc:
+                raise PolicyBlockedError(f"Phase 1.5 historical provenance invalid: {exc}") from exc
+        elif data.get("training_code_fingerprint") != get_training_code_fingerprint():
             raise PolicyBlockedError("Phase 1.5 training code fingerprint missing or stale.")
-        if not data.get("source_git_commit") or data.get("source_git_commit") == "nogit" or data.get("source_git_dirty") is not False:
+        revision_key = "validation_source_git_commit" if historical else "source_git_commit"
+        dirty_key = "validation_source_git_dirty" if historical else "source_git_dirty"
+        if not data.get(revision_key) or data.get(revision_key) == "nogit" or data.get(dirty_key) is not False:
             raise PolicyBlockedError("Phase 1.5 requires a recorded clean source checkout.")
         import subprocess
         from pathlib import Path
         try:
-            revision = str(data["source_git_commit"])
+            revision = str(data[revision_key])
             if len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
                 raise ValueError("Invalid source revision")
             subprocess.run(["git", "merge-base", "--is-ancestor", revision, "HEAD"],

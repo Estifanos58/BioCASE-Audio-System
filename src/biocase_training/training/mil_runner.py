@@ -943,12 +943,16 @@ def validate_baseline_oof_against_eval(
     baseline_config = baseline_audit.get("baseline_config")
     baseline_config_sha = str(baseline_audit.get("baseline_config_sha256") or "")
     code_fp = str(baseline_audit.get("code_fingerprint") or "")
+    historical = baseline_audit.get("generation_provenance") is not None
+    if historical:
+        from biocase_training.registry.historical_evidence import validate_historical_audit
+        validate_historical_audit(baseline_audit)
     if (
         not baseline_id
         or not isinstance(baseline_config, dict)
         or not baseline_config
         or sha256_json(baseline_config) != baseline_config_sha
-        or code_fp != get_training_code_fingerprint()
+        or (not historical and code_fp != get_training_code_fingerprint())
     ):
         raise ValueError("Baseline OOF audit has missing or inconsistent baseline identity/configuration provenance.")
     expected_identity = sha256_json(

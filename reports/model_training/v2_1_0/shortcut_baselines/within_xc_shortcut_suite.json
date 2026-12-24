@@ -1,0 +1,88 @@
+{
+  "suite_id": "within_xc_all_non_species_shortcuts",
+  "status": "complete",
+  "failures": [],
+  "components": {
+    "within_xc_duration_only": {
+      "oof": "within_xc_duration_only_oof.parquet",
+      "audit": "within_xc_duration_only_oof_audit.json",
+      "oof_sha256": "bf4cdb822c4742a230e2c4837bef06b7137c83fba97e3849133ac80dcab6e57d",
+      "audit_sha256": "7bb04391aa4fb851b9af708dd11ce659b6f8d4d482a74e237225570987be0033"
+    },
+    "within_xc_codec_sr_ch_bitrate": {
+      "oof": "within_xc_codec_sr_ch_bitrate_oof.parquet",
+      "audit": "within_xc_codec_sr_ch_bitrate_oof_audit.json",
+      "oof_sha256": "e736aff58f6587471eacdbb640143c94652d299143d80880044fc5f669a28eab",
+      "audit_sha256": "88acb8adea4281439a818a3a7d750628f82c8804d01a71b6b96cf0e627e30f9d"
+    },
+    "within_xc_bandwidth_only": {
+      "oof": "within_xc_bandwidth_only_oof.parquet",
+      "audit": "within_xc_bandwidth_only_oof_audit.json",
+      "oof_sha256": "db3b0387997b0d76bcace4656c9a7e274b01142a6f3e5f79590c204ea54d9db0",
+      "audit_sha256": "ccb34a3b9c8a1d8e7625e3bc3b88571e927f2e9317ba8710f688dc38fbff00aa"
+    },
+    "within_xc_signal_chain": {
+      "oof": "within_xc_signal_chain_oof.parquet",
+      "audit": "within_xc_signal_chain_oof_audit.json",
+      "oof_sha256": "c741d3fb600eddc3422e6f330af957152368c51260e8e145b360aaffb033be6b",
+      "audit_sha256": "86226b15a62ab967df6c99b3199b3a7441bd67c39925525d990c71a91f57d84b"
+    },
+    "within_xc_call_density_activity": {
+      "oof": "within_xc_call_density_activity_oof.parquet",
+      "audit": "within_xc_call_density_activity_oof_audit.json",
+      "oof_sha256": "2f0bfee69e6da9f42430938cb9491d34d5cfcceefa9bc0164d54253ba8100aef",
+      "audit_sha256": "68e2f96d7ca4515504be60e6959e210b8060d566073f0f549a9696fe00fb1b79"
+    },
+    "within_xc_country_location": {
+      "oof": "within_xc_country_location_oof.parquet",
+      "audit": "within_xc_country_location_oof_audit.json",
+      "oof_sha256": "7ec6e64009d4cc679d3da09291622cfc8c88fcf9ff32f4646b6b22084e77902c",
+      "audit_sha256": "0665994bcb9cf1ef0ea91bf9a78a066d080fefec6c436e00b45bd4a01c986f84"
+    },
+    "within_xc_recordist_only": {
+      "oof": "within_xc_recordist_only_oof.parquet",
+      "audit": "within_xc_recordist_only_oof_audit.json",
+      "oof_sha256": "f23a595e6b3f418d45fa73bbadf58b40a05fd162884f3f045e3235273ec3e944",
+      "audit_sha256": "7928a58b3a064809589fd33ce9ac5196f1bbf86628f21765a2259c1e7e41e5ec"
+    },
+    "within_xc_low_activity_ltas": {
+      "oof": "within_xc_low_activity_ltas_oof.parquet",
+      "audit": "within_xc_low_activity_ltas_oof_audit.json",
+      "oof_sha256": "e381b9f610bf05bbb0f3d65517df8bf5cf6e1c65ae323b7784c50a82d0e05e18",
+      "audit_sha256": "e654de45ec7ba5bf645b518839a917a89add1a570ea461f0a429bdb79ae2e500"
+    },
+    "within_xc_metadata_plus_duration": {
+      "oof": "within_xc_metadata_plus_duration_oof.parquet",
+      "audit": "within_xc_metadata_plus_duration_oof_audit.json",
+      "oof_sha256": "9dafed2911e47c60e81a9fb9b26e351996de27e022346c9ed397d6bfdf868c2c",
+      "audit_sha256": "696722377b3ee322e326f31c0b7f9f43cd1e18cce4ad0c55064bf94f2c78f589"
+    },
+    "within_xc_all_non_species_shortcuts": {
+      "oof": "within_xc_all_non_species_shortcuts_oof.parquet",
+      "audit": "within_xc_all_non_species_shortcuts_oof_audit.json",
+      "oof_sha256": "2900cf1642dcceddc55e6034dbe52c8035d3a623f2db161fb271b8d7baf4cdcd",
+      "audit_sha256": "aadf64681bd01324294c9765b5ca7738174788886eebce8a2c73cad2bcb57970"
+    }
+  },
+  "dataset_release_id": "run_20261220T071549Z",
+  "dataset_manifest_sha256": "bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f",
+  "dataset_schema_version": "1.4",
+  "policy_versions_and_hashes": {
+    "development_cv_policy": "0af6a4e253511e984d2fea3a0d57ec2ac483951fe31435ab092eb6e660a7a27d",
+    "exposure_policy": "9bed421a14db38c865e113d41e307721b455c8d288862fbe239bce7ef94dfb25",
+    "selection_policy": "2e052d8609939e2ce7af527222767bb64ccf9c27788a31a2203cd1664137f27f",
+    "shortcut_policy": "d3d5e3d70fe606b97edb8ca1522a3f629a90fb0b7d20f55a4c6fe1256c4c20a3",
+    "training_label_policy": "026d0433e497939fb6f2671445ba7c304cac87e238679aa48cfc109862110d4c"
+  },
+  "grouping_overlay_version": "2.1.0",
+  "overlay_manifest_sha256": "add8588d1142503e429c7b22db07e481b9da0a711c5596b10eaede42e7f0c7d8",
+  "generation_provenance": {
+    "source_git_commit": "677d459b9262993a99fa131b7bab5e8505b4d14c",
+    "code_fingerprint": "014561aa7ce06988",
+    "package_inventory_sha256": "0ebc17b75a4f45a6d81909f26a1c2cc8f789dc3e16086c804c0a4c93d52c6bd8",
+    "suite_sha256": "9434b57edd3b397847a6baae5dad0a8c25d21f8ba60fdc8a04d38aa87e6c092a",
+    "phase_1_5_sha256": "6dffdcff0840a15ae58dbc94367224a73a0b6205c763fe699d4eeae17b22f72c"
+  },
+  "code_fingerprint": "014561aa7ce06988",
+  "validation_code_fingerprint": "92688b9c404d6756"
+}
