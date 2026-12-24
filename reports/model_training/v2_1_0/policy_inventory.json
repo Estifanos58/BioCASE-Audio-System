@@ -11,5 +11,8 @@
     "training_label_policy": "026d0433e497939fb6f2671445ba7c304cac87e238679aa48cfc109862110d4c"
   },
   "status": "APPROVED_CONFIGURATION",
-  "training_authorized": false
+  "training_authorized": true,
+  "authorized_phases": [
+    "phase_4_task_trained"
+  ]
 }

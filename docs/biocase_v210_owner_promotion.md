@@ -1,5 +1,9 @@
 # BioCASE v2.1.0 owner approval and promotion
 
+This record describes the 2026-12-23 configuration promotion. The separate
+[2026-12-24 Phase 4 authorization](biocase_v210_phase4_authorization.md) grants
+only task-trained Phase 4 execution, subject to the remaining execution gates.
+
 Estifanos Kebede approved the audited BioCASE v2.1.0 configuration on 2026-12-23. This decision covers the five core policies and the complete overlay identified in the [reviewed packet](biocase_v210_complete_approval_packet.md). It grants no permission to train or evaluate.
 
 ## Exact lineage

@@ -59,7 +59,8 @@ def test_promoted_evidence_and_training_block():
         "dataset_manifest_sha256": inv["dataset_manifest_sha256"], "dataset_schema_version": "1.4",
         "policy_versions_and_hashes": core, "grouping_overlay_version": "2.1.0",
         "overlay_manifest_sha256": inv["overlay_manifest_sha256"]})) == 10
-    for phase in ("phase_4_task_trained", "phase_5_pretrained_benchmark", "phase_6_teacher_selection",
+    assert verify_all_training_gates(CONFIG, phase="phase_4_task_trained") == core
+    for phase in ("phase_5_pretrained_benchmark", "phase_6_teacher_selection",
                   "phase_7_oof_generation", "phase_8_distillation", "phase_10_locked_test"):
         with pytest.raises(PolicyBlockedError):
             verify_all_training_gates(CONFIG, phase=phase)

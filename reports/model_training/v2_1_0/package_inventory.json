@@ -7,7 +7,7 @@
     "configs/training/v2_1_0_xc_primary/exposure_policy.yaml": "9bed421a14db38c865e113d41e307721b455c8d288862fbe239bce7ef94dfb25",
     "configs/training/v2_1_0_xc_primary/selection_policy.yaml": "2e052d8609939e2ce7af527222767bb64ccf9c27788a31a2203cd1664137f27f",
     "configs/training/v2_1_0_xc_primary/shortcut_policy.yaml": "d3d5e3d70fe606b97edb8ca1522a3f629a90fb0b7d20f55a4c6fe1256c4c20a3",
-    "configs/training/v2_1_0_xc_primary/training_authorization.yaml": "d02f3bfb6b79505b47dcaf9b50d62dce505670dd6ad773094d2505624754be44",
+    "configs/training/v2_1_0_xc_primary/training_authorization.yaml": "e92c69f0ba352c637b2e1c37aa0b63c2626e259f04d4d73b1f1b7a57b888d420",
     "configs/training/v2_1_0_xc_primary/training_label_policy.yaml": "026d0433e497939fb6f2671445ba7c304cac87e238679aa48cfc109862110d4c",
     "releases/grouping_overlay_v2_1_0/allocation_manifest.json": "3a8dcb4b19233a0663f9842c90f41b74f61bf8c6af707e6753ac912d7d84bdcf",
     "releases/grouping_overlay_v2_1_0/group_folds.csv": "b5fe9115d022c62f8c78adef38fe8a88abf47fdee71eabd16c0294867cdaf15e",
@@ -20,7 +20,7 @@
     "reports/model_training/v2_1_0/data_adequacy/phase_1_5_data_adequacy.json": "a8c3b6187ad65e5608b092d3a7c8fd222379574dc14359055a1165c07020ecb2",
     "reports/model_training/v2_1_0/data_adequacy/phase_1_5_data_adequacy.md": "b96ac5f72df77a18b4603da5905ae580a3a7587679b590c1573b10c0c52544cc",
     "reports/model_training/v2_1_0/group_balanced_sensitivity.json": "e757126d463c2473a5e600a60207e092bf00cafd84657a85c6e5926ac4c47ec1",
-    "reports/model_training/v2_1_0/policy_inventory.json": "48710501b59ce47c1cdbc8dceaaeac4f6fe3302492025a5125eab813fe148907",
+    "reports/model_training/v2_1_0/policy_inventory.json": "781157b064245f6af73ea9a8ea649223ca71118617a3f9131615c1ecc66438ba",
     "reports/model_training/v2_1_0/shortcut_baselines/shortcut_baselines_summary.json": "f3dff289a5f3b71b9c3c320af90c7eec2c4d1491c745215bd7dc870a85315494",
     "reports/model_training/v2_1_0/shortcut_baselines/within_xc_all_non_species_shortcuts_oof.parquet": "2900cf1642dcceddc55e6034dbe52c8035d3a623f2db161fb271b8d7baf4cdcd",
     "reports/model_training/v2_1_0/shortcut_baselines/within_xc_all_non_species_shortcuts_oof_audit.json": "aadf64681bd01324294c9765b5ca7738174788886eebce8a2c73cad2bcb57970",
@@ -66,5 +66,8 @@
   },
   "source_git_commit": "31bd122b4cebd3a41e199f921cc1159917b95bd1",
   "status": "APPROVED_CONFIGURATION",
-  "training_authorized": false
+  "training_authorized": true,
+  "authorized_phases": [
+    "phase_4_task_trained"
+  ]
 }
