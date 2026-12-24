@@ -1,5 +1,48 @@
 # Kaggle execution and Phase 4 readiness
 
+## Current v2.1.0 Phase 4 route
+
+The separate authorization covers `phase_4_task_trained` only. The approved policies and
+`releases/grouping_overlay_v2_1_0/` remain unchanged. Phase 5 and later phases remain blocked.
+The legacy Kaggle notebooks below are historical v2.0.0 workflows and must not be used for this run.
+Private audio upload remains prohibited. Use the local-only [Phase 4 wrapper](../notebooks/kaggle/08_v2_1_0_phase4_execution.ipynb)
+or `scripts/run_v210_phase4.py` in an authorized local environment. The wrapper is disabled by default
+and refuses cloud runtimes through the runner.
+
+After the authorization PR merges, fetch `main`, check out its exact commit and confirm a clean tree.
+The runner requires that `HEAD` equals the supplied 40-character SHA and `origin/main`. Keep all output
+outside the release. Provide a trusted, independently verified full `preflight_summary.json` and its
+SHA-256. The standard `preflight --verify-audio` opens every canonical audio file, including files
+outside the development projection. This workflow prohibits locked-test access, so the runner cannot
+produce that full attestation itself. An authorized release custodian must provide it under an appropriate
+separate authorization before execution. A development-only audit cannot substitute for it.
+
+The read-only development audit can be run independently with
+
+```powershell
+python scripts/audit_v210_phase4_readiness.py --release-root D:\Thesis\biocase_dataset_v1_r2 --output-dir D:\Thesis\BioCASE-runs\v210-readiness --verify-development-audio
+```
+
+It writes aggregate mask counts and a local recording-path plan. It hashes only development audio
+that is not shared with non-development rows. It does not verify the complete release. Once the
+full attestation and local data-use prerequisites are satisfied, run
+
+```powershell
+python scripts/run_v210_phase4.py --release-root D:\Thesis\biocase_dataset_v1_r2 --output-dir D:\Thesis\BioCASE-runs\v210-phase4-first --source-commit <MERGED_MAIN_SHA> --full-preflight-summary <TRUSTED_SUMMARY> --full-preflight-sha256 <SHA256> --execute
+```
+
+The runner regenerates Phase 1.5 and all ten shortcut baselines, verifies the resulting gate and
+suite, then runs the unmodified `baseline_mil.yaml` experiment. It explicitly binds the existing
+`configs/training/augmentation.yaml` because the v2.1 policy directory has no augmentation file.
+It checks available RAM against the estimated loaded waveform and feature arrays and disk against
+the uncompressed feature cache estimate. These estimates exclude model and temporary allocations.
+Check all 15 fold/seed results and
+the paired shortcut gate before making any claim. Quelea teacher qualification remains blocked.
+
+## Historical v2.0.0 Kaggle workflow
+
+The instructions and policy references below describe the historical v2.0.0 route.
+
 Each notebook clones the repository at the commit recorded in its bootstrap cell. Enable Internet access for Git and package installation, or provide access to the repository and package index. Attach the authorized Dataset v1 release and set `BIOCASE_RELEASE_ROOT` to its mounted directory if the default differs. Use the Kaggle GPU accelerator for CUDA training. The trainer automatically selects CUDA when available and otherwise uses CPU.
 
 Run notebooks in order. Save the writable `reports/model_training` tree from each session as a Kaggle output and attach it to the next session. Set `BIOCASE_ARTIFACT_ROOT` to the mounted directory containing `reports/model_training`. Keep checkpoint files and their audit sidecars together. Notebooks 01–06 all pass `--overlay-dir "$OVERLAY_DIR"` (`BIOCASE_OVERLAY_DIR`, defaulting to `releases/grouping_overlay_v2_0_0`) so Phases 1.5, 4, 5, 6, 7, and 8 share identical verified grouping overlay v2.0.0 provenance with zero silent fallback to legacy Stage 6 grouping. Notebook 04 regenerates the Phase 1.5 report and shortcut baselines against the pinned code, active policies, and checksum-verified grouping overlay before training, and passes the complete hash-bound `within_xc_shortcut_suite.json`. A failed gate, missing overlay, stale readiness report, or overlay/release checksum mismatch stops execution. Dataset audio must be authorized for the selected environment. The upload policy remains unchanged.

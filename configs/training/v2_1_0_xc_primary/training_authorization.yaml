@@ -1,9 +1,12 @@
 metadata:
-  owner_approved: false
-  approved_by: null
-  approval_date: null
-training_authorized: false
-authorized_phases: []
+  owner_approved: true
+  approved_by: Estifanos Kebede
+  approval_date: "2026-12-24"
+
+training_authorized: true
+authorized_phases:
+  - phase_4_task_trained
+
 overlay_manifest_sha256: add8588d1142503e429c7b22db07e481b9da0a711c5596b10eaede42e7f0c7d8
 policy_versions_and_hashes:
   training_label_policy: 026d0433e497939fb6f2671445ba7c304cac87e238679aa48cfc109862110d4c
@@ -11,5 +14,5 @@ policy_versions_and_hashes:
   selection_policy: 2e052d8609939e2ce7af527222767bb64ccf9c27788a31a2203cd1664137f27f
   shortcut_policy: d3d5e3d70fe606b97edb8ca1522a3f629a90fb0b7d20f55a4c6fe1256c4c20a3
   exposure_policy: 9bed421a14db38c865e113d41e307721b455c8d288862fbe239bce7ef94dfb25
-reason: Configuration promotion only. Separate explicit owner training authorization
-  required.
+
+reason: Owner-authorized first v2.1.0 Phase 4 task-trained CRNN+MIL experiment only.
