@@ -17,8 +17,8 @@
   },
   "baseline_config_sha256": "f0c30b2607123295485cbb58bdb8f6bc10cbd00b136e8324930ae028b5d8bd55",
   "baseline_id": "within_xc_country_location",
-  "baseline_identity_sha256": "76a2b8e07237121ecd5c0c4c91d853ae44d7488c52a8f7c1b08a96e430c0c5c3",
-  "code_fingerprint": "18240304e95d50aa",
+  "baseline_identity_sha256": "29efad2ef9a3465ba85eec732436068f59b26001afc8f76a674c404f65d0ab8b",
+  "code_fingerprint": "014561aa7ce06988",
   "cohort_scope": "xeno-canto",
   "dataset_manifest_sha256": "bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f",
   "dataset_release_id": "run_20261220T071549Z",
@@ -1030,6 +1030,13 @@
     "inst_ffc959ee2ab0581d19f5": 0
   },
   "fold_col": "overlay_development_fold",
+  "generation_provenance": {
+    "code_fingerprint": "014561aa7ce06988",
+    "package_inventory_sha256": "0ebc17b75a4f45a6d81909f26a1c2cc8f789dc3e16086c804c0a4c93d52c6bd8",
+    "phase_1_5_sha256": "6dffdcff0840a15ae58dbc94367224a73a0b6205c763fe699d4eeae17b22f72c",
+    "source_git_commit": "677d459b9262993a99fa131b7bab5e8505b4d14c",
+    "suite_sha256": "9434b57edd3b397847a6baae5dad0a8c25d21f8ba60fdc8a04d38aa87e6c092a"
+  },
   "group_key": "overlay_group_id",
   "grouping_overlay_version": "2.1.0",
   "oof_predictions_sha256": "7ec6e64009d4cc679d3da09291622cfc8c88fcf9ff32f4646b6b22084e77902c",
@@ -1046,5 +1053,6 @@
     "common_bulbul",
     "red_billed_quelea",
     "village_weaver"
-  ]
+  ],
+  "validation_code_fingerprint": "b476c01654fb581f"
 }

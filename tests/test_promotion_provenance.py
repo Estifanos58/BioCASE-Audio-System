@@ -1,5 +1,5 @@
 import json
-import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -50,7 +50,7 @@ def test_suite_rejects_altered_fingerprints(tmp_path, key, value):
 def test_component_rejects_rebound_generation_identity(tmp_path):
     manifest = read(SUITE)
     name, entry = next(iter(manifest["components"].items()))
-    os.link(SUITE.parent / entry["oof"], tmp_path / entry["oof"])
+    shutil.copyfile(SUITE.parent / entry["oof"], tmp_path / entry["oof"])
     audit = read(SUITE.parent / entry["audit"])
     audit["code_fingerprint"] = get_training_code_fingerprint()
     ap = tmp_path / entry["audit"]

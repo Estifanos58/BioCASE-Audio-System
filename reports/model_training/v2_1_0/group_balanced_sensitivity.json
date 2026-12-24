@@ -1,5 +1,5 @@
 {
-  "code_fingerprint": "18240304e95d50aa",
+  "code_fingerprint": "014561aa7ce06988",
   "components": {
     "within_xc_all_non_species_shortcuts": {
       "metric": "average_precision",
@@ -5793,6 +5793,13 @@
     }
   },
   "composite_shortcut_gate": "not_evaluated_without_model_oof",
+  "generation_provenance": {
+    "code_fingerprint": "014561aa7ce06988",
+    "package_inventory_sha256": "0ebc17b75a4f45a6d81909f26a1c2cc8f789dc3e16086c804c0a4c93d52c6bd8",
+    "phase_1_5_sha256": "6dffdcff0840a15ae58dbc94367224a73a0b6205c763fe699d4eeae17b22f72c",
+    "source_git_commit": "677d459b9262993a99fa131b7bab5e8505b4d14c",
+    "suite_sha256": "9434b57edd3b397847a6baae5dad0a8c25d21f8ba60fdc8a04d38aa87e6c092a"
+  },
   "overlay_manifest_sha256": "add8588d1142503e429c7b22db07e481b9da0a711c5596b10eaede42e7f0c7d8",
   "policy_versions_and_hashes": {
     "development_cv_policy": "0af6a4e253511e984d2fea3a0d57ec2ac483951fe31435ab092eb6e660a7a27d",
@@ -5801,6 +5808,7 @@
     "shortcut_policy": "d3d5e3d70fe606b97edb8ca1522a3f629a90fb0b7d20f55a4c6fe1256c4c20a3",
     "training_label_policy": "026d0433e497939fb6f2671445ba7c304cac87e238679aa48cfc109862110d4c"
   },
-  "shortcut_suite_sha256": "1f4fbd08dd9e6269ecbf7e8a548634d5e13aece0f68013785ad810efc88cb096",
-  "status": "diagnostic_only"
+  "shortcut_suite_sha256": "8c409b014a8c695ba5f10d49dbe0e74bd643f1ecb2ffbf7d00c1c99d767efa67",
+  "status": "diagnostic_only",
+  "validation_code_fingerprint": "b476c01654fb581f"
 }
