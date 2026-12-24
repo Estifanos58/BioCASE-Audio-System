@@ -709,7 +709,8 @@ def test_end_to_end_phase_4_6_7_8_overlay_v2_and_xc_thresholds(tmp_path: Path) -
 
 def test_kaggle_notebooks_consistent_and_notebook04_uses_xc_only_baseline() -> None:
     nb_dir = Path("notebooks/kaggle")
-    nbs = sorted(nb_dir.glob("*.ipynb"))
+    # The v2.1 local wrapper has separate execution-guard tests.
+    nbs = sorted(p for p in nb_dir.glob("*.ipynb") if p.name != "08_v2_1_0_phase4_execution.ipynb")
     assert len(nbs) == 8
     commits: set[str] = set()
     for p in nbs:

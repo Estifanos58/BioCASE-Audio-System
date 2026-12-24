@@ -25,7 +25,10 @@ def test_kaggle_notebooks_compile_and_use_registered_options():
                                and isinstance(a.value, str) and a.value.startswith("--"))
         if command:
             commands[command] = options
-    notebooks = sorted((ROOT / "notebooks/kaggle").glob("*.ipynb"))
+    # Historical notebooks share the old pinned revision. The local-only v2.1
+    # wrapper has its own merged-commit and execution-guard tests.
+    notebooks = sorted(p for p in (ROOT / "notebooks/kaggle").glob("*.ipynb")
+                       if p.name != "08_v2_1_0_phase4_execution.ipynb")
     assert len(notebooks) == 8
     pins = set()
     for path in notebooks:
