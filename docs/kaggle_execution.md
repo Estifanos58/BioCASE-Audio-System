@@ -11,11 +11,11 @@ and refuses cloud runtimes through the runner.
 
 After the authorization PR merges, fetch `main`, check out its exact commit and confirm a clean tree.
 The runner requires that `HEAD` equals the supplied 40-character SHA and `origin/main`. Keep all output
-outside the release. Provide a trusted, independently verified full `preflight_summary.json` and its
-SHA-256. The standard `preflight --verify-audio` opens every canonical audio file, including files
-outside the development projection. This workflow prohibits locked-test access, so the runner cannot
-produce that full attestation itself. An authorized release custodian must provide it under an appropriate
-separate authorization before execution. A development-only audit cannot substitute for it.
+outside the release. The runner verifies every listed non-audio artifact by SHA-256, including
+Parquet bytes and schemas, without decoding locked-test label rows. It separately verifies
+every canonical 32 kHz audio file in the development training/evaluation plan. No full-audio
+attestation is required. Shared development/non-development paths stop execution before
+any audio is opened. Do not run the full-audio preflight.
 
 The read-only development audit can be run independently with
 
@@ -23,19 +23,16 @@ The read-only development audit can be run independently with
 python scripts/audit_v210_phase4_readiness.py --release-root D:\Thesis\biocase_dataset_v1_r2 --output-dir D:\Thesis\BioCASE-runs\v210-readiness --verify-development-audio
 ```
 
-It writes aggregate mask counts and a local recording-path plan. It hashes only development audio
-that is not shared with non-development rows. It does not verify the complete release. Once the
-full attestation and local data-use prerequisites are satisfied, run
+It writes aggregate mask counts and a local recording-path plan. It hashes only planned development audio after checking for shared paths. It records non-audio and source-table hashes, plan and audio evidence hashes, and counts. After satisfying local data-use prerequisites, run
 
 ```powershell
-python scripts/run_v210_phase4.py --release-root D:\Thesis\biocase_dataset_v1_r2 --output-dir D:\Thesis\BioCASE-runs\v210-phase4-first --source-commit <MERGED_MAIN_SHA> --full-preflight-summary <TRUSTED_SUMMARY> --full-preflight-sha256 <SHA256> --execute
+python scripts/run_v210_phase4.py --release-root D:\Thesis\biocase_dataset_v1_r2 --output-dir D:\Thesis\BioCASE-runs\v210-phase4-first --source-commit <MERGED_MAIN_SHA> --execute
 ```
 
 The runner regenerates Phase 1.5 and all ten shortcut baselines, verifies the resulting gate and
 suite, then runs the unmodified `baseline_mil.yaml` experiment. It explicitly binds the existing
 `configs/training/augmentation.yaml` because the v2.1 policy directory has no augmentation file.
-It checks available RAM against the estimated loaded waveform and feature arrays and disk against
-the uncompressed feature cache estimate. These estimates exclude model and temporary allocations.
+Immediately before training it rehashes the complete planned audio and checks the loader against the verified plan. The runner requires at least 10 GiB of physical RAM as an operational floor. It checks available RAM against estimated waveform, feature, model and optimizer, activation, temporary and loader allocations plus a 25% safety reserve (at least 512 MiB). It also checks cache disk space and available CUDA memory when CUDA is selected. These are planning estimates; the current 8.46 GB host remains blocked. No folds, seeds, epochs or data are reduced.
 Check all 15 fold/seed results and
 the paired shortcut gate before making any claim. Quelea teacher qualification remains blocked.
 
@@ -59,4 +56,4 @@ Pooled metrics can reflect source confounding. Review the separate within-Xeno-c
 
 Notebook 07 is disabled by default. Separate owner authorization, a one-shot permit, a shared persistent lock, and checkpoint-bound single-seed development OOF and CV summary artifacts are required. Set `BIOCASE_AUTHORIZE_FINAL_EVALUATION=YES` only after authorization, plus `BIOCASE_THRESHOLD_OOF` and `BIOCASE_THRESHOLD_SUMMARY`. The CLI verifies every policy hash and recomputes thresholds using XC OOF rows. Within-XC metrics are not estimable when any target lacks the approved support. Pooled results remain diagnostic. No final evaluation is part of routine validation.
 
-Phase 1.5 uses development-only projections and verifies the pinned release manifest. Full release checksums are verified separately by the training preflight. The approved overlay remains immutable. The fold reallocation sensitivity script evaluates one fixed, label-blind allocation and cannot approve or replace the overlay.
+Phase 1.5 and Phase 4 use development-only projections and verify non-audio release checksums. The local runner verifies planned development audio before Phase 1.5 and again before training. Run manifests bind source-table hashes and development audio evidence. The approved overlay remains immutable. The fold reallocation sensitivity script evaluates one fixed, label-blind allocation and cannot approve or replace the overlay.

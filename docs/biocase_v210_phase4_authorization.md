@@ -8,11 +8,12 @@ supervision, private cloud upload, pretrained benchmarking, teacher selection,
 distillation and locked-test evaluation remain disabled or unauthorized.
 
 The promotion-time Phase 1.5 report remains historical and blocked. A fresh
-Phase 1.5 run is required from the merged commit. The local execution runner
-requires a trusted full-preflight attestation and fails closed without one.
-The ordinary full preflight opens every canonical audio file. This task
-prohibits locked-test audio and label access, so only a development-projected
-audit was performed here. No Phase 4 training or fresh shortcut fitting has begun.
+Phase 1.5 run is required from the merged commit. The local runner verifies
+non-audio release bytes and the complete development audio plan, rejects shared
+paths before opening audio, and rechecks planned audio immediately before
+training. It never requires a full-audio attestation or locked-test access.
+Resource estimates include model, optimizer, temporary and loader overhead and
+a safety reserve. No Phase 4 training is authorized on the current 8.46 GB host.
 
 See [execution instructions](kaggle_execution.md) and the
 [policy inventory](../reports/model_training/v2_1_0/policy_inventory.json).

@@ -11,26 +11,6 @@ def runner(monkeypatch):
     return run_v210_phase4
 
 
-def test_full_preflight_must_match_all_counts(runner, tmp_path, monkeypatch):
-    root = tmp_path / "release"
-    (root / "release").mkdir(parents=True)
-    manifest = root / "release/release_manifest.json"
-    manifest.write_text(json.dumps({"artifacts_sha256": {"canonical_audio/a.wav": "a", "policy/a": "b"}}))
-    monkeypatch.setattr(runner, "MANIFEST", runner.digest(manifest))
-    report = tmp_path / "summary.json"
-    data = {"overall_passed": True, "all_checksums_verified": True, "dataset_run_id": runner.RELEASE,
-            "schema_version": "1.4", "dataset_manifest_sha256": runner.MANIFEST,
-            "artifact_count": 2, "verified_audio_checksums": 1, "verified_non_audio_checksums": 1}
-    report.write_text(json.dumps(data))
-    assert runner.check_preflight(report, runner.digest(report), root) == data
-    data["verified_audio_checksums"] = 0
-    report.write_text(json.dumps(data))
-    with pytest.raises(ValueError, match="complete"):
-        runner.check_preflight(report, runner.digest(report), root)
-    with pytest.raises(ValueError, match="SHA-256"):
-        runner.check_preflight(report, "wrong", root)
-
-
 def test_execution_requires_exact_clean_merged_revision(runner, monkeypatch):
     sha = "a" * 40
     monkeypatch.setattr(runner, "git", lambda *args: {"status": "", "rev-parse": sha}[args[0]])
@@ -48,18 +28,30 @@ def test_execution_requires_exact_clean_merged_revision(runner, monkeypatch):
 def test_cloud_execution_is_rejected_before_data_access(runner, monkeypatch, tmp_path):
     monkeypatch.setenv("KAGGLE_KERNEL_RUN_TYPE", "Interactive")
     with pytest.raises(ValueError, match="Cloud execution"):
-        runner.execute(tmp_path, tmp_path / "out", "a" * 40, tmp_path / "missing", "sha")
+        runner.execute(tmp_path, tmp_path / "out", "a" * 40)
     assert not (tmp_path / "out").exists()
 
 
 def test_resource_guard_rejects_insufficient_ram_and_disk(runner):
-    report = {"environment": {"ram_available_bytes": 9, "output_disk_free_bytes": 20},
-              "estimated_minimum_loaded_array_bytes": 10, "estimated_feature_array_bytes": 15}
+    estimate = dict(feature_array_bytes=10, waveform_array_bytes=10, model_optimizer_bytes=10,
+                    activation_bytes_estimate=10, temporary_bytes_estimate=10,
+                    loader_overhead_bytes_estimate=10, safety_reserve_bytes=10,
+                    peak_ram_bytes_estimate=70, device_bytes_estimate=20)
+    report = {"environment": {"ram_total_bytes": 8 * 1024**3, "ram_available_bytes": 69, "output_disk_free_bytes": 20,
+                              "cuda_available": False, "gpu": []}, "resource_estimate": estimate}
+    with pytest.raises(ValueError, match="10 GiB"):
+        runner.check_resources(report)
+    report["environment"]["ram_total_bytes"] = 16 * 1024**3
     with pytest.raises(ValueError, match="RAM"):
         runner.check_resources(report)
-    report["environment"].update(ram_available_bytes=10, output_disk_free_bytes=14)
+    report["environment"].update(ram_available_bytes=70, output_disk_free_bytes=9)
     with pytest.raises(ValueError, match="disk"):
         runner.check_resources(report)
+    report["environment"].update(output_disk_free_bytes=10, cuda_available=True, gpu=[{"available_bytes": 19}])
+    with pytest.raises(ValueError, match="CUDA"):
+        runner.check_resources(report)
+    report["environment"]["gpu"][0]["available_bytes"] = 20
+    runner.check_resources(report)
 
 
 def test_training_wrapper_binds_approved_augmentation_without_running_training(runner, monkeypatch):
@@ -70,11 +62,52 @@ def test_training_wrapper_binds_approved_augmentation_without_running_training(r
         cfg = cli._load_augmentation_config(runner.CONFIG)
         seen.append(cfg)
     monkeypatch.setattr(cli, "main", inspect_only)
-    runner.invoke_cli(["train-mil"])
+    runner.invoke_cli(["train-mil"], verified_audio={"canonical_audio/32k/test.wav": "test"})
     assert seen[0].spec_augment_enabled and seen[0].has_waveform_transforms
     assert seen[0].training_only and seen[0].fold_specific_filtering_required
     assert not seen[0].synthetic_mixing_enabled
     assert cli._load_augmentation_config is original
+
+
+def test_training_wrapper_rejects_unplanned_and_incomplete_loading(runner, monkeypatch, tmp_path):
+    from biocase_training import cli
+    planned = "canonical_audio/32k/allowed.wav"
+    loaded = []
+    monkeypatch.setattr(cli, "load_canonical_audio", lambda *a: loaded.append(a))
+    monkeypatch.setattr(cli, "_load_bag_samples_from_release", lambda: [])
+    def inspect_only(**kwargs):
+        with pytest.raises(ValueError, match="outside verified"):
+            cli.load_canonical_audio(tmp_path, "canonical_audio/32k/locked.wav", 32000, "bad")
+        with pytest.raises(ValueError, match="does not cover"):
+            cli._load_bag_samples_from_release()
+        cli.load_canonical_audio(tmp_path, planned, 32000, "hash")
+        assert cli._load_bag_samples_from_release() == []
+    monkeypatch.setattr(cli, "main", inspect_only)
+    runner.invoke_cli(["train-mil"], verified_audio={planned: "hash"})
+    assert len(loaded) == 1
+
+
+def test_cli_binds_scoped_reader_and_manifest_evidence(runner, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from biocase_training import cli
+    from biocase_training.release import development_reader
+    original = development_reader.DevelopmentAuditReader
+    table_hashes = {"policy/target_labels.parquet": "a" * 64}
+    evidence = {"source_table_sha256": table_hashes,
+                "manifest_hashes": {**table_hashes, "development_audio_sha256": "b" * 64}}
+    saved = []
+    monkeypatch.setattr(cli, "register_run_manifest", lambda m, _: saved.append(m.input_manifest_hashes.copy()))
+    def inspect_only(**kwargs):
+        assert cli.DatasetV1Reader is runner.VerifiedDevelopmentReader
+        assert development_reader.DevelopmentAuditReader is runner.VerifiedDevelopmentReader
+        cli.atomic_write_json(tmp_path / "phase_1_5_data_adequacy.json", {})
+        cli.register_run_manifest(SimpleNamespace(input_manifest_hashes={}), tmp_path)
+    monkeypatch.setattr(cli, "main", inspect_only)
+    runner.invoke_cli(["phase-1-5-audit"], evidence=evidence)
+    assert development_reader.DevelopmentAuditReader is original
+    assert saved == [evidence["manifest_hashes"]]
+    report = json.loads((tmp_path / "phase_1_5_data_adequacy.json").read_text())
+    assert report["source_table_sha256"] == table_hashes
 
 
 def test_notebook_is_disabled_and_code_cells_compile():

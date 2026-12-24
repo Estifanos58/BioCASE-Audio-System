@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import importlib.metadata
 import json
 import shutil
@@ -15,20 +14,14 @@ import yaml
 from biocase_training.audio.bags import build_recording_bags
 from biocase_training.data.manifests import build_recording_target_manifest
 from biocase_training.labels.policy import DEFAULT_TARGETS, derive_training_masks, load_training_label_policy
-from biocase_training.release.development_reader import DevelopmentAuditReader
+from v210_development_integrity import (
+    SharedAudioError, VerifiedDevelopmentReader, digest, verify_audio_plan,
+)
 
 RELEASE = "run_20261220T071549Z"
 MANIFEST = "bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f"
 CONFIG = Path("configs/training/v2_1_0_xc_primary")
 OVERLAY = Path("releases/grouping_overlay_v2_1_0")
-
-
-def digest(path):
-    h = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            h.update(block)
-    return h.hexdigest()
 
 
 def environment(output):
@@ -43,7 +36,8 @@ def environment(output):
         "local_only": True, "cuda_available": torch.cuda.is_available(),
         "cuda_version": torch.version.cuda,
         "gpu": [{"name": torch.cuda.get_device_name(i),
-                 "memory_bytes": torch.cuda.get_device_properties(i).total_memory}
+                 "memory_bytes": torch.cuda.get_device_properties(i).total_memory,
+                 "available_bytes": torch.cuda.mem_get_info(i)[0]}
                 for i in range(torch.cuda.device_count())],
         "ram_total_bytes": psutil.virtual_memory().total,
         "ram_available_bytes": psutil.virtual_memory().available,
@@ -52,12 +46,55 @@ def environment(output):
     }
 
 
+def estimate_resources(baseline, plan, max_recording_seconds):
+    """Conservative planning estimate for the current eager CPU loader."""
+    import torch
+    from biocase_training.models.task_trained.models import build_task_trained_crnn_mil
+    fc = baseline["feature_config"]
+    samples = round(baseline["window_length_s"] * fc["sample_rate_hz"])
+    frames = 1 + (samples - fc["win_length"]) // fc["hop_length"]
+    windows = sum(p["window_count"] for p in plan)
+    features = windows * fc["n_mels"] * frames * 4
+    waveforms = windows * samples * 4
+    with torch.device("meta"):
+        model = build_task_trained_crnn_mil(
+            n_mels=fc["n_mels"], num_targets=3, base_channels=baseline["base_channels"],
+            rnn_hidden=baseline["rnn_hidden"], pooling_mode=baseline["pooling_mode"],
+            dropout=baseline["dropout"], top_k=baseline["top_k"],
+            lse_temperature=baseline["lse_temperature"])
+    weights = sum(p.numel() * p.element_size() for p in model.parameters())
+    buffers = sum(p.numel() * p.element_size() for p in model.buffers())
+    # AdamW holds weights, gradients and two moment arrays. Evaluation
+    # collates all windows, padded to the largest bag in a batch.
+    model_optimizer = 4 * weights + buffers
+    batch_windows = baseline["batch_size_bags"] * max(p["window_count"] for p in plan)
+    batch_features = batch_windows * fc["n_mels"] * frames * 4
+    # Allow two batch copies, CNN/GRU saved activations and one decoded
+    # recording plus STFT work space. The activation multiplier is an estimate.
+    activations = batch_windows * (
+        fc["n_mels"] * frames * baseline["base_channels"] * 4
+        + frames * baseline["rnn_hidden"] * 2 * 4 * 8)
+    temporaries = 2 * batch_features + int(max_recording_seconds * fc["sample_rate_hz"] * 4)
+    temporaries += (fc["n_fft"] // 2 + 1) * frames * 16
+    loader = len(plan) * 4096 + windows * 512
+    subtotal = features + waveforms + model_optimizer + activations + temporaries + loader
+    reserve = max(512 * 1024**2, (subtotal + 3) // 4)
+    return {"audio_plan_windows": windows, "feature_array_bytes": features,
+            "waveform_array_bytes": waveforms, "model_optimizer_bytes": model_optimizer,
+            "activation_bytes_estimate": activations, "temporary_bytes_estimate": temporaries,
+            "loader_overhead_bytes_estimate": loader, "safety_reserve_bytes": reserve,
+            "peak_ram_bytes_estimate": subtotal + reserve,
+            "device_bytes_estimate": model_optimizer + activations + batch_features}
+
+
 def audit(root: Path, output: Path, verify_audio: bool) -> dict:
     root, output = root.resolve(), output.resolve()
     if output == root or root in output.parents:
         raise ValueError("Audit output must be outside the release.")
     output.mkdir(parents=True, exist_ok=True)
-    reader = DevelopmentAuditReader(root)
+    if digest(root / "release/release_manifest.json") != MANIFEST:
+        raise ValueError("Release manifest mismatch.")
+    reader = VerifiedDevelopmentReader(root)
     info = reader.preflight()
     if (info.run_id, info.schema_version, info.manifest_sha256) != (RELEASE, "1.4", MANIFEST):
         raise ValueError("Release identity mismatch.")
@@ -108,65 +145,39 @@ def audit(root: Path, output: Path, verify_audio: bool) -> dict:
         r = meta.loc[bag.instance_id]
         rel = r["canonical_32k_path"]
         if pd.isna(rel) or not str(rel):
-            continue
+            raise ValueError(f"Missing planned canonical audio: {bag.instance_id}")
         plan.append({"instance_id": bag.instance_id, "source_cohort": r["source_cohort"],
                      "relative_path": str(rel), "sha256": str(r["canonical_32k_sha256"]),
                      "window_count": bag.selected_window_count})
     pd.DataFrame(plan).to_csv(output / "phase4_development_audio_plan.csv", index=False)
-    canonical = reader.read_table("facts/canonical_audio_manifest.parquet")
     entries = json.loads((root / "release/release_manifest.json").read_text(encoding="utf8"))["artifacts_sha256"]
-    # Parquet files can contain locked labels. Verify only manifest-listed
-    # non-parquet documents here; the full preflight remains a separate gate.
-    documents = {p: h for p, h in entries.items() if not p.startswith("canonical_audio/")
-                 and Path(p).suffix.lower() in {".sha256", ".md", ".json", ".yaml", ".yml"}}
-    for rel, expected in documents.items():
-        path = (root / rel).resolve()
-        if root not in path.parents or not path.is_file() or digest(path) != expected:
-            raise ValueError(f"Release document checksum mismatch: {rel}")
-    dev_paths = set(canonical["relative_path"].dropna().astype(str))
     all_audio = {p for p in entries if p.startswith("canonical_audio/")}
-    # Only path and split metadata are projected here, never labels or audio.
-    import pyarrow.parquet as pq
-    assignments = pq.read_table(root / "policy/split_assignments.parquet",
-                                columns=["instance_id", "split_role"]).to_pandas()
-    nondev_ids = assignments.loc[~assignments.split_role.isin(["train", "validation"]), "instance_id"].tolist()
-    other_paths = pq.read_table(root / "facts/canonical_audio_manifest.parquet", columns=["relative_path"],
-                                filters=[("instance_id", "in", nondev_ids)])["relative_path"].to_pylist()
-    unsafe_paths = {str(p) for p in other_paths if p}
-    safe_paths = dev_paths - unsafe_paths
-    verified = 0
-    failures = []
-    if verify_audio:
-        for rel in sorted(safe_paths & all_audio):
-            path = (root / rel).resolve()
-            if root not in path.parents or not path.is_file() or digest(path) != entries[rel]:
-                failures.append(rel)
-            else:
-                verified += 1
+    try:
+        verified = verify_audio_plan(root, plan, entries, verify=verify_audio)
+    except SharedAudioError as exc:
+        (output / "shared_audio_conflicts.json").write_text(json.dumps(exc.conflicts, indent=2), encoding="utf8")
+        raise
+    evidence = output / "development_audio_sha256.json"
+    evidence.write_text(json.dumps(verified, sort_keys=True, indent=2), encoding="utf8")
     baseline = yaml.safe_load(Path("configs/training/baseline_mil.yaml").read_text(encoding="utf8"))
-    fc = baseline["feature_config"]
-    samples = round(baseline["window_length_s"] * fc["sample_rate_hz"])
-    frames = 1 + (samples - fc["win_length"]) // fc["hop_length"]
-    window_count = sum(p["window_count"] for p in plan)
-    feature_bytes = window_count * fc["n_mels"] * frames * 4
-    # The approved augmentation uses waveform transforms, so the loader retains
-    # float32 waveforms alongside the float32 log-mel features.
-    waveform_bytes = window_count * samples * 4
+    resources = estimate_resources(baseline, plan, float(meta.loc[[p["instance_id"] for p in plan],
+                                                               "decoded_duration_s"].max()))
     report = {
         "release_id": info.run_id, "schema": info.schema_version, "manifest_sha256": info.manifest_sha256,
-        "scope": "development_projection_only", "full_preflight_complete": False,
-        "non_audio_documents_verified": len(documents),
-        "parquet_checksums_not_verified": sum(Path(p).suffix.lower() == ".parquet" for p in entries),
-        "manifest_audio_count": len(all_audio), "development_audio_count": len(dev_paths & all_audio),
-        "shared_non_development_audio_count": len(dev_paths & unsafe_paths & all_audio),
-        "audio_outside_development": len(all_audio - dev_paths),
-        "development_audio_verified": verified, "development_audio_failures": failures,
+        "scope": "non_audio_bytes_and_planned_development_audio",
+        "non_audio_verified_count": info.verified_non_audio_checksums,
+        "source_table_sha256": info.verified_table_checksums,
+        "non_audio_sha256": {k: v for k, v in entries.items() if k not in all_audio},
+        "manifest_audio_count": len(all_audio),
+        "planned_audio_files": len({p["relative_path"] for p in plan}),
+        "shared_non_development_audio_count": 0,
+        "development_audio_verified": len(verified), "development_audio_failures": [],
+        "audio_plan_verified": verify_audio,
+        "audio_plan_sha256": digest(output / "phase4_development_audio_plan.csv"),
+        "audio_evidence_sha256": digest(evidence),
         "training_mask_rows": int(len(active)), "positive_rows": int(len(pos)), "negative_rows": int(len(neg)),
         "audio_plan_recordings": len(plan),
-        "audio_plan_windows": window_count,
-        "estimated_feature_array_bytes": feature_bytes,
-        "estimated_waveform_array_bytes_with_augmentation": waveform_bytes,
-        "estimated_minimum_loaded_array_bytes": feature_bytes + waveform_bytes,
+        "resource_estimate": resources,
         "audio_plan_by_cohort": pd.Series([r["source_cohort"] for r in plan], dtype="object").value_counts().to_dict(),
         "locked_test_audio_opened": False, "locked_test_label_rows_requested": False,
         "source_audio_transferred": False, "training_started": False,
@@ -184,5 +195,3 @@ if __name__ == "__main__":
     args = parser.parse_args()
     result = audit(args.release_root, args.output_dir, args.verify_development_audio)
     print(json.dumps(result, indent=2))
-    if result["development_audio_failures"]:
-        raise SystemExit(1)
