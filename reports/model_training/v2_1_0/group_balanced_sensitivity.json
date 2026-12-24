@@ -5808,7 +5808,7 @@
     "shortcut_policy": "d3d5e3d70fe606b97edb8ca1522a3f629a90fb0b7d20f55a4c6fe1256c4c20a3",
     "training_label_policy": "026d0433e497939fb6f2671445ba7c304cac87e238679aa48cfc109862110d4c"
   },
-  "shortcut_suite_sha256": "8c409b014a8c695ba5f10d49dbe0e74bd643f1ecb2ffbf7d00c1c99d767efa67",
+  "shortcut_suite_sha256": "37eea76f956bd989f0bbbfdf36197d2e6d5e890b3217e9841596b9f1dd3df9b6",
   "status": "diagnostic_only",
-  "validation_code_fingerprint": "b476c01654fb581f"
+  "validation_code_fingerprint": "92688b9c404d6756"
 }

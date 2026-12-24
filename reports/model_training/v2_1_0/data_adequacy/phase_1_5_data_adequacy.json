@@ -871,7 +871,7 @@
   "policy_unresolved_count": 1,
   "release_integrity_scope": "manifest and development projection only",
   "shortcut_ablation_summaries": {},
-  "shortcut_suite_manifest_sha256": "8c409b014a8c695ba5f10d49dbe0e74bd643f1ecb2ffbf7d00c1c99d767efa67",
+  "shortcut_suite_manifest_sha256": "37eea76f956bd989f0bbbfdf36197d2e6d5e890b3217e9841596b9f1dd3df9b6",
   "shortcut_suite_verified": true,
   "source_git_commit": "677d459b9262993a99fa131b7bab5e8505b4d14c",
   "support_failures": [],
@@ -883,8 +883,8 @@
   },
   "training_authorized": false,
   "training_code_fingerprint": "014561aa7ce06988",
-  "validation_code_fingerprint": "b476c01654fb581f",
-  "validation_source_git_commit": "7343fad83662607a8c6c44a8b063ffe6740580cd",
+  "validation_code_fingerprint": "92688b9c404d6756",
+  "validation_source_git_commit": "31bd122b4cebd3a41e199f921cc1159917b95bd1",
   "validation_source_git_dirty": false,
   "within_xc_fold_support": [
     {
