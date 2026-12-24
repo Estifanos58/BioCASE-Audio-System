@@ -10,6 +10,7 @@ import pandas as pd
 from biocase_training.shortcuts.baselines import DEFAULT_META_CAT_COLS, DEFAULT_META_NUM_COLS, DEFAULT_LOW_ACT_LTAS_COLS
 from biocase_training.registry.run_registry import get_training_code_fingerprint, sha256_file, sha256_json, atomic_write_json
 from biocase_training.labels.policy import DEFAULT_TARGETS
+from biocase_training.registry.historical_evidence import historical_provenance, validate_historical_audit
 
 SUITE_ID = "within_xc_all_non_species_shortcuts"
 SIGNAL = ["rms_dbfs", "noise_floor_dbfs", "dynamic_range_db", "effective_bandwidth_hz",
@@ -81,9 +82,13 @@ def write_suite(directory: Path, provenance: dict[str, Any], generated: set[str]
         components[name] = {"oof": oof.name, "audit": audit.name,
                             "oof_sha256": sha256_file(oof), "audit_sha256": sha256_file(audit)}
     path = directory / "within_xc_shortcut_suite.json"
+    generation = provenance.get("generation_provenance")
+    fingerprints = ({"code_fingerprint": generation["code_fingerprint"],
+                     "validation_code_fingerprint": get_training_code_fingerprint()}
+                    if generation else {"code_fingerprint": get_training_code_fingerprint()})
     atomic_write_json(path, {"suite_id": SUITE_ID, "status": "complete" if not failures else "blocked",
                             "failures": failures, "components": components,
-                            "code_fingerprint": get_training_code_fingerprint(), **provenance})
+                            **provenance, **fingerprints})
     return path
 
 
@@ -91,7 +96,14 @@ def load_suite(path: Path, expected: dict[str, Any]) -> dict[str, tuple[pd.DataF
     manifest = json.loads(path.read_text(encoding="utf8"))
     if manifest.get("suite_id") != SUITE_ID or manifest.get("status") != "complete":
         raise ValueError("Incomplete or incorrect XC shortcut suite.")
-    if manifest.get("code_fingerprint") != get_training_code_fingerprint():
+    generation = manifest.get("generation_provenance")
+    if generation is not None:
+        if (generation != historical_provenance() or
+                manifest.get("code_fingerprint") != generation["code_fingerprint"]):
+            raise ValueError("Shortcut suite historical generation fingerprint mismatch.")
+        if manifest.get("validation_code_fingerprint") != get_training_code_fingerprint():
+            raise ValueError("Stale shortcut suite validation fingerprint.")
+    elif manifest.get("code_fingerprint") != get_training_code_fingerprint():
         raise ValueError("Stale shortcut suite code fingerprint.")
     for key, value in expected.items():
         if not value or manifest.get(key) != value:
@@ -107,6 +119,12 @@ def load_suite(path: Path, expected: dict[str, Any]) -> dict[str, tuple[pd.DataF
         if sha256_file(op) != entry.get("oof_sha256") or sha256_file(ap) != entry.get("audit_sha256"):
             raise ValueError(f"Shortcut suite hash mismatch: {name}")
         audit = json.loads(ap.read_text(encoding="utf8"))
+        if generation is not None:
+            validate_historical_audit(audit)
+            if audit.get("validation_code_fingerprint") != manifest.get("validation_code_fingerprint"):
+                raise ValueError(f"Shortcut component validation fingerprint mismatch: {name}")
+        elif audit.get("generation_provenance") is not None:
+            raise ValueError(f"Unexpected historical component: {name}")
         if audit.get("baseline_id") != name or audit.get("oof_predictions_sha256") != entry["oof_sha256"]:
             raise ValueError(f"Shortcut suite audit mismatch: {name}")
         config = audit.get("baseline_config", {}).get("features_used", {})

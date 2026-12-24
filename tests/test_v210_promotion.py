@@ -49,7 +49,8 @@ def test_promoted_evidence_and_training_block():
     assert audit["gate_status"] == "blocked_training_not_authorized"
     assert audit["phase_4_ready"] is False and audit["training_authorized"] is False
     assert audit["policy_hashes"] == core
-    assert audit["training_code_fingerprint"] == get_training_code_fingerprint()
+    assert audit["training_code_fingerprint"] == "014561aa7ce06988"
+    assert audit["validation_code_fingerprint"] == get_training_code_fingerprint()
     assert audit["overlay_manifest_sha256"] == sha256_file(OVERLAY / "overlay_manifest.json")
     assert len(audit["within_xc_fold_support"]) == 30 and not audit["support_failures"]
     suite = REPORT / "shortcut_baselines/within_xc_shortcut_suite.json"

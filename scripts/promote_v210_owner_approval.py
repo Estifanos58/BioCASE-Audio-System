@@ -26,7 +26,7 @@ from biocase_training.registry.run_registry import get_git_commit, get_training_
 from biocase_training.release.development_reader import DevelopmentAuditReader
 from biocase_training.shortcuts.baselines import check_xc_fold_support, xc_fold_support
 from biocase_training.shortcuts.suite import SPECS, load_suite, validate_policy_features, write_suite
-from biocase_training.training.mil_runner import build_baseline_oof_audit
+from biocase_training.registry.historical_evidence import historical_provenance, rebind_historical_audit
 from biocase_training.training.trainer import resolve_effective_overlay_dir, verify_all_training_gates
 from biocase_training.labels.policy import PolicyBlockedError
 
@@ -147,7 +147,8 @@ def main():
     sc.mkdir(parents=True)
     provenance = {"dataset_release_id": base.RELEASE, "dataset_manifest_sha256": base.DATA_SHA,
         "dataset_schema_version": "1.4", "policy_versions_and_hashes": core,
-        "grouping_overlay_version": "2.1.0", "overlay_manifest_sha256": overlay_sha}
+        "grouping_overlay_version": "2.1.0", "overlay_manifest_sha256": overlay_sha,
+        "generation_provenance": historical_provenance()}
     old_sc = OLD / "shortcut_baselines"
     suite = read(old_sc / "within_xc_shortcut_suite.json")
     if (suite["code_fingerprint"] != inv["code_fingerprint"] or suite["status"] != "complete"
@@ -168,15 +169,14 @@ def main():
         if group_balanced_sensitivity(frame) != old_sensitivity["components"][name]:
             raise ValueError(f"Sensitivity reproduction failed: {name}")
         shutil.copyfile(old_oof, sc / old_oof.name)
-        rebound = build_baseline_oof_audit(frame, name, audit["baseline_config"], base.RELEASE, base.DATA_SHA, "1.4",
-            core, oof_predictions_sha256=sha256_file(sc / old_oof.name), grouping_overlay_version="2.1.0",
-            overlay_manifest_sha256=overlay_sha, group_key="overlay_group_id", fold_col="overlay_development_fold")
+        rebound = rebind_historical_audit(name, policy_hashes=core, overlay_sha=overlay_sha, overlay_version="2.1.0")
         base.write_json(sc / old_audit_path.name, rebound)
     suite_path = write_suite(sc, provenance, generated=set(SPECS))
     load_suite(suite_path, provenance)
     shutil.copyfile(old_sc / "shortcut_baselines_summary.json", sc / "shortcut_baselines_summary.json")
     old_sensitivity.update(overlay_manifest_sha256=overlay_sha, shortcut_suite_sha256=sha256_file(suite_path),
-                           code_fingerprint=fp, policy_versions_and_hashes=core)
+                           code_fingerprint=inv["code_fingerprint"], validation_code_fingerprint=fp,
+                           generation_provenance=historical_provenance(), policy_versions_and_hashes=core)
     base.write_json(REPORT / "group_balanced_sensitivity.json", old_sensitivity)
     shutil.copyfile(OLD / "composition.json", REPORT / "composition.json")
     for key in ("status", "owner_approval", "training_authorization", "candidate_support_passes",
@@ -188,8 +188,10 @@ def main():
         phase_5_pretrained_ready=False, training_authorized=False, approved_label_policy=True,
         phase_4_policies_approved=policy_summary["phase_4_policies_approved"], phase_4_policy_unresolved_count=0,
         all_required_policies_approved=policy_summary["all_required_approved"], policy_unresolved_count=unresolved,
-        policy_hashes=core, overlay_manifest_sha256=overlay_sha, training_code_fingerprint=fp,
-        source_git_commit=source, source_git_dirty=False, shortcut_suite_manifest_sha256=sha256_file(suite_path),
+        policy_hashes=core, overlay_manifest_sha256=overlay_sha,
+        generation_provenance=historical_provenance(), validation_code_fingerprint=fp,
+        validation_source_git_commit=source, validation_source_git_dirty=False,
+        shortcut_suite_manifest_sha256=sha256_file(suite_path),
         release_integrity_scope="manifest and development projection only",
         composite_shortcut_gate="not_evaluated_without_model_oof")
     (REPORT / "data_adequacy").mkdir()

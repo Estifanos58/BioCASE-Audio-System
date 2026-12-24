@@ -439,14 +439,23 @@ def verify_phase_1_5_readiness(
         from biocase_training.shortcuts.baselines import check_xc_fold_support
         from biocase_training.labels.policy import DEFAULT_TARGETS
         from biocase_training.registry.run_registry import get_training_code_fingerprint
-        if data.get("training_code_fingerprint") != get_training_code_fingerprint():
+        historical = data.get("generation_provenance") is not None
+        if historical:
+            from biocase_training.registry.historical_evidence import validate_historical_phase
+            try:
+                validate_historical_phase(data)
+            except (ValueError, OSError, KeyError) as exc:
+                raise PolicyBlockedError(f"Phase 1.5 historical provenance invalid: {exc}") from exc
+        elif data.get("training_code_fingerprint") != get_training_code_fingerprint():
             raise PolicyBlockedError("Phase 1.5 training code fingerprint missing or stale.")
-        if not data.get("source_git_commit") or data.get("source_git_commit") == "nogit" or data.get("source_git_dirty") is not False:
+        revision_key = "validation_source_git_commit" if historical else "source_git_commit"
+        dirty_key = "validation_source_git_dirty" if historical else "source_git_dirty"
+        if not data.get(revision_key) or data.get(revision_key) == "nogit" or data.get(dirty_key) is not False:
             raise PolicyBlockedError("Phase 1.5 requires a recorded clean source checkout.")
         import subprocess
         from pathlib import Path
         try:
-            revision = str(data["source_git_commit"])
+            revision = str(data[revision_key])
             if len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
                 raise ValueError("Invalid source revision")
             subprocess.run(["git", "merge-base", "--is-ancestor", revision, "HEAD"],
