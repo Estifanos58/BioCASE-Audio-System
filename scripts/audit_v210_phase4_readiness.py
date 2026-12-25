@@ -65,45 +65,96 @@ def environment(output):
     }
 
 
-def estimate_resources(baseline, plan, max_recording_seconds):
-    """Conservative planning estimate for the current eager CPU loader."""
+def estimate_resources(baseline, plan, max_recording_seconds, *, eval_window_chunk_size: int = 64):
+    """Conservative planning estimate for mmap features, lazy 2-window waveforms, and chunked mean-MIL eval."""
     import torch
     from biocase_training.models.task_trained.models import build_task_trained_crnn_mil
+
     fc = baseline["feature_config"]
     samples = round(baseline["window_length_s"] * fc["sample_rate_hz"])
     frames = 1 + (samples - fc["win_length"]) // fc["hop_length"]
     windows = sum(p["window_count"] for p in plan)
-    features = windows * fc["n_mels"] * frames * 4
-    waveforms = windows * samples * 4
+    features_on_disk = windows * fc["n_mels"] * frames * 4
+    single_window_feature = fc["n_mels"] * frames * 4
+    single_window_wave = samples * 4
+
     with torch.device("meta"):
         model = build_task_trained_crnn_mil(
-            n_mels=fc["n_mels"], num_targets=3, base_channels=baseline["base_channels"],
-            rnn_hidden=baseline["rnn_hidden"], pooling_mode=baseline["pooling_mode"],
-            dropout=baseline["dropout"], top_k=baseline["top_k"],
-            lse_temperature=baseline["lse_temperature"])
+            n_mels=fc["n_mels"],
+            num_targets=3,
+            base_channels=baseline["base_channels"],
+            rnn_hidden=baseline["rnn_hidden"],
+            pooling_mode=baseline["pooling_mode"],
+            dropout=baseline["dropout"],
+            top_k=baseline["top_k"],
+            lse_temperature=baseline["lse_temperature"],
+        )
     weights = sum(p.numel() * p.element_size() for p in model.parameters())
     buffers = sum(p.numel() * p.element_size() for p in model.buffers())
-    # AdamW holds weights, gradients and two moment arrays. Evaluation
-    # collates all windows, padded to the largest bag in a batch.
+    # AdamW holds weights, gradients and two moment arrays.
     model_optimizer = 4 * weights + buffers
-    batch_windows = baseline["batch_size_bags"] * max(p["window_count"] for p in plan)
-    batch_features = batch_windows * fc["n_mels"] * frames * 4
-    # Allow two batch copies, CNN/GRU saved activations and one decoded
-    # recording plus STFT work space. The activation multiplier is an estimate.
-    activations = batch_windows * (
+
+    # Active training batch: batch_size_bags * fixed_window_count windows only (lazy waveforms + mmap features).
+    train_batch_windows = int(baseline["batch_size_bags"]) * int(baseline["fixed_window_count"])
+    train_feature_bytes = train_batch_windows * single_window_feature
+    train_waveform_bytes = train_batch_windows * single_window_wave
+    per_window_activation = (
         fc["n_mels"] * frames * baseline["base_channels"] * 4
-        + frames * baseline["rnn_hidden"] * 2 * 4 * 8)
-    temporaries = 2 * batch_features + int(max_recording_seconds * fc["sample_rate_hz"] * 4)
-    temporaries += (fc["n_fft"] // 2 + 1) * frames * 16
+        + frames * baseline["rnn_hidden"] * 2 * 4 * 8
+    )
+    train_activations = train_batch_windows * per_window_activation
+    train_temporaries = 2 * train_feature_bytes + int(max_recording_seconds * fc["sample_rate_hz"] * 4)
+    train_temporaries += (fc["n_fft"] // 2 + 1) * frames * 16
+
+    # Bounded chunked mean-MIL evaluation: at most eval_window_chunk_size windows on device at once.
+    eval_chunk = max(1, int(eval_window_chunk_size))
+    eval_feature_bytes = eval_chunk * single_window_feature
+    eval_activations = eval_chunk * per_window_activation
+    # No backward graph in torch.no_grad(); allow generous forward workspace.
+    eval_temporaries = 2 * eval_feature_bytes + (fc["n_fft"] // 2 + 1) * frames * 16
+
     loader = len(plan) * 4096 + windows * 512
-    subtotal = features + waveforms + model_optimizer + activations + temporaries + loader
+    # Report worst-case active RAM across training and evaluation separately.
+    feature_active_bytes = max(train_feature_bytes, eval_feature_bytes)
+    waveform_active_bytes = train_waveform_bytes
+    activation_active_bytes = max(train_activations, eval_activations)
+    temporary_active_bytes = max(train_temporaries, eval_temporaries)
+
+    train_subtotal = (
+        train_feature_bytes + train_waveform_bytes + model_optimizer
+        + train_activations + train_temporaries + loader
+    )
+    eval_subtotal = (
+        eval_feature_bytes + model_optimizer + eval_activations + eval_temporaries + loader
+    )
+    subtotal = (
+        feature_active_bytes + waveform_active_bytes + model_optimizer
+        + activation_active_bytes + temporary_active_bytes + loader
+    )
     reserve = max(512 * 1024**2, (subtotal + 3) // 4)
-    return {"audio_plan_windows": windows, "feature_array_bytes": features,
-            "waveform_array_bytes": waveforms, "model_optimizer_bytes": model_optimizer,
-            "activation_bytes_estimate": activations, "temporary_bytes_estimate": temporaries,
-            "loader_overhead_bytes_estimate": loader, "safety_reserve_bytes": reserve,
-            "peak_ram_bytes_estimate": subtotal + reserve,
-            "device_bytes_estimate": model_optimizer + activations + batch_features}
+    train_reserve = max(512 * 1024**2, (train_subtotal + 3) // 4)
+    eval_reserve = max(512 * 1024**2, (eval_subtotal + 3) // 4)
+    device_train_bytes = model_optimizer + train_activations + train_feature_bytes
+    device_eval_bytes = model_optimizer + eval_activations + eval_feature_bytes
+    return {
+        "estimation_mode": "streaming_mmap_lazy_wave_chunked_mean_eval",
+        "eval_window_chunk_size": eval_chunk,
+        "audio_plan_windows": windows,
+        "feature_array_bytes": features_on_disk,
+        "active_feature_bytes": feature_active_bytes,
+        "waveform_array_bytes": waveform_active_bytes,
+        "model_optimizer_bytes": model_optimizer,
+        "activation_bytes_estimate": activation_active_bytes,
+        "temporary_bytes_estimate": temporary_active_bytes,
+        "loader_overhead_bytes_estimate": loader,
+        "safety_reserve_bytes": reserve,
+        "train_peak_ram_bytes_estimate": train_subtotal + train_reserve,
+        "eval_peak_ram_bytes_estimate": eval_subtotal + eval_reserve,
+        "peak_ram_bytes_estimate": subtotal + reserve,
+        "device_train_bytes_estimate": device_train_bytes,
+        "device_eval_bytes_estimate": device_eval_bytes,
+        "device_bytes_estimate": max(device_train_bytes, device_eval_bytes),
+    }
 
 
 def audit(root: Path, output: Path, verify_audio: bool) -> dict:

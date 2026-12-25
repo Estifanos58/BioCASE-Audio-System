@@ -56,8 +56,10 @@ def check_resources(readiness: dict[str, Any]) -> None:
     if env["ram_total_bytes"] < MIN_PHYSICAL_RAM_BYTES:
         raise ValueError("Host RAM is below the 10 GiB operational minimum.")
     estimate = readiness["resource_estimate"]
+    streaming = estimate.get("estimation_mode") == "streaming_mmap_lazy_wave_chunked_mean_eval"
+    feature_key = "active_feature_bytes" if streaming else "feature_array_bytes"
     components = (
-        "feature_array_bytes",
+        feature_key,
         "waveform_array_bytes",
         "model_optimizer_bytes",
         "activation_bytes_estimate",
@@ -69,10 +71,17 @@ def check_resources(readiness: dict[str, Any]) -> None:
         raise ValueError("Incomplete peak memory estimate.")
     if estimate["peak_ram_bytes_estimate"] != sum(estimate[k] for k in components):
         raise ValueError("Inconsistent peak memory estimate.")
-    if env["ram_available_bytes"] < estimate["peak_ram_bytes_estimate"]:
+    required_ram = estimate["peak_ram_bytes_estimate"]
+    if streaming:
+        for k in ("train_peak_ram_bytes_estimate", "eval_peak_ram_bytes_estimate"):
+            if not isinstance(estimate.get(k), int) or estimate[k] <= 0:
+                raise ValueError(f"Incomplete streaming memory estimate: {k}")
+        required_ram = max(required_ram, estimate["train_peak_ram_bytes_estimate"], estimate["eval_peak_ram_bytes_estimate"])
+    if env["ram_available_bytes"] < required_ram:
         raise ValueError("Available RAM is below the estimated peak including safety reserve.")
     if env["output_disk_free_bytes"] < estimate["feature_array_bytes"]:
         raise ValueError("Free disk is below the estimated uncompressed feature cache size.")
+    # Check ONLY the single GPU used by PyTorch (gpu[0]); never sum separate GPUs.
     if env["cuda_available"] and (
         not env["gpu"] or env["gpu"][0]["available_bytes"] < estimate["device_bytes_estimate"]
     ):
@@ -442,6 +451,8 @@ def execute(
     *,
     resume: bool = False,
     resume_from: Path | None = None,
+    eval_window_chunk_size: int = 64,
+    time_budget_seconds: float | None = None,
 ) -> None:
     runtime_info = check_runtime_authorization(CONFIG)
     check_source(revision)
@@ -555,7 +566,10 @@ def execute(
         "--config", str(BASELINE),
         "--baseline-suite", phase.parent / "shortcut_baselines/within_xc_shortcut_suite.json",
         "--output-dir", output / "phase_4/crnn_mil",
+        "--eval-window-chunk-size", str(max(1, int(eval_window_chunk_size))),
     ]
+    if time_budget_seconds is not None and float(time_budget_seconds) > 0:
+        train_args += ["--time-budget-seconds", str(float(time_budget_seconds))]
     if resume_state is not None:
         train_args.append("--resume")
     invoke_cli(train_args, evidence=evidence, verified_audio=verified_audio)

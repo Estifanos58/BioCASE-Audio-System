@@ -81,6 +81,16 @@ class AugmentationConfig:
         return (lo != 0.0 or hi != 0.0) or float(self.max_time_shift_ms) > 0.0
 
 
+class TrainingPausedForTimeBudget(RuntimeError):
+    """Raised cleanly at an epoch boundary after saving an atomic checkpoint."""
+
+    def __init__(self, message: str, *, fold: int, epoch: int, seed: int) -> None:
+        super().__init__(message)
+        self.fold = int(fold)
+        self.epoch = int(epoch)
+        self.seed = int(seed)
+
+
 @dataclass(frozen=True)
 class BagTensorSample:
     """In-memory single-recording bag tensor record for training/validation."""
@@ -106,6 +116,10 @@ class BagTensorSample:
     raw_windows: np.ndarray | None = None  # optional [N_windows, N_samples] for train-only waveform aug
     sample_rate_hz: int | None = None
     feature_cfg_for_aug: Any | None = None
+    release_root: Path | None = None
+    audio_relative_path: str | None = None
+    audio_sha256: str | None = None
+    lazy_raw_waveforms: bool = False
     overlay_group_id: str | None = None
     overlay_development_fold: int | None = None
     rw_stream_key: str | None = None
@@ -169,6 +183,8 @@ class MILTrainConfig:
     fold_col: str = "development_fold"
     primary_metric: str = "macro_average_precision"
     threshold_source: str | None = None
+    eval_window_chunk_size: int = 64
+    time_budget_deadline: float | None = None  # monotonic deadline; never hashed into resume_config_hash
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -252,6 +268,35 @@ def validate_baseline_before_training(samples: list[BagTensorSample], cfg: MILTr
     )
 
 
+def _load_lazy_waveform_windows(b: BagTensorSample) -> np.ndarray | None:
+    """Decode only the selected window segments from canonical PCM WAV via soundfile seeking."""
+    if not (b.lazy_raw_waveforms and b.release_root is not None and b.audio_relative_path and b.sample_rate_hz):
+        return None
+    if not (b.window_starts_s and b.window_ends_s and len(b.window_starts_s) == len(b.window_ends_s)):
+        return None
+    import soundfile as sf
+
+    root = Path(b.release_root).resolve()
+    audio_path = (root / str(b.audio_relative_path)).resolve()
+    if root not in audio_path.parents or not audio_path.is_file():
+        raise ValueError(f"Lazy audio path escapes root or is missing: {b.audio_relative_path}")
+    segs: list[np.ndarray] = []
+    with sf.SoundFile(str(audio_path), mode="r") as handle:
+        sr = int(handle.samplerate)
+        if sr != int(b.sample_rate_hz):
+            raise ValueError(f"Expected sample rate {b.sample_rate_hz} Hz for {b.audio_relative_path}, got {sr} Hz.")
+        for s_s, e_s in zip(b.window_starts_s, b.window_ends_s):
+            start_idx = int(round(float(s_s) * sr))
+            end_idx = int(round(float(e_s) * sr))
+            frames = max(0, end_idx - start_idx)
+            handle.seek(start_idx)
+            seg = handle.read(frames, dtype="float32", always_2d=False)
+            if seg.ndim > 1:
+                seg = seg.mean(axis=1)
+            segs.append(np.asarray(seg, dtype=np.float32))
+    return np.stack(segs, axis=0)
+
+
 def _collate_bags(
     batch: list[BagTensorSample],
     apply_spec_aug: bool,
@@ -288,19 +333,20 @@ def _collate_bags(
             do_wave_aug
             and aug_cfg is not None
             and feats.ndim == 3
-            and b.raw_windows is not None
             and b.sample_rate_hz is not None
             and b.feature_cfg_for_aug is not None
         ):
-            wave_specs = []
-            for j in range(n):
-                wj = b.raw_windows[j]
-                if aug_cfg.gain_db_range != (0.0, 0.0):
-                    wj, _ = apply_conservative_gain(wj, seed=rng_seed + i * 53 + j * 7, gain_db_range=aug_cfg.gain_db_range)
-                if float(aug_cfg.max_time_shift_ms) > 0.0:
-                    wj, _ = apply_small_time_shift(wj, int(b.sample_rate_hz), seed=rng_seed + i * 71 + j * 11, max_shift_ms=float(aug_cfg.max_time_shift_ms))
-                wave_specs.append(extract_features(wj, b.feature_cfg_for_aug))
-            feats = np.stack(wave_specs, axis=0)
+            raw_wins = b.raw_windows if b.raw_windows is not None else _load_lazy_waveform_windows(b)
+            if raw_wins is not None:
+                wave_specs = []
+                for j in range(n):
+                    wj = raw_wins[j]
+                    if aug_cfg.gain_db_range != (0.0, 0.0):
+                        wj, _ = apply_conservative_gain(wj, seed=rng_seed + i * 53 + j * 7, gain_db_range=aug_cfg.gain_db_range)
+                    if float(aug_cfg.max_time_shift_ms) > 0.0:
+                        wj, _ = apply_small_time_shift(wj, int(b.sample_rate_hz), seed=rng_seed + i * 71 + j * 11, max_shift_ms=float(aug_cfg.max_time_shift_ms))
+                    wave_specs.append(extract_features(wj, b.feature_cfg_for_aug))
+                feats = np.stack(wave_specs, axis=0)
         if do_spec_aug and feats.ndim == 3:
             aug_f = []
             mf = aug_cfg.max_freq_mask if aug_cfg is not None else 8
@@ -383,21 +429,76 @@ def _compute_window_logits_if_supported(
     return None
 
 
+def _predict_bags_chunked_mean(
+    model: Any,
+    samples: list[BagTensorSample],
+    window_chunk_size: int,
+    device: Any,
+) -> tuple[np.ndarray, list[np.ndarray], list[np.ndarray | None]]:
+    """Bounded, exact mean-MIL evaluation: accumulate per-window logits, average logits, then sigmoid."""
+    import torch
+
+    chunk = max(1, int(window_chunk_size))
+    all_probs: list[np.ndarray] = []
+    all_weights: list[np.ndarray] = []
+    all_win_probs: list[np.ndarray | None] = []
+    with torch.no_grad():
+        for b in samples:
+            n = int(b.features.shape[0])
+            if n == 0:
+                raise ValueError(f"Instance '{b.instance_id}' has zero windows during evaluation.")
+            logit_chunks: list[Any] = []
+            for w_start in range(0, n, chunk):
+                w_end = min(n, w_start + chunk)
+                sub_arr = np.asarray(b.features[w_start:w_end], dtype=np.float32)
+                x_t = torch.from_numpy(sub_arr).unsqueeze(0)
+                if device.type == "cuda":
+                    x_t = x_t.pin_memory()
+                x_t = x_t.to(device, non_blocking=device.type == "cuda")
+                vm_t = torch.ones((1, w_end - w_start), dtype=torch.bool, device=device)
+                wl = _compute_window_logits_if_supported(model, x_t, valid_mask=vm_t)
+                if wl is None:
+                    raise ValueError(
+                        f"Model '{type(model).__name__}' does not expose genuine per-window logits for chunked mean-MIL eval."
+                    )
+                logit_chunks.append(wl.squeeze(0).detach().cpu())
+            win_logits = torch.cat(logit_chunks, dim=0)  # [N, C] in original window order
+            bag_logit = win_logits.mean(dim=0, keepdim=True)  # exact mean over logits (NOT probs)
+            bag_prob = torch.sigmoid(bag_logit).numpy()
+            win_probs = torch.sigmoid(win_logits).numpy()
+            if not np.all(np.isfinite(win_probs)) or not np.all(np.isfinite(bag_prob)):
+                raise ValueError(f"Non-finite probabilities produced for instance '{b.instance_id}'.")
+            all_probs.append(bag_prob)
+            all_weights.append(np.full(n, 1.0 / n, dtype=np.float32))
+            all_win_probs.append(win_probs)
+    return np.concatenate(all_probs, axis=0), all_weights, all_win_probs
+
+
 def _predict_bags(
     model: Any,
     samples: list[BagTensorSample],
     batch_size: int,
     require_window_logits: bool = False,
+    window_chunk_size: int = 64,
 ) -> tuple[np.ndarray, list[np.ndarray], list[np.ndarray | None]]:
     """Run deterministic eval forward pass; returns (bag_probs [M, C], attn_weights_list, win_probs_list).
 
     Never repeats bag probabilities across windows: when a model does not expose genuine
     per-window logits, returns `None` for that bag (or raises ValueError if `require_window_logits=True`).
+    For mean-MIL models exposing genuine per-window logits, uses bounded chunked logit accumulation.
     """
     import torch
 
     model.eval()
     device = next(model.parameters(), torch.empty(0)).device
+    mil_head = getattr(model, "mil_head", None)
+    if (
+        getattr(mil_head, "mode", None) == "mean"
+        and window_chunk_size > 0
+        and (hasattr(model, "forward_window_logits") or hasattr(model, "forward_windows"))
+        and len(samples) > 0
+    ):
+        return _predict_bags_chunked_mean(model, samples, window_chunk_size=window_chunk_size, device=device)
     all_probs: list[np.ndarray] = []
     all_weights: list[np.ndarray] = []
     all_win_probs: list[np.ndarray | None] = []
@@ -776,12 +877,24 @@ def train_single_fold_mil(
                 "history": history,
             },
         )
+        if cfg.time_budget_deadline is not None:
+            import time
+
+            if time.monotonic() >= float(cfg.time_budget_deadline) and (epoch + 1) < int(cfg.epochs):
+                raise TrainingPausedForTimeBudget(
+                    f"Controlled time-budget pause after seed={cfg.seed} fold={held_out_fold} epoch={epoch}.",
+                    fold=held_out_fold,
+                    epoch=epoch,
+                    seed=cfg.seed,
+                )
 
     if best_state_dict is not None:
         model.load_state_dict(best_state_dict)
 
     # Evaluate outer held-out fold ONCE strictly AFTER training & checkpoint selection are complete
-    val_probs, val_weights, val_win_probs = _predict_bags(model, val_samples, batch_size=bs)
+    val_probs, val_weights, val_win_probs = _predict_bags(
+        model, val_samples, batch_size=bs, window_chunk_size=cfg.eval_window_chunk_size
+    )
     oof_rows: list[dict[str, Any]] = []
     win_rows: list[dict[str, Any]] = []
     window_preds_available = True
