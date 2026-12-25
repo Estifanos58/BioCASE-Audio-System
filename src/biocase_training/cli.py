@@ -496,21 +496,20 @@ def _load_bag_samples_from_release(
             "raw_wave",
             f"{f_fp}_{bag.window_length_s}_{bag.selected_window_count}",
             window_signature=win_sig,
+            mmap_mode="r",
         )
-        raw_win_arr: np.ndarray | None = None
         if cached is None or load_raw_waveforms:
+            # Verify SHA-256 and audio-plan membership without retaining waveforms in RAM.
             wave, sr = load_canonical_audio(reader.release_root, rel_p, expected_sr_hz=sample_rate_hz, expected_sha256=a_sha or None)
-            segs = [wave[int(round(s_s * sr)) : int(round(e_s * sr))] for s_s, e_s in zip(bag.start_s, bag.end_s)]
-            if load_raw_waveforms:
-                raw_win_arr = np.stack(segs, axis=0)
             if cached is None:
-                cached = np.stack([extract_features(seg, feature_cfg) for seg in segs], axis=0)
+                segs = [wave[int(round(s_s * sr)) : int(round(e_s * sr))] for s_s, e_s in zip(bag.start_s, bag.end_s)]
+                feats_arr = np.stack([extract_features(seg, feature_cfg) for seg in segs], axis=0)
                 cache.put(
                     bag.instance_id,
                     a_sha,
                     "raw_wave",
                     f"{f_fp}_{bag.window_length_s}_{bag.selected_window_count}",
-                    cached,
+                    feats_arr,
                     window_signature=win_sig,
                     extra_meta={
                         "window_ids": [str(w_id) for w_id in bag.window_ids],
@@ -518,6 +517,18 @@ def _load_bag_samples_from_release(
                         "ends_s": [float(e_s) for e_s in bag.end_s],
                     },
                 )
+                del segs, feats_arr
+                cached = cache.get(
+                    bag.instance_id,
+                    a_sha,
+                    "raw_wave",
+                    f"{f_fp}_{bag.window_length_s}_{bag.selected_window_count}",
+                    window_signature=win_sig,
+                    mmap_mode="r",
+                )
+                if cached is None:
+                    raise RuntimeError(f"Failed to reopen cached features for {bag.instance_id} in mmap mode.")
+            del wave
         for wid, s_s, e_s in zip(bag.window_ids, bag.start_s, bag.end_s):
             win_records.append({"window_id": wid, "instance_id": bag.instance_id, "start_s": s_s, "end_s": e_s})
         samples.append(
@@ -538,9 +549,13 @@ def _load_bag_samples_from_release(
                 window_ids=tuple(str(wid) for wid in bag.window_ids),
                 window_starts_s=tuple(float(s_s) for s_s in bag.start_s),
                 window_ends_s=tuple(float(e_s) for e_s in bag.end_s),
-                raw_windows=raw_win_arr,
+                raw_windows=None,
                 sample_rate_hz=int(sample_rate_hz) if load_raw_waveforms else None,
                 feature_cfg_for_aug=feature_cfg if load_raw_waveforms else None,
+                release_root=Path(reader.release_root) if load_raw_waveforms else None,
+                audio_relative_path=str(rel_p) if load_raw_waveforms else None,
+                audio_sha256=str(a_sha) if load_raw_waveforms and a_sha else None,
+                lazy_raw_waveforms=bool(load_raw_waveforms),
                 overlay_group_id=(
                     str(first["overlay_group_id"])
                     if "overlay_group_id" in first.index and pd.notna(first["overlay_group_id"])
@@ -1082,6 +1097,8 @@ def phase_1_5_audit_cmd(
 @click.option("--baseline-suite", type=click.Path(path_type=Path), default=None)
 @click.option("--baseline-oof", type=click.Path(path_type=Path), default=None)
 @click.option("--baseline-audit", type=click.Path(path_type=Path), default=None)
+@click.option("--eval-window-chunk-size", type=int, default=64, help="Bounded window chunk size for exact mean-MIL evaluation.")
+@click.option("--time-budget-seconds", type=float, default=None, help="Controlled epoch-boundary pause budget in seconds.")
 @click.pass_context
 def train_mil_cmd(
     ctx: click.Context,
@@ -1102,6 +1119,8 @@ def train_mil_cmd(
     baseline_oof: Path | None,
     baseline_audit: Path | None,
     baseline_suite: Path | None,
+    eval_window_chunk_size: int,
+    time_budget_seconds: float | None,
 ) -> None:
     """Phase 4: Supervised task-trained CRNN+MIL cross-validation (fail-closed until policies & Phase 1.5 pass)."""
     # Reject unapproved policies and unauthorized runtime environments before touching release data.
@@ -1270,6 +1289,12 @@ def train_mil_cmd(
         fold_col=eff_fold_col,
         primary_metric=str(selp.primary_metric),
         threshold_source=selp.threshold_source,
+        eval_window_chunk_size=max(1, int(eval_window_chunk_size)),
+        time_budget_deadline=(
+            __import__("time").monotonic() + float(time_budget_seconds)
+            if time_budget_seconds is not None and float(time_budget_seconds) > 0
+            else None
+        ),
         model_config={
             "architecture": "crnn_mil",
             "base_channels": base_ch,

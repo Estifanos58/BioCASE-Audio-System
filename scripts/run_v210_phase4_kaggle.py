@@ -123,6 +123,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--resume-from", type=Path, default=None)
     parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--eval-window-chunk-size", type=int, default=64)
+    parser.add_argument(
+        "--time-budget-seconds",
+        type=float,
+        default=8 * 3600,
+        help="Controlled epoch-boundary pause budget (seconds) before Kaggle session limit.",
+    )
     parser.add_argument("--export-archive", type=Path, default=None, help="Export resumable checkpoint tar.gz after run.")
     args = parser.parse_args(argv)
 
@@ -165,16 +172,40 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(2)
         return
 
-    execute(
-        release_root,
-        output_dir,
-        args.source_commit,
-        resume=args.resume,
-        resume_from=resume_from,
-    )
-    if args.export_archive is not None:
-        exported = export_checkpoint_bundle(output_dir, args.export_archive)
-        print(f"Exported checkpoint bundle: {exported}")
+    from biocase_training.training.mil_runner import TrainingPausedForTimeBudget
+
+    def _safe_export(status: str, detail: dict[str, Any] | None = None) -> None:
+        status_payload = {"status": status, **(detail or {})}
+        if output_dir.is_dir():
+            (output_dir / "run_status.json").write_text(json.dumps(status_payload, indent=2) + "\n", encoding="utf8")
+        if args.export_archive is not None and output_dir.is_dir():
+            try:
+                exported = export_checkpoint_bundle(output_dir, args.export_archive)
+                print(f"Exported checkpoint bundle ({status}): {exported}", flush=True)
+            except Exception as exp_exc:
+                print(f"Warning: failed to export checkpoint bundle ({status}): {exp_exc}", flush=True)
+
+    try:
+        execute(
+            release_root,
+            output_dir,
+            args.source_commit,
+            resume=args.resume,
+            resume_from=resume_from,
+            eval_window_chunk_size=args.eval_window_chunk_size,
+            time_budget_seconds=args.time_budget_seconds,
+        )
+    except TrainingPausedForTimeBudget as pause:
+        _safe_export(
+            "paused_time_budget",
+            {"fold": pause.fold, "epoch": pause.epoch, "seed": pause.seed, "message": str(pause)},
+        )
+        print(f"PAUSED_FOR_TIME_BUDGET: {pause}", flush=True)
+        return
+    except Exception as exc:
+        _safe_export("failed_with_recovery_export", {"error_type": type(exc).__name__, "error": str(exc)})
+        raise
+    _safe_export("completed")
 
 
 if __name__ == "__main__":

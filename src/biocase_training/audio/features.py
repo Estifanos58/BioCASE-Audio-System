@@ -170,6 +170,7 @@ class FingerprintedFeatureCache:
         checkpoint_sha256: str,
         preprocessing_fingerprint: str,
         window_signature: str = "",
+        mmap_mode: str | None = None,
     ) -> np.ndarray | None:
         key = self.compute_key(
             instance_id, audio_sha256, checkpoint_sha256, preprocessing_fingerprint, window_signature=window_signature
@@ -187,7 +188,7 @@ class FingerprintedFeatureCache:
             or meta.get("window_signature", "") != window_signature
         ):
             return None
-        return np.load(arr_p, allow_pickle=False)
+        return np.load(arr_p, allow_pickle=False, mmap_mode=mmap_mode)
 
     def put(
         self,
