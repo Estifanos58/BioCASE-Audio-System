@@ -120,6 +120,7 @@ def test_execution_gate_sequence_with_synthetic_release(modules, release, tmp_pa
     for module in (audit, runner):
         monkeypatch.setattr(module, "MANIFEST", manifest_sha)
         monkeypatch.setattr(module, "RELEASE", "syn_run")
+    monkeypatch.setenv("KAGGLE_KERNEL_RUN_TYPE", "Interactive")
     monkeypatch.setattr(runner, "check_source", lambda _: None)
     from biocase_training.labels.policy import DEFAULT_TARGETS
     from biocase_training.shortcuts import suite
@@ -226,6 +227,7 @@ def test_execution_gate_sequence_with_synthetic_release(modules, release, tmp_pa
             assert kw["verified_audio"] == {p["relative_path"]: p["sha256"] for p in plan}
             assert (tmp_path / "out/pretraining_audio_recheck.json").is_file()
     monkeypatch.setattr(runner, "invoke_cli", fake_cli)
+    monkeypatch.setenv("KAGGLE_KERNEL_RUN_TYPE", "Interactive")
     monkeypatch.setattr(runner, "verify_phase_1_5_readiness", verify_phase_1_5_readiness)
     if tamper:
         with pytest.raises(ValueError, match="audio checksum mismatch"):
@@ -243,6 +245,7 @@ def test_execution_gate_sequence_with_synthetic_release(modules, release, tmp_pa
 def test_runner_stops_before_training(modules, release, tmp_path, monkeypatch, failure):
     audit, runner, _ = modules
     root, entries, plan = release
+    monkeypatch.setenv("KAGGLE_KERNEL_RUN_TYPE", "Interactive")
     monkeypatch.setattr(runner, "check_source", lambda _: None)
     monkeypatch.setattr(runner, "check_package", lambda: ({}, SimpleNamespace(overlay_manifest_sha256="overlay")))
     monkeypatch.setattr(runner.subprocess, "run", lambda *a, **kw: None)

@@ -36,6 +36,61 @@ VALID_GATE_PHASES = frozenset(
 )
 
 
+def enforce_execution_environment(
+    policy_dir: Path,
+    *,
+    phase: str = "phase_4_task_trained",
+) -> dict[str, Any]:
+    """Fail-closed check enforcing the owner-authorized execution environment."""
+    if any(k.startswith("COLAB_") for k in os.environ):
+        raise PolicyBlockedError("Google Colab execution is not authorized for Phase 4.")
+    is_kaggle = bool(os.environ.get("KAGGLE_KERNEL_RUN_TYPE") or Path("/kaggle/working").is_dir())
+    auth_path = policy_dir / "training_authorization.yaml"
+    if not auth_path.is_file():
+        return {
+            "runtime": "kaggle" if is_kaggle else "local",
+            "is_kaggle": is_kaggle,
+            "compute_platform": "unspecified",
+            "source_audio_transferred": is_kaggle,
+            "locked_test_access_authorized": False,
+        }
+    auth_raw = yaml.safe_load(auth_path.read_text(encoding="utf8")) or {}
+    env_auth = auth_raw.get("execution_environment") or {}
+    platform = str(env_auth.get("compute_platform") or "").strip()
+    if platform == "kaggle_notebooks":
+        if not is_kaggle:
+            raise PolicyBlockedError(
+                f"{phase} is authorized for Kaggle Notebooks only (compute_platform='kaggle_notebooks'); "
+                "local execution is rejected."
+            )
+        exp_policy, _ = load_exposure_policy(
+            policy_dir / "exposure_policy.yaml",
+            require_approved=False,
+            require_approved_checkpoints=False,
+        )
+        if not exp_policy.allow_kaggle_private_audio_upload:
+            raise PolicyBlockedError(
+                "Kaggle execution requires exposure_policy.allow_kaggle_private_audio_upload=true."
+            )
+        if env_auth.get("source_audio_transfer_authorized") is not True:
+            raise PolicyBlockedError(
+                "Kaggle execution requires source_audio_transfer_authorized=true in training_authorization.yaml."
+            )
+        if env_auth.get("source_audio_public_redistribution_authorized") is not False:
+            raise PolicyBlockedError("Public redistribution of source audio is strictly prohibited.")
+        if env_auth.get("locked_test_access_authorized") is not False:
+            raise PolicyBlockedError("Locked-test access is strictly unauthorized for Phase 4.")
+    elif platform and platform != "local":
+        raise PolicyBlockedError(f"Unsupported authorized compute_platform={platform!r}.")
+    return {
+        "runtime": "kaggle" if is_kaggle else "local",
+        "is_kaggle": is_kaggle,
+        "compute_platform": platform or ("kaggle_notebooks" if is_kaggle else "local"),
+        "source_audio_transferred": is_kaggle,
+        "locked_test_access_authorized": False,
+    }
+
+
 def training_authorization_granted(policy_dir: Path, cv_policy: Any, policy_hashes: dict[str, str],
                                    *, phase: str = "phase_4_task_trained") -> bool:
     """Require a separate, hash-bound owner decision for the v2.1 protocol."""

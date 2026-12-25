@@ -3,16 +3,16 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import shutil
 from pathlib import Path
 from typing import Any
 
-from audit_v210_phase4_readiness import MANIFEST, digest, is_kaggle_runtime
-from run_v210_phase4 import execute, preflight_only
+from audit_v210_phase4_readiness import MANIFEST, digest
+from run_v210_phase4 import check_runtime_authorization, execute, preflight_only
 
 DEFAULT_KAGGLE_INPUT = Path("/kaggle/input")
-DEFAULT_KAGGLE_OUTPUT = Path("/kaggle/working/biocase_v210_phase4")
+DEFAULT_KAGGLE_PREFLIGHT_OUTPUT = Path("/kaggle/working/biocase_v210_phase4_preflight")
+DEFAULT_KAGGLE_OUTPUT = Path("/kaggle/working/biocase_v210_phase4_run")
 
 
 def discover_kaggle_release(input_root: Path = DEFAULT_KAGGLE_INPUT, *, expected_manifest_sha256: str = MANIFEST) -> Path:
@@ -61,7 +61,7 @@ def discover_kaggle_checkpoint_root(input_root: Path = DEFAULT_KAGGLE_INPUT) -> 
 
 
 def resolve_output_dir(output_dir: Path | None, release_root: Path, *, input_root: Path = DEFAULT_KAGGLE_INPUT) -> Path:
-    """Ensure outputs are always written outside read-only input directories."""
+    """Ensure outputs are always written outside read-only input directories and release root."""
     target = (output_dir if output_dir is not None else DEFAULT_KAGGLE_OUTPUT).resolve()
     resolved_input = input_root.resolve()
     resolved_release = release_root.resolve()
@@ -70,6 +70,15 @@ def resolve_output_dir(output_dir: Path | None, release_root: Path, *, input_roo
     if target == resolved_input or resolved_input in target.parents:
         raise ValueError(f"Output directory must be outside read-only Kaggle input root: {target}")
     return target
+
+
+def validate_distinct_directories(preflight_dir: Path, run_dir: Path) -> None:
+    """Ensure preflight output and training run output directories do not collide."""
+    p_res, r_res = preflight_dir.resolve(), run_dir.resolve()
+    if p_res == r_res or p_res in r_res.parents or r_res in p_res.parents:
+        raise ValueError(
+            f"Preflight directory ({p_res}) and training run directory ({r_res}) must be separate and non-overlapping."
+        )
 
 
 def export_checkpoint_bundle(run_dir: Path, archive_path: Path) -> Path:
@@ -107,10 +116,10 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="BioCASE v2.1.0 Phase 4 Kaggle runner")
     parser.add_argument("--input-root", type=Path, default=DEFAULT_KAGGLE_INPUT)
     parser.add_argument("--release-root", type=Path, default=None, help="Override auto-discovery under /kaggle/input.")
+    parser.add_argument("--preflight-dir", type=Path, default=DEFAULT_KAGGLE_PREFLIGHT_OUTPUT)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_KAGGLE_OUTPUT)
     parser.add_argument("--source-commit", default="")
     parser.add_argument("--preflight-only", action="store_true")
-    parser.add_argument("--skip-origin-check", action="store_true")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--resume-from", type=Path, default=None)
     parser.add_argument("--execute", action="store_true")
@@ -121,18 +130,20 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("Pass either --preflight-only or --execute, not both.")
     if not args.preflight_only and not args.execute:
         parser.error("Specify --preflight-only or --execute. No training was started.")
+    if not args.source_commit:
+        parser.error("--source-commit <40-char-sha> is required for authorized Kaggle preflight and execution.")
 
-    if not is_kaggle_runtime() and not args.release_root:
-        print(
-            "Warning: Not running inside a detected Kaggle runtime; pass --release-root explicitly for local simulation.",
-            flush=True,
-        )
+    # Fail closed on non-Kaggle or unauthorized runtimes BEFORE any dataset discovery or audio access.
+    check_runtime_authorization()
+
+    validate_distinct_directories(args.preflight_dir, args.output_dir)
 
     release_root = (
         args.release_root.resolve()
         if args.release_root is not None
         else discover_kaggle_release(args.input_root)
     )
+    preflight_dir = resolve_output_dir(args.preflight_dir, release_root, input_root=args.input_root)
     output_dir = resolve_output_dir(args.output_dir, release_root, input_root=args.input_root)
     resume_from = args.resume_from
     if args.resume and resume_from is None and args.input_root.is_dir():
@@ -143,19 +154,17 @@ def main(argv: list[str] | None = None) -> None:
     if args.preflight_only:
         summary: dict[str, Any] = preflight_only(
             release_root,
-            output_dir,
+            preflight_dir,
             args.source_commit,
             resume_from=resume_from,
             verify_audio=True,
-            require_origin_main=not args.skip_origin_check,
+            require_origin_main=True,
         )
         print(json.dumps(summary, indent=2))
         if not summary["resource_check_passed"]:
             raise SystemExit(2)
         return
 
-    if not args.source_commit:
-        parser.error("--execute requires --source-commit <40-char-sha>.")
     execute(
         release_root,
         output_dir,

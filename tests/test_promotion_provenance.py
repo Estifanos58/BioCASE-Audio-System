@@ -107,6 +107,7 @@ def test_cli_phase_report_defaults(monkeypatch, command, extra, policy, explicit
     def capture(policy_dir, value):
         captured.append(resolve(policy_dir, value))
         raise Stop()
+    monkeypatch.setenv("KAGGLE_KERNEL_RUN_TYPE", "Interactive")
     monkeypatch.setattr(cli, "require_gate_or_raise", lambda *args, **kwargs: None)
     monkeypatch.setattr(cli, "_phase15_report", capture)
     args = [command, "--release-root", "unused", "--policy-dir", str(policy), *extra]
