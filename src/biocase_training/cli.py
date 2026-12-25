@@ -1104,8 +1104,11 @@ def train_mil_cmd(
     baseline_suite: Path | None,
 ) -> None:
     """Phase 4: Supervised task-trained CRNN+MIL cross-validation (fail-closed until policies & Phase 1.5 pass)."""
-    # Reject unapproved policies before resolving versioned artifact paths.
+    # Reject unapproved policies and unauthorized runtime environments before touching release data.
+    from biocase_training.training.trainer import enforce_execution_environment
+
     require_gate_or_raise(policy_dir, "train-mil", phase="phase_4_task_trained")
+    enforce_execution_environment(policy_dir, phase="phase_4_task_trained")
     output_dir = output_dir if output_dir is not None else _training_report_root(policy_dir) / "benchmarks/crnn_mil"
     phase_1_5_report = _phase15_report(policy_dir, phase_1_5_report)
     assert_output_outside_release(output_dir, release_root)

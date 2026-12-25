@@ -2,8 +2,8 @@
 
 Offline acoustic AI research for detecting crop-raiding birds in Ethiopian smallholder farms.
 
-> **Current Phase 4 Status:** **Ready for authorized Kaggle execution — training has NOT started.**  
-> No Phase 4 model weights, validation metrics, or locked-test results exist yet. The Phase 4 CRNN+MIL model is a **research model** and is **not** an ESP32-ready deployment model. Student-model training, distillation, quantization, and on-device deployment remain separate future work.
+> **Current Phase 4 Status:** **Kaggle execution implementation completed; real Kaggle preflight validation pending.**  
+> Training has **not** started. No Phase 4 model weights, validation metrics, or locked-test results exist yet. The Phase 4 CRNN+MIL model is a **research model** and is **not** an ESP32-ready deployment model. Student-model training, distillation, quantization, and on-device deployment remain separate future work.
 
 ---
 
@@ -101,26 +101,37 @@ Configured in `configs/training/baseline_mil.yaml`:
 
 The canonical entry point is [`notebooks/biocase_phase4_kaggle.ipynb`](notebooks/biocase_phase4_kaggle.ipynb), backed by [`scripts/run_v210_phase4_kaggle.py`](scripts/run_v210_phase4_kaggle.py) and [`scripts/run_v210_phase4.py`](scripts/run_v210_phase4.py).
 
-Notebook sections:
-1. Environment and hardware inspection
-2. Repository / source-code setup (pinned 40-char `main` commit SHA)
-3. Read-only dataset discovery under `/kaggle/input/` and manifest SHA-256 verification
-4. Configuration and owner authorization verification
-5. Compatible dependency installation (without overwriting Kaggle's CUDA/PyTorch stack)
-6. Resource and disk-space checks (enforces **10 GiB physical RAM minimum**, peak estimate + reserve, free disk, CUDA VRAM when GPU is available)
-7. Non-training Phase 4 preflight validation (`--preflight-only`)
-8. Guarded training execution (`RUN_TRAINING = False` by default)
-9. Private output and checkpoint archive export instructions
+Phase 4 execution is strictly authorized for **Kaggle Notebooks only**. Local and Google Colab execution are rejected before dataset audio access across the runners and lower-level `train-mil` CLI.
+
+**Separate output directories prevent preflight/training collisions:**
+- Preflight output: `/kaggle/working/biocase_v210_phase4_preflight` (`PREFLIGHT_DIR`)
+- Training output: `/kaggle/working/biocase_v210_phase4_run` (`OUTPUT_DIR`)
+
+Notebook execution sequence:
+1. Basic runtime and hardware inspection (stdlib + optional preinstalled package checks)
+2. Repository checkout at the exact merged `main` commit (`HEAD == origin/main == SOURCE_COMMIT`)
+3. Dependency installation and version-constraint validation (preserving Kaggle's preinstalled CUDA/PyTorch stack) + `pip check`
+4. Project module imports
+5. Read-only dataset discovery under `/kaggle/input/` and manifest SHA-256 verification
+6. Strict Kaggle-only authorization and configuration validation
+7. Full resource validation (**10 GiB physical RAM minimum**, peak estimate + 25% reserve, disk space, CUDA VRAM)
+8. Non-training preflight validation writing only to `biocase_v210_phase4_preflight`
+9. Separate, disabled training execution cell (`RUN_TRAINING = False`) writing only to `biocase_v210_phase4_run`
+10. Private output and checkpoint preservation instructions
 
 ## 11. Dataset Attachment & Setup Instructions
 
-1. Upload the approved BioCASE Dataset v1 release (`run_20261220T071549Z`) as a **private, owner-controlled Kaggle Dataset** (never public).
-2. Create a Kaggle Notebook from `notebooks/biocase_phase4_kaggle.ipynb`.
-3. Attach the private BioCASE Dataset in the notebook's Input pane (mounted read-only under `/kaggle/input/`).
-4. Enable a GPU accelerator (CUDA used automatically when available; CPU fallback is explicit) and verify at least **10 GiB physical RAM**.
+1. Prepare and upload the approved BioCASE Dataset v1 release (`run_20261220T071549Z`) as a **private, owner-controlled Kaggle Dataset** (never public).
+2. Attach the private dataset to a new Kaggle Notebook (mounted read-only under `/kaggle/input/`).
+3. Select a Kaggle runtime meeting the **10 GiB physical RAM** minimum (GPU accelerator recommended).
+4. Open [`notebooks/biocase_phase4_kaggle.ipynb`](notebooks/biocase_phase4_kaggle.ipynb).
 5. Set `SOURCE_COMMIT` to the exact 40-character merged `main` commit SHA.
-6. Run Sections 1–7 to verify preflight passes with zero training started.
-7. Only when ready to train, set `RUN_TRAINING = True` and run Section 8.
+6. Run Sections 1–4 to verify the runtime, check out the exact commit, install/validate dependencies, and import project modules.
+7. Run Sections 5–8 to discover the dataset, validate authorization/resources, and complete the non-training preflight into `biocase_v210_phase4_preflight`.
+8. Confirm the preflight report passes and `biocase_v210_phase4_run` remains absent.
+9. Only afterward, set `RUN_TRAINING = True` and run Section 9 to start the authorized Phase 4 training run into `biocase_v210_phase4_run`.
+
+For local **read-only** dataset inspection (which cannot fit or train models), use `scripts/audit_v210_phase4_readiness.py` rather than the Kaggle-only Phase 4 execution runner.
 
 ## 12. Configuration & Reproducibility
 
@@ -136,11 +147,13 @@ See [docs/biocase_v210_phase4_authorization.md](docs/biocase_v210_phase4_authori
 
 ## 13. Output Artifacts & Checkpoint Handling
 
-All outputs are written under `/kaggle/working/biocase_v210_phase4/`:
-- `readiness/`: Aggregate label-eligibility counts, development audio plan, audio SHA-256 evidence, resource estimate, and `readiness_audit.json`.
-- `execution_provenance.json`: Exact commit, code fingerprint, policy/overlay/config hashes, and runtime attestation.
-- `phase_1_5/`: Fresh Phase 1.5 report and 10-baseline `within_xc_shortcut_suite.json`.
-- `phase_4/crnn_mil/`: Fold/seed checkpoints (`latest.json`, `best_model.pt`, SHA-256 sidecars), OOF predictions, evaluation metrics, shortcut comparison, and run manifests.
+Preflight and training use separate directories under `/kaggle/working/`:
+- `biocase_v210_phase4_preflight/`: Non-training `readiness/` audit and `preflight_summary.json` (leaves the training directory untouched and absent).
+- `biocase_v210_phase4_run/`:
+  - `readiness/`: Run-time label-eligibility counts, development audio plan, audio SHA-256 evidence, resource estimate, and `readiness_audit.json`.
+  - `execution_provenance.json`: Exact commit, code fingerprint, policy/overlay/config hashes, and runtime attestation.
+  - `phase_1_5/`: Fresh Phase 1.5 report and 10-baseline `within_xc_shortcut_suite.json`.
+  - `phase_4/crnn_mil/`: Fold/seed checkpoints (`latest.json`, `best_model.pt`, SHA-256 sidecars), OOF predictions, evaluation metrics, shortcut comparison, and run manifests.
 - `biocase_v210_phase4_checkpoints.tar.gz`: Optional resumable private checkpoint archive for cross-session Kaggle resume.
 
 Safe resume (`--resume` / `--resume-from`) validates exact source commit, code fingerprint, dataset manifest, policy/overlay/config hashes, Phase 1.5 report, shortcut suite, and checkpoint SHA-256 digests before re-entering the guarded `train-mil` audio-plan loader.
@@ -158,7 +171,7 @@ Safe resume (`--resume` / `--resume-from`) validates exact source commit, code f
 |---|---|
 | Dataset v1 pipeline (Stages 0–13) | Complete (`run_20261220T071549Z`) |
 | Grouping overlay v2.1.0 & owner approval | Complete (`releases/grouping_overlay_v2_1_0/`) |
-| Phase 4 Kaggle authorization & preflight tooling | Complete & validated |
+| Phase 4 Kaggle authorization & preflight tooling | **Kaggle execution implementation completed; real Kaggle preflight validation pending.** |
 | Fresh Phase 1.5 & 10 shortcut baselines (under active v2.1.0 Kaggle policy) | Pending authorized execution in Kaggle |
 | Phase 4 CRNN+MIL training (5 folds × 3 seeds × 30 epochs) | **Not started** |
 | Pretrained encoders / teacher selection / distillation / locked test | **Unauthorized / blocked** |

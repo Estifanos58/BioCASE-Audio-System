@@ -16,10 +16,14 @@ import yaml
 
 from audit_v210_phase4_readiness import CONFIG, MANIFEST, OVERLAY, RELEASE, digest, is_kaggle_runtime
 from v210_development_integrity import VerifiedDevelopmentReader, verify_audio_plan
-from biocase_training.labels.policy import load_development_cv_policy, load_exposure_policy
+from biocase_training.labels.policy import PolicyBlockedError, load_development_cv_policy
 from biocase_training.registry.run_registry import get_training_code_fingerprint
 from biocase_training.shortcuts.suite import load_suite
-from biocase_training.training.trainer import verify_all_training_gates, verify_phase_1_5_readiness
+from biocase_training.training.trainer import (
+    enforce_execution_environment,
+    verify_all_training_gates,
+    verify_phase_1_5_readiness,
+)
 
 REPORT = Path("reports/model_training/v2_1_0")
 PHASE = "phase_4_task_trained"
@@ -40,37 +44,11 @@ def check_experiment_config() -> None:
 
 
 def check_runtime_authorization(policy_dir: Path = CONFIG) -> dict[str, Any]:
-    """Validate that the active runtime environment is explicitly authorized."""
-    is_colab = any(k.startswith("COLAB_") for k in os.environ)
-    if is_colab:
-        raise ValueError("Google Colab execution is not authorized for Phase 4.")
-    kaggle = is_kaggle_runtime()
-    auth_path = policy_dir / "training_authorization.yaml"
-    auth_raw = yaml.safe_load(auth_path.read_text(encoding="utf8")) if auth_path.is_file() else {}
-    env_auth = auth_raw.get("execution_environment") or {}
-    exp_policy, _ = load_exposure_policy(policy_dir / "exposure_policy.yaml", require_approved=False)
-    if kaggle:
-        if not exp_policy.allow_kaggle_private_audio_upload:
-            raise ValueError(
-                "Kaggle execution requires exposure_policy.allow_kaggle_private_audio_upload=true."
-            )
-        if env_auth.get("compute_platform") != "kaggle_notebooks":
-            raise ValueError(
-                "Kaggle execution requires training_authorization.execution_environment.compute_platform='kaggle_notebooks'."
-            )
-        if env_auth.get("source_audio_transfer_authorized") is not True:
-            raise ValueError(
-                "Kaggle execution requires explicit source_audio_transfer_authorized=true in training_authorization.yaml."
-            )
-        if env_auth.get("source_audio_public_redistribution_authorized") is not False:
-            raise ValueError("Public redistribution of source audio is strictly prohibited.")
-    return {
-        "runtime": "kaggle" if kaggle else "local",
-        "is_kaggle": kaggle,
-        "compute_platform": env_auth.get("compute_platform", "local"),
-        "source_audio_transferred": kaggle,
-        "locked_test_access_authorized": False,
-    }
+    """Strictly enforce the owner-authorized execution environment before any data access."""
+    try:
+        return enforce_execution_environment(policy_dir, phase=PHASE)
+    except PolicyBlockedError as exc:
+        raise ValueError(str(exc)) from exc
 
 
 def check_resources(readiness: dict[str, Any]) -> None:
@@ -393,6 +371,10 @@ def preflight_only(
     root, output = root.resolve(), output.resolve()
     if output == root or root in output.parents:
         raise ValueError("Use an output directory outside the release.")
+    if (output / "execution_provenance.json").exists() or (output / "phase_4").exists():
+        raise ValueError(
+            "Preflight output directory must be separate from a training run directory."
+        )
     policies, cv = check_package()
     output.mkdir(parents=True, exist_ok=True)
     from audit_v210_phase4_readiness import audit
@@ -585,13 +567,14 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--source-commit", default="")
     parser.add_argument("--preflight-only", action="store_true", help="Run non-training readiness checks only.")
-    parser.add_argument("--skip-origin-check", action="store_true", help="For preflight-only checks without origin/main.")
     parser.add_argument("--resume", action="store_true", help="Safely resume an existing output directory.")
     parser.add_argument("--resume-from", type=Path, default=None, help="Safely resume from an exported checkpoint directory.")
     parser.add_argument("--execute", action="store_true", help="Run Phase 1.5 and Phase 4 after all gates pass.")
     args = parser.parse_args()
     if args.preflight_only and args.execute:
         parser.error("Pass either --preflight-only or --execute, not both.")
+    if not args.source_commit:
+        parser.error("--source-commit <40-char-sha> is required.")
     if args.preflight_only:
         summary = preflight_only(
             args.release_root,
@@ -599,7 +582,7 @@ def main() -> None:
             args.source_commit,
             resume_from=args.resume_from,
             verify_audio=True,
-            require_origin_main=not args.skip_origin_check,
+            require_origin_main=True,
         )
         print(json.dumps(summary, indent=2))
         if not summary["resource_check_passed"]:
