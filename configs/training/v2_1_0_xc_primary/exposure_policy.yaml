@@ -2,9 +2,11 @@ metadata:
   version: 2.1.0
   owner_approved: true
   approved_by: Estifanos Kebede
-  approval_date: '2026-12-23'
-  rationale: Owner-approved BioCASE v2.1.0 fixed five-fold group-stratified development
-    protocol.
+  approval_date: '2026-12-25'
+  rationale: Owner-directed update authorizing private owner-controlled Kaggle Dataset
+    transfer for BioCASE v2.1.0 Phase 4 task-trained CRNN+MIL execution only. Public
+    redistribution of source audio remains prohibited. Supersedes local-only exposure
+    policy 9bed421a14db38c865e113d41e307721b455c8d288862fbe239bce7ef94dfb25.
   source_release_id: run_20261220T071549Z
   dataset_schema_version: '1.4'
 required_cohorts:
@@ -19,5 +21,5 @@ allowed_exposure_labels:
 - unknown
 - documented_disjoint
 require_evidence_for_disjoint: true
-allow_kaggle_private_audio_upload: false
+allow_kaggle_private_audio_upload: true
 approved_pretrained_checkpoints: []

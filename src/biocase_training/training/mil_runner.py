@@ -1247,6 +1247,9 @@ def run_mil_cross_validation(
     oof_df.to_parquet(oof_path, index=False)
     oof_sha = sha256_file(oof_path)
 
+    eff_group_col = cfg.group_key if cfg.group_key in oof_df.columns else "split_group_id"
+    eff_fold_col = cfg.fold_col if cfg.fold_col in oof_df.columns else "development_fold"
+
     thresholds: dict[str, float] = {}
     per_target: dict[str, Any] = {}
     aps: list[float] = []
@@ -1255,7 +1258,7 @@ def run_mil_cross_validation(
         m = compute_nested_oof_threshold_metrics(
             tdf,
             method=str(cfg.threshold_method),
-            n_groups=int(tdf["split_group_id"].nunique()),
+            n_groups=int(tdf[eff_group_col].nunique()),
             eligible_hours=float(tdf["decoded_duration_s"].sum() / 3600.0),
         )
         thresholds[tid] = float(m["deployment_threshold"])
@@ -1263,7 +1266,13 @@ def run_mil_cross_validation(
         if m["average_precision"] is not None:
             aps.append(float(m["average_precision"]))
 
-    ci = cluster_bootstrap_macro_ap(oof_df, prob_col="prob", replicates=cfg.bootstrap_replicates, seed=cfg.seed)
+    ci = cluster_bootstrap_macro_ap(
+        oof_df,
+        prob_col="prob",
+        group_col=eff_group_col,
+        replicates=cfg.bootstrap_replicates,
+        seed=cfg.seed,
+    )
     excl_ids = set(candidate_excluded_ids or set())
     if "possible_overlap_cross_split" in oof_df.columns:
         excl_ids |= set(oof_df.loc[oof_df["possible_overlap_cross_split"].astype(bool), "instance_id"].astype(str))
@@ -1274,17 +1283,17 @@ def run_mil_cross_validation(
             {
                 "target_id": str(tid),
                 "development_fold": int(fold),
-                "positive_groups": int(g.loc[g["y"] == 1, "split_group_id"].nunique()),
-                "negative_groups": int(g.loc[g["y"] == 0, "split_group_id"].nunique()),
+                "positive_groups": int(g.loc[g["y"] == 1, eff_group_col].nunique()),
+                "negative_groups": int(g.loc[g["y"] == 0, eff_group_col].nunique()),
             }
-            for (tid, fold), g in oof_df.groupby(["target_id", "development_fold"], sort=True)
+            for (tid, fold), g in oof_df.groupby(["target_id", eff_fold_col], sort=True)
         ],
         "per_target_per_cohort": [
             {
                 "target_id": str(tid),
                 "source_cohort": str(cohort),
-                "positive_groups": int(g.loc[g["y"] == 1, "split_group_id"].nunique()),
-                "negative_groups": int(g.loc[g["y"] == 0, "split_group_id"].nunique()),
+                "positive_groups": int(g.loc[g["y"] == 1, eff_group_col].nunique()),
+                "negative_groups": int(g.loc[g["y"] == 0, eff_group_col].nunique()),
             }
             for (tid, cohort), g in oof_df.groupby(["target_id", "source_cohort"], sort=True)
         ],
@@ -1354,8 +1363,8 @@ def run_mil_cross_validation(
         xc_primary_eval = evaluate_xc_primary_and_cross_source(
             oof_df,
             threshold_method=str(cfg.threshold_method),
-            fold_col="development_fold",
-            cluster_col="split_group_id",
+            fold_col=eff_fold_col,
+            cluster_col=eff_group_col,
             rw_stream_col="rw_stream_key" if "rw_stream_key" in oof_df.columns else None,
             bootstrap_replicates=cfg.bootstrap_replicates,
             seed=cfg.seed,

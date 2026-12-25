@@ -13,7 +13,8 @@ feature_config:
   f_min_hz: 100.0
   f_max_hz: 14000.0
 pooling_mode: "mean"
-pooling_modes_to_compare: ["mean", "attention", "max", "top_k_mean", "log_sum_exp"]
+# Note: Only pooling_mode ("mean") is active for the authorized Phase 4 baseline.
+# Alternative pooling ablations (attention, max, top_k_mean, log_sum_exp) are unexecuted future experiments.
 base_channels: 32
 rnn_hidden: 128
 dropout: 0.25
