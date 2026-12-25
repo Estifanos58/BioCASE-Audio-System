@@ -42,9 +42,11 @@ def enforce_execution_environment(
     phase: str = "phase_4_task_trained",
 ) -> dict[str, Any]:
     """Fail-closed check enforcing the owner-authorized execution environment."""
-    if any(k.startswith("COLAB_") for k in os.environ):
-        raise PolicyBlockedError("Google Colab execution is not authorized for Phase 4.")
     is_kaggle = bool(os.environ.get("KAGGLE_KERNEL_RUN_TYPE") or Path("/kaggle/working").is_dir())
+    # Check Kaggle first: Kaggle's Linux container images can inherit COLAB_* env vars
+    # from shared base layers; only reject as Colab when not running inside Kaggle.
+    if not is_kaggle and any(k.startswith("COLAB_") for k in os.environ):
+        raise PolicyBlockedError("Google Colab execution is not authorized for Phase 4.")
     auth_path = policy_dir / "training_authorization.yaml"
     if not auth_path.is_file():
         return {
