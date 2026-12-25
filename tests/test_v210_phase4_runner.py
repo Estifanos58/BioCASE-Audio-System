@@ -77,7 +77,15 @@ def test_colab_and_local_execution_are_rejected_before_data_access(runner, monke
         runner.execute(tmp_path, tmp_path / "out", "a" * 40)
     assert not (tmp_path / "out").exists()
 
+    # Kaggle runtime with inherited COLAB_* env var must still be recognized as Kaggle.
+    monkeypatch.setenv("COLAB_RELEASE_TAG", "1")
+    monkeypatch.setenv("KAGGLE_KERNEL_RUN_TYPE", "Batch")
+    info_kaggle_with_colab_env = runner.check_runtime_authorization(runner.CONFIG)
+    assert info_kaggle_with_colab_env["is_kaggle"] is True
+    assert info_kaggle_with_colab_env["runtime"] == "kaggle"
+
     # Local preflight and local execution rejected under Kaggle-only authorization
+    monkeypatch.delenv("KAGGLE_KERNEL_RUN_TYPE", raising=False)
     monkeypatch.delenv("COLAB_RELEASE_TAG", raising=False)
     monkeypatch.setattr(runner.Path, "is_dir", lambda self: False if self.as_posix() == "/kaggle/working" else True)
     with pytest.raises(ValueError, match="Kaggle Notebooks only"):
