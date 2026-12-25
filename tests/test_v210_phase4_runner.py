@@ -177,6 +177,35 @@ def test_kaggle_dataset_discovery_and_output_isolation(kaggle_runner, tmp_path):
         kaggle_runner.validate_distinct_directories(tmp_path / "parent", tmp_path / "parent" / "child")
 
 
+def test_check_dependencies_ignores_unrelated_base_conflicts_but_blocks_biocase(runner, monkeypatch):
+    from types import SimpleNamespace
+
+    # Unrelated Kaggle base-image conflict passes with note.
+    monkeypatch.setattr(
+        runner.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(
+            returncode=1,
+            stdout="google-colab 1.0.0 has requirement pandas==2.2.3, but you have pandas 2.3.3.\n",
+            stderr="",
+        ),
+    )
+    runner.check_dependencies()
+
+    # Conflict originating from a BioCASE package fails closed.
+    monkeypatch.setattr(
+        runner.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(
+            returncode=1,
+            stdout="biocase-pipeline 0.1.0 requires mutagen>=1.47.0, which is not installed.\n",
+            stderr="",
+        ),
+    )
+    with pytest.raises(RuntimeError, match="BioCASE dependency conflicts"):
+        runner.check_dependencies()
+
+
 def test_preflight_and_first_run_directory_lifecycle(runner, kaggle_runner, monkeypatch, tmp_path):
     monkeypatch.setenv("KAGGLE_KERNEL_RUN_TYPE", "Interactive")
     monkeypatch.setattr(runner.subprocess, "run", lambda *a, **kw: None)
