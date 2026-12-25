@@ -1,4 +1,4 @@
-"""Guarded, local-only v2.1 Phase 4 execution after authorization merges."""
+"""Guarded v2.1 Phase 4 execution runner with authorized Kaggle support, preflight-only mode, and safe resume."""
 from __future__ import annotations
 
 import argparse
@@ -6,45 +6,87 @@ import csv
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import yaml
 
-from audit_v210_phase4_readiness import CONFIG, MANIFEST, OVERLAY, RELEASE, digest
+from audit_v210_phase4_readiness import CONFIG, MANIFEST, OVERLAY, RELEASE, digest, is_kaggle_runtime
 from v210_development_integrity import VerifiedDevelopmentReader, verify_audio_plan
+from biocase_training.labels.policy import load_development_cv_policy, load_exposure_policy
 from biocase_training.registry.run_registry import get_training_code_fingerprint
 from biocase_training.shortcuts.suite import load_suite
 from biocase_training.training.trainer import verify_all_training_gates, verify_phase_1_5_readiness
-from biocase_training.labels.policy import load_development_cv_policy
 
 REPORT = Path("reports/model_training/v2_1_0")
 PHASE = "phase_4_task_trained"
 BASELINE = Path("configs/training/baseline_mil.yaml")
 AUGMENTATION = Path("configs/training/augmentation.yaml")
-BASELINE_SHA = "1bf4ca3e9c77d371ee7aeae61b5dc1f58696b11577029317de17273802e8fe2a"
+BASELINE_SHA = "f5fe008c12f53c692b38d98c65c7aab9d0b0117df2f84fa71f07612d0679d890"
 AUGMENTATION_SHA = "7296488baff665ee0d1d7d4da2f52588267c9541515a66316d8643f429a8ffa1"
 MIN_PHYSICAL_RAM_BYTES = 10 * 1024**3
 
 
-def config_digest(path):
+def config_digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
-def check_experiment_config():
+def check_experiment_config() -> None:
     if config_digest(BASELINE) != BASELINE_SHA or config_digest(AUGMENTATION) != AUGMENTATION_SHA:
         raise ValueError("Approved baseline or augmentation configuration changed.")
 
 
-def check_resources(readiness):
+def check_runtime_authorization(policy_dir: Path = CONFIG) -> dict[str, Any]:
+    """Validate that the active runtime environment is explicitly authorized."""
+    is_colab = any(k.startswith("COLAB_") for k in os.environ)
+    if is_colab:
+        raise ValueError("Google Colab execution is not authorized for Phase 4.")
+    kaggle = is_kaggle_runtime()
+    auth_path = policy_dir / "training_authorization.yaml"
+    auth_raw = yaml.safe_load(auth_path.read_text(encoding="utf8")) if auth_path.is_file() else {}
+    env_auth = auth_raw.get("execution_environment") or {}
+    exp_policy, _ = load_exposure_policy(policy_dir / "exposure_policy.yaml", require_approved=False)
+    if kaggle:
+        if not exp_policy.allow_kaggle_private_audio_upload:
+            raise ValueError(
+                "Kaggle execution requires exposure_policy.allow_kaggle_private_audio_upload=true."
+            )
+        if env_auth.get("compute_platform") != "kaggle_notebooks":
+            raise ValueError(
+                "Kaggle execution requires training_authorization.execution_environment.compute_platform='kaggle_notebooks'."
+            )
+        if env_auth.get("source_audio_transfer_authorized") is not True:
+            raise ValueError(
+                "Kaggle execution requires explicit source_audio_transfer_authorized=true in training_authorization.yaml."
+            )
+        if env_auth.get("source_audio_public_redistribution_authorized") is not False:
+            raise ValueError("Public redistribution of source audio is strictly prohibited.")
+    return {
+        "runtime": "kaggle" if kaggle else "local",
+        "is_kaggle": kaggle,
+        "compute_platform": env_auth.get("compute_platform", "local"),
+        "source_audio_transferred": kaggle,
+        "locked_test_access_authorized": False,
+    }
+
+
+def check_resources(readiness: dict[str, Any]) -> None:
     env = readiness["environment"]
     if env["ram_total_bytes"] < MIN_PHYSICAL_RAM_BYTES:
         raise ValueError("Host RAM is below the 10 GiB operational minimum.")
     estimate = readiness["resource_estimate"]
-    components = ("feature_array_bytes", "waveform_array_bytes", "model_optimizer_bytes",
-                  "activation_bytes_estimate", "temporary_bytes_estimate",
-                  "loader_overhead_bytes_estimate", "safety_reserve_bytes")
+    components = (
+        "feature_array_bytes",
+        "waveform_array_bytes",
+        "model_optimizer_bytes",
+        "activation_bytes_estimate",
+        "temporary_bytes_estimate",
+        "loader_overhead_bytes_estimate",
+        "safety_reserve_bytes",
+    )
     if any(not isinstance(estimate.get(k), int) or estimate[k] <= 0 for k in components):
         raise ValueError("Incomplete peak memory estimate.")
     if estimate["peak_ram_bytes_estimate"] != sum(estimate[k] for k in components):
@@ -53,22 +95,26 @@ def check_resources(readiness):
         raise ValueError("Available RAM is below the estimated peak including safety reserve.")
     if env["output_disk_free_bytes"] < estimate["feature_array_bytes"]:
         raise ValueError("Free disk is below the estimated uncompressed feature cache size.")
-    if env["cuda_available"] and (not env["gpu"] or env["gpu"][0]["available_bytes"] < estimate["device_bytes_estimate"]):
+    if env["cuda_available"] and (
+        not env["gpu"] or env["gpu"][0]["available_bytes"] < estimate["device_bytes_estimate"]
+    ):
         raise ValueError("Available CUDA memory is below the estimated device requirement.")
 
 
-def git(*args):
+def git(*args: str) -> str:
     return subprocess.check_output(["git", *args], text=True).strip()
 
 
-def check_source(revision):
+def check_source(revision: str, *, require_origin_main: bool = True) -> None:
     if len(revision) != 40 or any(c not in "0123456789abcdef" for c in revision):
         raise ValueError("Supply the exact 40-character merged main commit.")
-    if git("status", "--porcelain") or git("rev-parse", "HEAD") != revision or git("rev-parse", "origin/main") != revision:
+    if git("status", "--porcelain") or git("rev-parse", "HEAD") != revision:
+        raise ValueError("Execution requires a clean checkout of the exact merged origin/main commit.")
+    if require_origin_main and git("rev-parse", "origin/main") != revision:
         raise ValueError("Execution requires a clean checkout of the exact merged origin/main commit.")
 
 
-def recheck_development_audio(root, readiness_dir, readiness):
+def recheck_development_audio(root: Path, readiness_dir: Path, readiness: dict[str, Any]) -> dict[str, str]:
     """Revalidate the exact verified plan immediately before the training command."""
     plan_path = readiness_dir / "phase4_development_audio_plan.csv"
     evidence_path = readiness_dir / "development_audio_sha256.json"
@@ -86,7 +132,7 @@ def recheck_development_audio(root, readiness_dir, readiness):
     return verified
 
 
-def check_package():
+def check_package() -> tuple[dict[str, str], Any]:
     check_experiment_config()
     inventory = json.loads((REPORT / "package_inventory.json").read_text(encoding="utf8"))
     for name, expected in inventory["artifacts_sha256"].items():
@@ -95,16 +141,176 @@ def check_package():
     policies = verify_all_training_gates(CONFIG, RELEASE, "1.4", phase=PHASE)
     suite = REPORT / "shortcut_baselines/within_xc_shortcut_suite.json"
     cv, _ = load_development_cv_policy(CONFIG / "development_cv_policy.yaml")
-    load_suite(suite, {"dataset_release_id": RELEASE, "dataset_manifest_sha256": MANIFEST,
-                      "dataset_schema_version": "1.4", "policy_versions_and_hashes": policies,
-                      "grouping_overlay_version": "2.1.0", "overlay_manifest_sha256": cv.overlay_manifest_sha256})
+    # Historical shortcut suite retains the superseded exposure policy hash it was
+    # generated under; never forge historical audit hashes when execution env updates.
+    historical_policies = dict(policies)
+    hist_exp = inventory.get("historical_exposure_policy_sha256")
+    if hist_exp:
+        historical_policies["exposure_policy"] = hist_exp
+    load_suite(
+        suite,
+        {
+            "dataset_release_id": RELEASE,
+            "dataset_manifest_sha256": MANIFEST,
+            "dataset_schema_version": "1.4",
+            "policy_versions_and_hashes": historical_policies,
+            "grouping_overlay_version": "2.1.0",
+            "overlay_manifest_sha256": cv.overlay_manifest_sha256,
+        },
+    )
     return policies, cv
 
 
-def invoke_cli(args, *, evidence=None, verified_audio=None):
+def _validate_checkpoint_dir(
+    ckpt_dir: Path,
+    *,
+    expected_code_fp: str,
+    expected_manifest_sha: str,
+) -> dict[str, Any]:
+    latest_p = ckpt_dir / "latest.json"
+    if not latest_p.is_file():
+        raise ValueError(f"Checkpoint metadata missing: {latest_p}")
+    latest = json.loads(latest_p.read_text(encoding="utf8"))
+    ckpt_file = latest.get("checkpoint_file")
+    if not ckpt_file:
+        raise ValueError(f"Checkpoint file missing in metadata: {latest_p}")
+    ckpt_p = ckpt_dir / str(ckpt_file)
+    if not ckpt_p.is_file():
+        raise ValueError(f"Checkpoint file missing on disk: {ckpt_p}")
+    if digest(ckpt_p) != str(latest.get("checkpoint_sha256") or ""):
+        raise ValueError(f"Checkpoint SHA-256 mismatch: {ckpt_p}")
+    best_file = latest.get("best_model_file")
+    if not best_file:
+        raise ValueError(f"Best model checkpoint missing in metadata: {latest_p}")
+    best_p = ckpt_dir / str(best_file)
+    if not best_p.is_file():
+        raise ValueError(f"Best model checkpoint missing on disk: {best_p}")
+    if digest(best_p) != str(latest.get("best_model_sha256") or ""):
+        raise ValueError(f"Best model checkpoint SHA-256 mismatch: {best_p}")
+    meta = latest.get("metadata") or {}
+    if meta.get("training_code_fingerprint") != expected_code_fp:
+        raise ValueError(f"Checkpoint code fingerprint mismatch in {latest_p}")
+    if meta.get("dataset_manifest_sha256") != expected_manifest_sha:
+        raise ValueError(f"Checkpoint dataset manifest mismatch in {latest_p}")
+    if not meta.get("resume_config_hash"):
+        raise ValueError(f"Checkpoint missing resume_config_hash in {latest_p}")
+    return {
+        "checkpoint_dir": str(ckpt_dir),
+        "epoch": latest.get("epoch"),
+        "best_epoch": latest.get("best_epoch"),
+        "checkpoint_sha256": latest.get("checkpoint_sha256"),
+        "best_model_sha256": latest.get("best_model_sha256"),
+        "resume_config_hash": meta.get("resume_config_hash"),
+    }
+
+
+def validate_resume_state(
+    resume_root: Path,
+    *,
+    revision: str,
+    policies: dict[str, str],
+    cv: Any,
+) -> dict[str, Any]:
+    """Strictly validate an existing run/checkpoint directory before allowing --resume."""
+    resume_root = resume_root.resolve()
+    prov_path = resume_root / "execution_provenance.json"
+    if not prov_path.is_file():
+        raise ValueError(f"Resume requires execution_provenance.json in {resume_root}")
+    prov = json.loads(prov_path.read_text(encoding="utf8"))
+    current_code_fp = get_training_code_fingerprint()
+    checks = {
+        "source_git_commit": revision,
+        "code_fingerprint": current_code_fp,
+        "dataset_manifest_sha256": MANIFEST,
+        "overlay_manifest_sha256": cv.overlay_manifest_sha256,
+        "policy_hashes": policies,
+        "baseline_sha256_normalized_lf": BASELINE_SHA,
+        "augmentation_sha256_normalized_lf": AUGMENTATION_SHA,
+    }
+    for key, expected in checks.items():
+        if prov.get(key) != expected:
+            raise ValueError(f"Resume provenance mismatch for '{key}': refusing unsafe resume.")
+
+    phase_report = resume_root / "phase_1_5/data_adequacy/phase_1_5_data_adequacy.json"
+    suite_path = resume_root / "phase_1_5/shortcut_baselines/within_xc_shortcut_suite.json"
+    if not phase_report.is_file() or not suite_path.is_file():
+        raise ValueError("Resume requires verified Phase 1.5 report and shortcut suite in resume directory.")
+    data = verify_phase_1_5_readiness(
+        phase_report,
+        MANIFEST,
+        policies,
+        cv,
+        expected_overlay_manifest_sha256=cv.overlay_manifest_sha256,
+        expected_grouping_overlay_version="2.1.0",
+    )
+    if not (
+        data.get("phase_4_ready") is True
+        and data.get("training_authorized") is True
+        and not data.get("within_xc_support_failures")
+        and not data.get("support_failures")
+    ):
+        raise ValueError("Resume Phase 1.5 report does not authorize Phase 4.")
+    load_suite(
+        suite_path,
+        {
+            "dataset_release_id": RELEASE,
+            "dataset_manifest_sha256": MANIFEST,
+            "dataset_schema_version": "1.4",
+            "policy_versions_and_hashes": policies,
+            "grouping_overlay_version": "2.1.0",
+            "overlay_manifest_sha256": cv.overlay_manifest_sha256,
+        },
+    )
+
+    crnn_dir = resume_root / "phase_4/crnn_mil"
+    checkpoints: list[dict[str, Any]] = []
+    if crnn_dir.is_dir():
+        for ckpt_dir in sorted(crnn_dir.glob("seed_*/fold_*/checkpoints")):
+            checkpoints.append(
+                _validate_checkpoint_dir(
+                    ckpt_dir,
+                    expected_code_fp=current_code_fp,
+                    expected_manifest_sha=MANIFEST,
+                )
+            )
+        for ckpt_dir in sorted(crnn_dir.glob("fold_*/checkpoints")):
+            checkpoints.append(
+                _validate_checkpoint_dir(
+                    ckpt_dir,
+                    expected_code_fp=current_code_fp,
+                    expected_manifest_sha=MANIFEST,
+                )
+            )
+    return {
+        "resume_root": str(resume_root),
+        "phase_1_5_report": str(phase_report),
+        "baseline_suite": str(suite_path),
+        "provenance": prov,
+        "verified_checkpoints": checkpoints,
+    }
+
+
+def _copy_resume_artifacts(source_root: Path, target_root: Path) -> None:
+    """Copy verified provenance, Phase 1.5, and checkpoint artifacts into a writable target directory."""
+    if source_root.resolve() == target_root.resolve():
+        return
+    target_root.mkdir(parents=True, exist_ok=True)
+    for rel in ("execution_provenance.json", "phase_1_5", "phase_4"):
+        src = source_root / rel
+        dst = target_root / rel
+        if not src.exists():
+            continue
+        if src.is_dir():
+            shutil.copytree(src, dst, dirs_exist_ok=True)
+        else:
+            shutil.copy2(src, dst)
+
+
+def invoke_cli(args: list[Any], *, evidence: dict[str, Any] | None = None, verified_audio: dict[str, str] | None = None) -> None:
     # Bind the development projection for both the CLI and its local import.
     from biocase_training import cli
     from biocase_training.release import development_reader
+
     original = cli.DatasetV1Reader
     original_development = development_reader.DevelopmentAuditReader
     original_augmentation = cli._load_augmentation_config
@@ -119,13 +325,15 @@ def invoke_cli(args, *, evidence=None, verified_audio=None):
     cli.DatasetV1Reader = VerifiedDevelopmentReader
     development_reader.DevelopmentAuditReader = VerifiedDevelopmentReader
 
-    def write_json(path, data):
+    def write_json(path: Path, data: dict[str, Any]) -> Any:
         if Path(path).name == "phase_1_5_data_adequacy.json":
-            data.update(release_integrity_scope="non_audio_bytes_and_planned_development_audio",
-                        source_table_sha256=evidence["source_table_sha256"])
+            data.update(
+                release_integrity_scope="non_audio_bytes_and_planned_development_audio",
+                source_table_sha256=evidence["source_table_sha256"],
+            )
         return original_write(path, data)
 
-    def register(manifest, registry_dir):
+    def register(manifest: Any, registry_dir: Path) -> Any:
         if evidence:
             manifest.input_manifest_hashes.update(evidence["manifest_hashes"])
         return original_register(manifest, registry_dir)
@@ -134,17 +342,18 @@ def invoke_cli(args, *, evidence=None, verified_audio=None):
         # v2.1 has no per-policy augmentation file. Bind the existing approved
         # global configuration explicitly so SpecAugment and waveform transforms run.
         cli._load_augmentation_config = lambda _policy_dir, allow_val_sources_default=False: original_augmentation(
-            AUGMENTATION.parent, allow_val_sources_default)
-        seen = set()
+            AUGMENTATION.parent, allow_val_sources_default
+        )
+        seen: set[str] = set()
 
-        def load_audio(root, relative_path, expected_sr_hz, expected_sha256=None):
+        def load_audio(root: Path, relative_path: str, expected_sr_hz: int, expected_sha256: str | None = None) -> Any:
             if relative_path not in verified_audio or verified_audio[relative_path] != expected_sha256:
                 raise ValueError(f"Audio outside verified development plan: {relative_path}")
             result = original_load(root, relative_path, expected_sr_hz, expected_sha256)
             seen.add(relative_path)
             return result
 
-        def load_bags(*a, **kw):
+        def load_bags(*a: Any, **kw: Any) -> Any:
             result = original_bags(*a, **kw)
             if seen != set(verified_audio):
                 raise ValueError("Loaded audio does not cover the verified development plan.")
@@ -167,75 +376,246 @@ def invoke_cli(args, *, evidence=None, verified_audio=None):
         cli._load_bag_samples_from_release = original_bags
 
 
-def execute(root, output, revision):
-    if any(k.startswith(("KAGGLE_", "COLAB_")) for k in os.environ):
-        raise ValueError("Cloud execution and source-audio transfer are not authorized.")
+def preflight_only(
+    root: Path,
+    output: Path,
+    revision: str,
+    *,
+    resume_from: Path | None = None,
+    verify_audio: bool = True,
+    require_origin_main: bool = True,
+) -> dict[str, Any]:
+    """Non-training preflight validation: NEVER invokes Phase 1.5 fitting or train-mil."""
+    runtime_info = check_runtime_authorization(CONFIG)
+    if revision:
+        check_source(revision, require_origin_main=require_origin_main)
+    subprocess.run([sys.executable, "-m", "pip", "check"], check=True)
+    root, output = root.resolve(), output.resolve()
+    if output == root or root in output.parents:
+        raise ValueError("Use an output directory outside the release.")
+    policies, cv = check_package()
+    output.mkdir(parents=True, exist_ok=True)
+    from audit_v210_phase4_readiness import audit
+
+    readiness_dir = output / "readiness"
+    readiness = audit(root, readiness_dir, verify_audio)
+    if not (
+        readiness["planned_audio_files"] > 0
+        and not readiness["development_audio_failures"]
+        and readiness["shared_non_development_audio_count"] == 0
+        and readiness.get("source_table_sha256")
+    ):
+        raise ValueError("Readiness audit failed.")
+    if verify_audio and not (
+        readiness.get("audio_plan_verified") is True
+        and readiness["development_audio_verified"] == readiness["planned_audio_files"]
+    ):
+        raise ValueError("Development audio verification failed.")
+    resource_error: str | None = None
+    try:
+        check_resources(readiness)
+    except ValueError as exc:
+        resource_error = str(exc)
+
+    resume_report: dict[str, Any] | None = None
+    if resume_from is not None:
+        resume_report = validate_resume_state(
+            resume_from,
+            revision=revision or git("rev-parse", "HEAD"),
+            policies=policies,
+            cv=cv,
+        )
+
+    summary = {
+        "mode": "preflight_only",
+        "training_started": False,
+        "shortcut_baselines_fitted": False,
+        "runtime_authorization": runtime_info,
+        "source_git_commit": revision or git("rev-parse", "HEAD"),
+        "code_fingerprint": get_training_code_fingerprint(),
+        "release_id": readiness["release_id"],
+        "dataset_manifest_sha256": readiness["manifest_sha256"],
+        "overlay_manifest_sha256": cv.overlay_manifest_sha256,
+        "policy_hashes": policies,
+        "baseline_sha256_normalized_lf": BASELINE_SHA,
+        "augmentation_sha256_normalized_lf": AUGMENTATION_SHA,
+        "audio_plan_verified": readiness["audio_plan_verified"],
+        "planned_audio_files": readiness["planned_audio_files"],
+        "development_audio_verified": readiness["development_audio_verified"],
+        "resource_check_passed": resource_error is None,
+        "resource_check_error": resource_error,
+        "resume_validation": resume_report,
+        "environment": readiness["environment"],
+        "resource_estimate": readiness["resource_estimate"],
+        "locked_test_access": False,
+    }
+    (output / "preflight_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf8")
+    return summary
+
+
+def execute(
+    root: Path,
+    output: Path,
+    revision: str,
+    *,
+    resume: bool = False,
+    resume_from: Path | None = None,
+) -> None:
+    runtime_info = check_runtime_authorization(CONFIG)
     check_source(revision)
     subprocess.run([sys.executable, "-m", "pip", "check"], check=True)
     root, output = root.resolve(), output.resolve()
-    if output == root or root in output.parents or output.exists():
-        raise ValueError("Use a new output directory outside the release.")
+    if output == root or root in output.parents:
+        raise ValueError("Use an output directory outside the release.")
     policies, cv = check_package()
-    output.mkdir(parents=True)
+
+    resume_source = resume_from.resolve() if resume_from is not None else (output if resume else None)
+    if resume_source is not None:
+        resume_state = validate_resume_state(resume_source, revision=revision, policies=policies, cv=cv)
+        _copy_resume_artifacts(resume_source, output)
+    else:
+        if output.exists():
+            raise ValueError("Use a new output directory outside the release (or pass --resume / --resume-from).")
+        output.mkdir(parents=True)
+        resume_state = None
+
     from audit_v210_phase4_readiness import audit
+
     readiness_dir = output / "readiness"
     readiness = audit(root, readiness_dir, True)
-    if not (readiness["environment"]["local_only"] is True
-            and readiness.get("audio_plan_verified") is True
-            and readiness["planned_audio_files"] > 0
-            and readiness["development_audio_verified"] == readiness["planned_audio_files"]
-            and readiness.get("source_table_sha256")
-            and not readiness["development_audio_failures"]
-            and readiness["shared_non_development_audio_count"] == 0):
+    if not (
+        readiness.get("audio_plan_verified") is True
+        and readiness["planned_audio_files"] > 0
+        and readiness["development_audio_verified"] == readiness["planned_audio_files"]
+        and readiness.get("source_table_sha256")
+        and not readiness["development_audio_failures"]
+        and readiness["shared_non_development_audio_count"] == 0
+    ):
         raise ValueError("Readiness audit failed.")
     check_resources(readiness)
-    (output / "execution_provenance.json").write_text(json.dumps({
-        "source_git_commit": revision, "code_fingerprint": get_training_code_fingerprint(),
-        "readiness_audit_sha256": digest(readiness_dir / "readiness_audit.json"),
-        "audio_plan_sha256": readiness["audio_plan_sha256"],
-        "audio_evidence_sha256": readiness["audio_evidence_sha256"],
-        "source_table_sha256": readiness["source_table_sha256"], "policy_hashes": policies,
-        "overlay_manifest_sha256": cv.overlay_manifest_sha256, "dataset_manifest_sha256": MANIFEST,
-        "baseline_sha256_normalized_lf": BASELINE_SHA, "augmentation_sha256_normalized_lf": AUGMENTATION_SHA,
-        "source_audio_transferred": False, "locked_test_access": False,
-    }, indent=2), encoding="utf8")
+
+    if resume_state is None:
+        (output / "execution_provenance.json").write_text(
+            json.dumps(
+                {
+                    "source_git_commit": revision,
+                    "code_fingerprint": get_training_code_fingerprint(),
+                    "readiness_audit_sha256": digest(readiness_dir / "readiness_audit.json"),
+                    "audio_plan_sha256": readiness["audio_plan_sha256"],
+                    "audio_evidence_sha256": readiness["audio_evidence_sha256"],
+                    "source_table_sha256": readiness["source_table_sha256"],
+                    "policy_hashes": policies,
+                    "overlay_manifest_sha256": cv.overlay_manifest_sha256,
+                    "dataset_manifest_sha256": MANIFEST,
+                    "baseline_sha256_normalized_lf": BASELINE_SHA,
+                    "augmentation_sha256_normalized_lf": AUGMENTATION_SHA,
+                    "runtime": runtime_info["runtime"],
+                    "source_audio_transferred": runtime_info["source_audio_transferred"],
+                    "locked_test_access": False,
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf8",
+        )
+
     phase = output / "phase_1_5/data_adequacy"
-    evidence = {"source_table_sha256": readiness["source_table_sha256"], "manifest_hashes": {
-        **readiness["source_table_sha256"],
-        "development_audio_plan": readiness["audio_plan_sha256"],
-        "development_audio_sha256": readiness["audio_evidence_sha256"],
-        "readiness_audit": digest(readiness_dir / "readiness_audit.json"),
-        "config/augmentation.yaml": digest(AUGMENTATION),
-    }}
-    invoke_cli(["phase-1-5-audit", "--release-root", root, "--policy-dir", CONFIG,
-                "--overlay-dir", OVERLAY, "--output-dir", phase, "--run-shortcut-baselines",
-                "--bootstrap-replicates", "1000"], evidence=evidence)
+    evidence = {
+        "source_table_sha256": readiness["source_table_sha256"],
+        "manifest_hashes": {
+            **readiness["source_table_sha256"],
+            "development_audio_plan": readiness["audio_plan_sha256"],
+            "development_audio_sha256": readiness["audio_evidence_sha256"],
+            "readiness_audit": digest(readiness_dir / "readiness_audit.json"),
+            "config/augmentation.yaml": digest(AUGMENTATION),
+        },
+    }
     report = phase / "phase_1_5_data_adequacy.json"
-    data = verify_phase_1_5_readiness(report, MANIFEST, policies, cv,
-                                      expected_overlay_manifest_sha256=cv.overlay_manifest_sha256,
-                                      expected_grouping_overlay_version="2.1.0")
-    if not (data.get("phase_4_ready") is True and data.get("training_authorized") is True
-            and not data.get("within_xc_support_failures") and not data.get("support_failures")):
+    if resume_state is None:
+        invoke_cli(
+            [
+                "phase-1-5-audit",
+                "--release-root", root,
+                "--policy-dir", CONFIG,
+                "--overlay-dir", OVERLAY,
+                "--output-dir", phase,
+                "--run-shortcut-baselines",
+                "--bootstrap-replicates", "1000",
+            ],
+            evidence=evidence,
+        )
+    data = verify_phase_1_5_readiness(
+        report,
+        MANIFEST,
+        policies,
+        cv,
+        expected_overlay_manifest_sha256=cv.overlay_manifest_sha256,
+        expected_grouping_overlay_version="2.1.0",
+    )
+    if not (
+        data.get("phase_4_ready") is True
+        and data.get("training_authorized") is True
+        and not data.get("within_xc_support_failures")
+        and not data.get("support_failures")
+    ):
         raise ValueError("Fresh Phase 1.5 did not authorize readiness.")
     verified_audio = recheck_development_audio(root, readiness_dir, readiness)
-    (output / "pretraining_audio_recheck.json").write_text(json.dumps(verified_audio, sort_keys=True, indent=2), encoding="utf8")
+    (output / "pretraining_audio_recheck.json").write_text(
+        json.dumps(verified_audio, sort_keys=True, indent=2) + "\n", encoding="utf8"
+    )
     evidence["manifest_hashes"]["pretraining_audio_recheck"] = digest(output / "pretraining_audio_recheck.json")
-    invoke_cli(["train-mil", "--release-root", root, "--policy-dir", CONFIG, "--overlay-dir", OVERLAY,
-                "--phase-1-5-report", report, "--config", "configs/training/baseline_mil.yaml",
-                "--baseline-suite", phase.parent / "shortcut_baselines/within_xc_shortcut_suite.json",
-                "--output-dir", output / "phase_4/crnn_mil"], evidence=evidence, verified_audio=verified_audio)
+    train_args = [
+        "train-mil",
+        "--release-root", root,
+        "--policy-dir", CONFIG,
+        "--overlay-dir", OVERLAY,
+        "--phase-1-5-report", report,
+        "--config", str(BASELINE),
+        "--baseline-suite", phase.parent / "shortcut_baselines/within_xc_shortcut_suite.json",
+        "--output-dir", output / "phase_4/crnn_mil",
+    ]
+    if resume_state is not None:
+        train_args.append("--resume")
+    invoke_cli(train_args, evidence=evidence, verified_audio=verified_audio)
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--release-root", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--source-commit", required=True)
-    parser.add_argument("--execute", action="store_true", help="Run Phase 1.5 and Phase 4 after all gates pass")
+    parser.add_argument("--source-commit", default="")
+    parser.add_argument("--preflight-only", action="store_true", help="Run non-training readiness checks only.")
+    parser.add_argument("--skip-origin-check", action="store_true", help="For preflight-only checks without origin/main.")
+    parser.add_argument("--resume", action="store_true", help="Safely resume an existing output directory.")
+    parser.add_argument("--resume-from", type=Path, default=None, help="Safely resume from an exported checkpoint directory.")
+    parser.add_argument("--execute", action="store_true", help="Run Phase 1.5 and Phase 4 after all gates pass.")
     args = parser.parse_args()
+    if args.preflight_only and args.execute:
+        parser.error("Pass either --preflight-only or --execute, not both.")
+    if args.preflight_only:
+        summary = preflight_only(
+            args.release_root,
+            args.output_dir,
+            args.source_commit,
+            resume_from=args.resume_from,
+            verify_audio=True,
+            require_origin_main=not args.skip_origin_check,
+        )
+        print(json.dumps(summary, indent=2))
+        if not summary["resource_check_passed"]:
+            raise SystemExit(2)
+        return
     if not args.execute:
-        parser.error("Execution requires --execute. No training was started.")
-    execute(args.release_root, args.output_dir, args.source_commit)
+        parser.error("Execution requires --execute (or --preflight-only). No training was started.")
+    if not args.source_commit:
+        parser.error("--execute requires --source-commit <40-char-sha>.")
+    execute(
+        args.release_root,
+        args.output_dir,
+        args.source_commit,
+        resume=args.resume,
+        resume_from=args.resume_from,
+    )
 
 
 if __name__ == "__main__":

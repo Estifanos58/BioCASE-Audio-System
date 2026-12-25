@@ -644,8 +644,6 @@ class ExposurePolicy(BaseModel):
         issues: list[str] = self.metadata.unresolved_metadata("metadata")
         if self.allow_kaggle_private_audio_upload is None:
             issues.append("allow_kaggle_private_audio_upload is unset (verify license/terms before cloud upload)")
-        elif self.allow_kaggle_private_audio_upload:
-            issues.append("allow_kaggle_private_audio_upload=true is unsupported; private-audio upload is not implemented")
         if not self.required_cohorts or len(set(self.required_cohorts)) != len(self.required_cohorts):
             issues.append("required_cohorts must be a non-empty unique list")
         elif not set(self.required_cohorts).issubset(

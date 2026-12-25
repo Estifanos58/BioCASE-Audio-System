@@ -1,145 +1,182 @@
-# BioCASE Audio System — Dataset Preparation Pipeline (Stages 0–13)
+# BioCASE Audio System
 
-> **Current training governance:** The approved v2.1.0 configuration is in `configs/training/v2_1_0_xc_primary/`. Estifanos Kebede approved the configuration on 2026-12-23. Training remains unauthorized until a separate owner decision. The v2.0.0 and v1 decisions remain available for audit. See the [v2.1.0 promotion record](docs/biocase_v210_owner_promotion.md).
+Offline acoustic AI research for detecting crop-raiding birds in Ethiopian smallholder farms.
 
+> **Current Phase 4 Status:** **Ready for authorized Kaggle execution — training has NOT started.**  
+> No Phase 4 model weights, validation metrics, or locked-test results exist yet. The Phase 4 CRNN+MIL model is a **research model** and is **not** an ESP32-ready deployment model. Student-model training, distillation, quantization, and on-device deployment remain separate future work.
 
-Offline AI-Based Smart Pest Detection and Deterrence System for Ethiopian Smallholder Farms.
+---
 
-This repository implements the complete **Stages 0–13** (Pass A1 and Pass A2) BioCASE Dataset v1 Preparation Pipeline ([docs/BioCASE_Dataset_Preparation_Pipeline_Master_Plan_v1.4.md](docs/BioCASE_Dataset_Preparation_Pipeline_Master_Plan_v1.4.md) and [docs/MASTER_PLAN_v1.4.md](docs/MASTER_PLAN_v1.4.md)).
+## 1. Project Overview & Research Objective
 
-> **Strict Separation of Dataset Preparation & Model Development:** Pipeline execution stops cleanly at Stage 13 release validation. Training neural detectors, teacher/MIL models, or running ESP32 deployment benchmarking remain strictly downstream after Dataset v1 owner sign-off.
+BioCASE investigates offline, passive acoustic monitoring to detect crop-raiding bird species relevant to Ethiopian smallholder agriculture. The repository separates **dataset preparation** (`src/biocase_pipeline/`, Stages 0–13) from **downstream model training and evaluation** (`src/biocase_training/`), treating the frozen Dataset v1 release (`run_20261220T071549Z`, schema `1.4`) strictly read-only.
 
-## Implemented Stages
+## 2. Target Bird Species
 
-| Stage | Pass | Operation | Key Outputs (`../biocase_dataset_v1_r2`) |
-|---|---|---|---|
-| **0** | A1 | Run initialization, root validation, disk check, versioned config snapshot | `run_metadata.json`, `config_snapshot.yaml`, `config_history/`, `registered_roots.parquet`, `stage_status.json` |
-| **1** | A1 | Recursive inventory, SHA-256 `content_id`, relocation-independent `instance_id` | `facts/files.parquet`, `facts/folder_taxonomy.parquet`, `facts/file_hashes.parquet`, `reports/inventory_report.md` |
-| **2** | A1 | Streaming FFmpeg decode, per-channel signal health, stereo diagnostics, 16 kHz `soxr` VHQ dup hash | `facts/decode_results.parquet`, `facts/audio_measurements.parquet`, `facts/signal_health.parquet`, `facts/stereo_diagnostics.parquet`, `facts/duplicate_analysis_manifest.parquet`, `reports/decode_report.md` |
-| **3** | A1 | Provenance resolution, embedded tags, sidecars, external manifest, license & `rwtrain`/`rwtest` candidate tokens | `facts/source_metadata.parquet`, `facts/source_recordings.parquet`, `facts/license_attribution.parquet`, `facts/unresolved_provenance.parquet`, `reports/provenance_coverage_report.md` |
-| **4** | A1 | Staged duplicate detection (exact byte/PCM, verified ID, spectral-peak constellation + aligned correlation), planted control check, session clustering | `facts/duplicate_exact.parquet`, `facts/duplicate_candidates.parquet`, `facts/group_links.parquet`, `facts/hard_groups.parquet`, `facts/session_clusters.parquet`, `facts/soft_group_attributes.parquet`, `reports/duplicate_validation_report.md` |
-| **5a** | A1 | Deterministic pre-model labels (`{1, 0, unknown}`, co-occurrence `also_species`, folder/source conflicts, ESC-50 `1,6,9` vs generic `14 chirping_birds` unknown) | `facts/label_evidence.parquet`, `facts/canonical_label_map.parquet`, `policy/target_labels.parquet`, `policy/training_label_contract.yaml`, `policy/review_items.parquet`, `reports/label_contract_report.md` |
-| **6** | A1 | Indivisible `split_group_id` union over hard/session groups, component guard, strict owner-approval + `development_fold_count` freeze gate & stratified splits | `policy/split_groups.parquet`, `policy/split_assignments.parquet`, `facts/cross_split_candidates.parquet`, `reports/pre_freeze_exclusion_impact.md`, `reports/split_freeze_decision.md`, `reports/grouping_feasibility_report.md` |
-| **7** | A2 | Direct original-decode 32 kHz & 16 kHz mono signed int16 WAV generation with consistent ~0.91 Nyquist passband filter & synthetic resampler check | `canonical_audio/32k/*.wav`, `canonical_audio/16k/*.wav`, `facts/canonical_audio_manifest.parquet`, `reports/resampler_validation.md` |
-| **5b** | A2 | Post-freeze learned-model evidence: BirdNET v2.4.0 (`48 kHz`, `3.0s`) + optional Rwandan FarmMonitoring v9 (`32 kHz`, `1.5s`) cross-model concordance | `facts/model_evidence.parquet`, `facts/model_screen_summary.parquet`, `facts/model_concordance.parquet`, `facts/target_contamination_candidates.parquet`, `reports/post_evidence_exclusion_impact.md` |
-| **8** | A2 | Non-learned bandpass (1–8 kHz, 25 ms / 10 ms) activity & 20th-percentile noise-floor coverage strata (`secondary_reporting_strata_only`) | `facts/activity_intervals.parquet`, `facts/activity_summary.parquet`, `reports/coverage_report.md` |
-| **9** | A2 | Clean negative stratification (`environment_clean`, `other_bird_clean`, `cross_target_weak_negative_clean`, `quarantined_contaminated`), hard-group deduplicated hours | `policy/negative_strata.parquet`, `reports/negative_duration_budget.md`, `reports/negative_eligibility_report.md` |
-| **10** | A2 | No-padding window eligibility (`1.0, 1.5, 2.0, 3.0 s` + `5.0 s` teacher), fixed-hop index, verified `window_target_labels` + traceable `silver_window_labels` | `policy/window_eligibility.parquet`, `policy/evaluation_window_index.parquet`, `policy/window_target_labels.parquet`, `policy/silver_window_labels.parquet`, `reports/window_coverage_report.md` |
-| **11** | A2 | Source-confounding shortcut diagnostics (`tech_metadata`, `expanded_metadata`, non-learned low-activity LTAS probes, `GroupKFold`, held-out source) | `facts/shortcut_features.parquet`, `facts/shortcut_probe_results.parquet`, `reports/source_confounding_report.md` |
-| **12** | A2 | Split-aware augmentation recipe (`train` permitted only, class-independent transforms, seed/purity policy) & source pool manifest | `policy/augmentation_config.yaml`, `derived/augmentation_pool_manifest.parquet`, `reports/augmentation_policy.md` |
-| **13** | A2 | Structural release validation (PK/FK, source SHA-256 immutability, zero leakage, contract gates) & checksummed release bundle | `release/dataset_card.md`, `release/limitations_and_claims.md`, `release/final_audit_report.md`, `release/release_validation.json`, `release/release_manifest.json`, `release/checksums.sha256`, `release/dataset_v1_schema.md` |
+The approved v2.1.0 Phase 4 experiment targets three species with multi-label outputs:
 
-## Configuration & Methodological Guarantees
+| Target ID | Common Name |
+|---|---|
+| `red_billed_quelea` | Red-billed Quelea (*Quelea quelea*) |
+| `village_weaver` | Village Weaver (*Ploceus cucullatus*) |
+| `common_bulbul` | Common Bulbul (*Pycnonotus barbatus*) |
 
-Active configuration: `configs/dataset_v1.yaml`
-- **Primary input root:** `./dataset` (never modified; historical `report/_dataset_audit/` retains prior snapshot path unmodified)
-- **Output root:** `../biocase_dataset_v1_r2`
-- **External manifests (optional):** `paths.external_provenance_manifest` (Stage 3 source metadata), `paths.localized_annotations_manifest` (Stage 10 independent human interval annotations)
-- **Three-state label contract (`{1, 0, unknown}`):**
-  - Unknown (and generic ESC-50 `14 chirping_birds`) is never converted into `0`.
-  - Recording-level positives (`bag_state == "1"`) NEVER automatically propagate to `window_state == "1"` (`window_state` stays `"unknown"` unless `paths.localized_annotations_manifest` independently localizes that interval).
-  - Weak negatives default to `loss_mask = 0`, `label_weight = null`, `weight_policy = "unset_downstream"`.
-  - Optional Layer 4 `policy/silver_window_labels.parquet` strictly separates model-localized training candidates (`is_verified_ground_truth=false`, `may_use_for_natural_window_eval=false`, `silver_loss_mask=0` outside permitted `train` unpadded student windows and blocked/restricted on `unknown_exposure` or `possible_public_training_archive_overlap`) from ground truth, never turns non-detections or padded clips into negatives/positives, and never turns unlocalized weak-negative recording labels (`bag_state == "0"`) into window-level `silver_state == "0"` (preserving `clean_weak_neg_eligible` separately).
-- **Stage 6 Freeze Gate:** Blocks unless `config_status == "owner_approved"`, `splits` fractions sum to `1.0`, `random_seed` and `development_fold_count >= 2` are explicitly configured, no `grouping_infeasible` component violations occur, and `formal_use_status == "permitted"` entries exist.
-- **BirdNET + Rwandan Dual-Evidence Extension (Stage 5b):** See [docs/dataset_v1_schema.md](docs/dataset_v1_schema.md#rwandan-model-methodological-extension). Rwandan FarmMonitoring predictions (`FarmMonitoring_2024_Cloned` v9) are disabled by default (`rwandan_model.enabled: false`), explicitly tag training/project exposure (`in_training_source_rwtrain`, `same_project_source_rwtest`), never act as ground truth, and never unilaterally quarantine clean negatives unless `rwandan_model.allow_contamination_exclusion: true`.
+## 3. Current System Architecture
 
-## Prerequisites (Windows)
-
-- Python 3.11+ (tested on Python 3.14.7)
-- FFmpeg & FFprobe on `PATH` (decoding & probing; resampling uses Python `soxr`)
-- `birdnet_analyzer` (v2.4.0) + TensorFlow Lite runtime (`tensorflow` / `tflite-runtime`) for Stage 5b
-
-## Installation (PowerShell)
-
-Base pipeline + tests:
-```powershell
-python -m pip install -e ".[dev]"
+```mermaid
+flowchart LR
+    A["Raw Audio Sources\n(private, read-only)"] --> B["Dataset Pipeline\nStages 0-13\n(biocase_pipeline)"]
+    B --> C["Frozen Dataset v1\nrun_20261220T071549Z\n(32 kHz mono WAV + Parquet)"]
+    C --> D["Grouping Overlay v2.1.0\n5-fold group-stratified"]
+    D --> E["Phase 4 Kaggle Runner\nPreflight + Audio Plan Verify"]
+    E --> F["Fresh Phase 1.5 &\n10 Shortcut Baselines"]
+    F --> G["CRNN + Mean MIL\n3 targets, 5 folds x 3 seeds"]
+    G --> H["Private Kaggle Outputs\nOOF, Checkpoints, Shortcut Gate"]
 ```
 
-Reproducible ML training environment (compatible major-version constraints; install CUDA-enabled PyTorch wheels separately for GPU hosts such as Kaggle):
-```powershell
-# CPU / local verification
-python -m pip install -e ".[ml,dev]"
+- **`src/biocase_pipeline/`**: Deterministic Stages 0–13 dataset preparation pipeline (inventory, decoding, provenance, duplicate/session clustering, three-state labeling, split freeze, canonical 32 kHz/16 kHz audio generation, model-evidence screening, activity/noise coverage, negative stratification, window indexing, shortcut diagnostics, augmentation manifest, and release validation).
+- **`src/biocase_training/`**: Modular training, evaluation, policy-gating, run-registry, and shortcut-baseline package.
+- **`configs/training/v2_1_0_xc_primary/`**: Active owner-approved v2.1.0 policies and Phase 4 Kaggle authorization.
+- **`releases/grouping_overlay_v2_1_0/`**: Immutable owner-approved 5-fold group-stratified overlay (`overlay_manifest.json` SHA-256 `add8588d...`).
+- **`scripts/run_v210_phase4_kaggle.py`** & **`notebooks/biocase_phase4_kaggle.ipynb`**: Canonical guarded Kaggle entry point for preflight validation, training execution, checkpoint export, and safe cross-session resume.
 
-# Optional Phase 5 pretrained-encoder dependencies (BirdNET+ / Perch v2)
-python -m pip install -e ".[encoders]"
+## 4. Dataset Organization & Provenance
 
-# Optional Phase 10 cross-machine shared locked-test lock backends (GCS / S3)
-python -m pip install -e ".[cloud-lock]"
+The frozen Dataset v1 release (`run_20261220T071549Z`, manifest SHA-256 `bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f`) contains:
 
-# Verify installed versions and hardware runtime
-python -m biocase_training runtime-info
-```
+- `canonical_audio/32k/` and `canonical_audio/16k/`: Canonical mono PCM WAV recordings.
+- `facts/`: File hashes, decode diagnostics, signal health, source metadata, duplicate/session groups, and model screening evidence.
+- `policy/`: Three-state target labels (`target_labels.parquet`), negative strata (`negative_strata.parquet`), split assignments (`split_assignments.parquet`), window eligibility, and `evaluation_window_index.parquet`.
+- `release/`: Checksummed `release_manifest.json`, validation report, dataset card, and schema documentation.
 
-## Running Tests
+Cohorts tracked by exposure policy: `xeno-canto` (primary within-cohort benchmark and sole authorized Phase 4 training supervision source), `rwtrain`/`rwtest` (Rwandan FarmMonitoring cross-source diagnostics), `esc50` (cross-source false-positive diagnostics), and `other_untagged`.
 
-```powershell
+**No source audio is committed to this repository.** Phase 4 reads only an owner-controlled, private, read-only Kaggle Dataset mount and never opens or evaluates locked-test audio.
+
+## 5. Labeling & Label Eligibility Rules
+
+Under `configs/training/v2_1_0_xc_primary/training_label_policy.yaml`:
+
+- **Three-state contract (`{1, 0, unknown}`)**: Unknown labels remain masked (`training_loss_mask = 0`) and are **never** converted into negatives.
+- **Positives**: Recording-level positives (`target_state == "1"`, `release_loss_mask == 1`) from approved origins (`folder_and_source_corroborated`, `folder_category`, `source_metadata`) without label conflicts.
+- **Negatives**: Must have `bag_state == "0"`, `clean_negative_eligible == true`, `contamination_screen_complete == true`, and belong to `environment_clean` or `other_bird_clean`.
+- **Cohort & role scope**: Only `xeno-canto` rows with `formal_use_status == "permitted"` in development roles (`train`, `validation`) supply Phase 4 training supervision. `locked_test` and `excluded` are forbidden.
+- **Disabled supervision**: Cross-target negatives, silver window labels, and human-localized window labels are all **disabled** (`false`).
+
+## 6. Audio Preprocessing
+
+- Canonical **32 kHz mono** PCM WAV audio (decoded from original sources in Stage 7).
+- **1.5-second** candidate windows indexed from `policy/evaluation_window_index.parquet` with **no padding**.
+- Minimum **2 eligible windows** (`fixed_window_count: 2`) required for bag inclusion.
+- Temporally stratified window sampling during training (recording- and epoch-specific seed); all eligible unpadded windows used during evaluation.
+- Training-only conservative augmentation (`configs/training/augmentation.yaml`): gain jitter (`[-6.0, +6.0]` dB), time shift (`±250 ms`), and SpecAugment (1 frequency mask ≤ 8 bins, 1 time mask ≤ 16 frames). Synthetic mixing is disabled.
+
+## 7. Feature Extraction
+
+Configured in `configs/training/baseline_mil.yaml`:
+
+- **Feature type**: `log_mel` (natural-log Mel power spectrogram)
+- **Sample rate**: 32,000 Hz
+- **FFT / window length**: 1024 samples
+- **Hop length**: 320 samples (10 ms)
+- **Mel bins**: 64 (`100 Hz` – `14,000 Hz`)
+
+## 8. CRNN / MIL Model Architecture
+
+- **Input**: Bags of 64-bin log-mel windows per recording.
+- **Backbone**: CRNN (`src/biocase_training/models/task_trained/models.py`) with three convolutional blocks (`base_channels: 32`) followed by a bidirectional GRU (`rnn_hidden: 128`) and dropout (`0.25`).
+- **Pooling**: **Mean MIL pooling** (`pooling_mode: "mean"`) with padded-window isolation in both train and eval modes. Alternative pooling modes are separate unexecuted future work.
+- **Output**: 3-target multi-label logits.
+- **Loss**: Masked multi-label binary cross-entropy (`masked_bce_with_logits_torch`), ignoring unknown/masked labels.
+
+## 9. Training & Evaluation Methodology
+
+- **Cross-validation**: Fixed 5-fold group-stratified overlay (`overlay_group_id`, `overlay_development_fold`, `releases/grouping_overlay_v2_1_0/`). Recording/recordist/session groups never cross fold boundaries.
+- **Seeds & schedule**: 3 fixed random seeds (`202604`, `202605`, `202606`), 30 epochs per fit (15 fold/seed fits total), `batch_size_bags: 16`, AdamW (`lr: 1e-3`, `weight_decay: 1e-4`), CosineAnnealingLR, fixed-epoch checkpoint selection (`outer_val_used_for_selection: false`).
+- **Primary metric**: Within-Xeno-canto macro Average Precision (`within_xc_macro_average_precision`) with **XC-only nested OOF thresholds** (`max_f1`). Pooled metrics are secondary diagnostics only.
+- **Shortcut gate**: Must beat the `within_xc_all_non_species_shortcuts` baseline suite by a paired cluster-bootstrap (`overlay_group_id`, 1000 replicates, 95% CI) lower bound above `0.02` macro-AP.
+- **Cross-source diagnostics**: Rwandan recall and ESC-50 false positives are reported separately at XC-only thresholds.
+
+## 10. Kaggle Execution Workflow
+
+The canonical entry point is [`notebooks/biocase_phase4_kaggle.ipynb`](notebooks/biocase_phase4_kaggle.ipynb), backed by [`scripts/run_v210_phase4_kaggle.py`](scripts/run_v210_phase4_kaggle.py) and [`scripts/run_v210_phase4.py`](scripts/run_v210_phase4.py).
+
+Notebook sections:
+1. Environment and hardware inspection
+2. Repository / source-code setup (pinned 40-char `main` commit SHA)
+3. Read-only dataset discovery under `/kaggle/input/` and manifest SHA-256 verification
+4. Configuration and owner authorization verification
+5. Compatible dependency installation (without overwriting Kaggle's CUDA/PyTorch stack)
+6. Resource and disk-space checks (enforces **10 GiB physical RAM minimum**, peak estimate + reserve, free disk, CUDA VRAM when GPU is available)
+7. Non-training Phase 4 preflight validation (`--preflight-only`)
+8. Guarded training execution (`RUN_TRAINING = False` by default)
+9. Private output and checkpoint archive export instructions
+
+## 11. Dataset Attachment & Setup Instructions
+
+1. Upload the approved BioCASE Dataset v1 release (`run_20261220T071549Z`) as a **private, owner-controlled Kaggle Dataset** (never public).
+2. Create a Kaggle Notebook from `notebooks/biocase_phase4_kaggle.ipynb`.
+3. Attach the private BioCASE Dataset in the notebook's Input pane (mounted read-only under `/kaggle/input/`).
+4. Enable a GPU accelerator (CUDA used automatically when available; CPU fallback is explicit) and verify at least **10 GiB physical RAM**.
+5. Set `SOURCE_COMMIT` to the exact 40-character merged `main` commit SHA.
+6. Run Sections 1–7 to verify preflight passes with zero training started.
+7. Only when ready to train, set `RUN_TRAINING = True` and run Section 8.
+
+## 12. Configuration & Reproducibility
+
+Every run binds and verifies:
+- Exact 40-character Git commit SHA (`HEAD` == `origin/main` for `--execute`) and training code fingerprint
+- Dataset release ID (`run_20261220T071549Z`) and `release_manifest.json` SHA-256
+- All five active policy hashes (`training_label_policy`, `development_cv_policy`, `selection_policy`, `shortcut_policy`, `exposure_policy`) and `training_authorization.yaml`
+- Grouping overlay v2.1.0 manifest SHA-256
+- LF-normalized SHA-256 of `configs/training/baseline_mil.yaml` and `configs/training/augmentation.yaml`
+- Fixed seeds, fold assignments, verified development audio plan, and pre-training audio recheck hashes
+
+See [docs/biocase_v210_phase4_authorization.md](docs/biocase_v210_phase4_authorization.md) and [docs/kaggle_execution.md](docs/kaggle_execution.md) for full governance and execution details.
+
+## 13. Output Artifacts & Checkpoint Handling
+
+All outputs are written under `/kaggle/working/biocase_v210_phase4/`:
+- `readiness/`: Aggregate label-eligibility counts, development audio plan, audio SHA-256 evidence, resource estimate, and `readiness_audit.json`.
+- `execution_provenance.json`: Exact commit, code fingerprint, policy/overlay/config hashes, and runtime attestation.
+- `phase_1_5/`: Fresh Phase 1.5 report and 10-baseline `within_xc_shortcut_suite.json`.
+- `phase_4/crnn_mil/`: Fold/seed checkpoints (`latest.json`, `best_model.pt`, SHA-256 sidecars), OOF predictions, evaluation metrics, shortcut comparison, and run manifests.
+- `biocase_v210_phase4_checkpoints.tar.gz`: Optional resumable private checkpoint archive for cross-session Kaggle resume.
+
+Safe resume (`--resume` / `--resume-from`) validates exact source commit, code fingerprint, dataset manifest, policy/overlay/config hashes, Phase 1.5 report, shortcut suite, and checkpoint SHA-256 digests before re-entering the guarded `train-mil` audio-plan loader.
+
+## 14. Current Limitations
+
+- Available Xeno-canto recordings are heterogeneous and weak-labeled at the recording level; exact window-level ground truth is unavailable for unlocalized recordings.
+- Pooled metrics can suffer from source confounding; within-Xeno-canto evaluation is primary, while external field generalization to Ethiopian smallholder farms is **not yet established**.
+- Locked-test audio remains strictly sealed and unevaluated.
+- Current host hardware (8.46 GiB RAM locally) is below the 10 GiB operational minimum, which motivates authorized Kaggle execution.
+
+## 15. Current Training Status
+
+| Phase | Status |
+|---|---|
+| Dataset v1 pipeline (Stages 0–13) | Complete (`run_20261220T071549Z`) |
+| Grouping overlay v2.1.0 & owner approval | Complete (`releases/grouping_overlay_v2_1_0/`) |
+| Phase 4 Kaggle authorization & preflight tooling | Complete & validated |
+| Fresh Phase 1.5 & 10 shortcut baselines (under active v2.1.0 Kaggle policy) | Pending authorized execution in Kaggle |
+| Phase 4 CRNN+MIL training (5 folds × 3 seeds × 30 epochs) | **Not started** |
+| Pretrained encoders / teacher selection / distillation / locked test | **Unauthorized / blocked** |
+
+## 16. Future Work
+
+Separate owner authorization is required before any of the following:
+- Cross-target negative experiments and pooling-mode ablations (`attention`, `max`, `top_k_mean`, `log_sum_exp`)
+- Silver-label or human-localized window supervision
+- Pretrained teacher benchmarking and selection (e.g., BirdNET+, Perch v2)
+- Teacher-student knowledge distillation and compact student architectures
+- Quantization / TFLite Micro export and ESP32 on-device latency/memory benchmarking
+- One-shot locked-test evaluation with shared persistent locking
+- Field validation on Ethiopian smallholder farm recordings
+
+## Local Development & Tests
+
+```bash
+python -m pip install -e ".[dev,ml]"
 python -m pytest -v
 ```
-
-## Execution Commands (PowerShell)
-
-Dry-run validation:
-```powershell
-python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --dry-run
-```
-
-Run Pass A1 pre-freeze stages (0, 1, 2, 3, 4, 5a — automatic default while `config_status != "owner_approved"`):
-```powershell
-python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --pass prefreeze --workers 4
-```
-
-Run full Pass A1 + Pass A2 (Stages 0–13, requires `config_status: "owner_approved"`):
-```powershell
-python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --pass all --workers 4
-```
-
-Run Kaggle offline fixed-model evidence caching profile (Stage 5b only against frozen manifests):
-```powershell
-python -m biocase_pipeline run --profile kaggle-evidence --config configs/dataset_v1.yaml
-```
-
-Run provisional research-only exploration (Stages `0–5a` + isolated `provisional/` splits/reports without forging `formal_use_status` or bypassing Stage 6 freeze):
-```powershell
-python -m biocase_pipeline run --profile provisional-research --config configs/dataset_v1.yaml --workers 6
-```
-
-Run a single stage (`0..13`, `5a`, `5b`), resume, or verify checksums/schemas:
-```powershell
-python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --stage 4
-python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --resume
-python -m biocase_pipeline run --profile local --config configs/dataset_v1.yaml --verify-only
-```
-
-## Downstream Model-Training Pipeline (`biocase_training`)
-
-Implemented as a **separate, modular package** under `src/biocase_training/` following [docs/Model_Training_Master_Plan.md](docs/Model_Training_Master_Plan.md) (v1.2). It treats the frozen Dataset v1 release (`../biocase_dataset_v1_r2`) strictly **read-only** and does not modify `src/biocase_pipeline/` (Stages `0–13`).
-
-- **Historical v1 owner-approved evidence-backed policies:** All 44 technical decisions and 15 formal approval fields are recorded in the five active policy files and [Owner_Decisions_Resolution_Report.md](Owner_Decisions_Resolution_Report.md) (approved by Estifanos Kebede on `2026-12-22`). `allow_kaggle_private_audio_upload: false` and `approved_pretrained_checkpoints: []` remain intentionally conservative; Phase 5 checkpoints are not required for Phase 4. Cross-target negatives, silver supervision, and human-localized window supervision remain disabled.
-- **Thin Kaggle orchestration notebooks:** `notebooks/kaggle/00_release_preflight.ipynb` through `07_final_evaluation.ipynb`.
-- **Read-only audit commands (executable before policy approval):**
-  ```powershell
-  python -m biocase_training runtime-info
-  python -m biocase_training preflight --release-root ../biocase_dataset_v1_r2 [--verify-audio]
-  python -m biocase_training build-manifests --release-root ../biocase_dataset_v1_r2
-  python -m biocase_training audit-policies --policy-dir configs/training/v2_1_0_xc_primary --release-root ../biocase_dataset_v1_r2
-  python -m biocase_training phase-1-5-audit --release-root ../biocase_dataset_v1_r2 --policy-dir configs/training/v2_1_0_xc_primary --run-shortcut-baselines
-  ```
-- **Gated executable commands (phase-specific fail-closed gates):** `train-mil`, `benchmark-encoders`, `select-teacher`, `generate-oof`, `train-student`, `export-student`, `eval-locked-test`.
-  - **Phase-specific gate dependencies:** `train-mil` (`phase_4_task_trained`) enforces every label, CV, shortcut, provenance, cross-split overlap, cloud-upload, and Phase 1.5 safeguard **without** requiring unrelated Phase 5 pretrained checkpoint SHA-256 digests. `benchmark-encoders` (`phase_5_pretrained_benchmark`) additionally requires a verified, approved checkpoint SHA-256 in `exposure_policy.yaml` and a model-level `pretrained_exposure_policy` (not `'not_applicable_task_trained'`). Phases 6, 7, 8, and 10 enforce their corresponding verified artifacts (`teacher_freeze.json`, `nested_oof_teacher_audit.json`, `distillation.yaml`, `FinalLockedTestPermit`, and pretrained allowlist when the selected model is pretrained).
-  - **Independent provenance, overlap & exposure policies:** `TrainingLabelPolicy` separates recording-source provenance (`unknown_provenance_policy`, evaluated on `source_site`, `source_dataset`, and optional `provenance_method` — **never** `label_origin`), cross-split recording/session overlap (`cross_split_overlap_policy`, evaluated on `possible_overlap_cross_split` with mandatory sensitivity reporting), and pretrained-model archive exposure (`pretrained_exposure_policy`, evaluated against the model/cohort exposure matrix keyed by `source_cohort`). Legacy conflated field `possible_overlap_exposure_policy` is rejected.
-  - **Phase 1.5 gate:** `train-mil`, `benchmark-encoders`, and `train-student` require an up-to-date passing `phase_1_5_data_adequacy.json` matching the live Dataset v1 manifest SHA-256, policy hashes, policy-filtered fold support (excluding `screen_incomplete`), and approved minimum group/hour fold thresholds. Phase 1.5 tracks `phase_4_ready` and `phase_5_pretrained_ready` separately.
-  - **Exact OOF timestamps, window-level logits, leakage-free checkpointing & provenance:** CRNN (`forward_windows` / `forward_window_logits`), DS-CNN, and embedding MIL heads emit genuine per-window logits with padded-window isolation in both train and eval modes (no BatchNorm/gradient pollution; no silent broadcast fallback; Phase 7 rejects models without window outputs). Outer held-out folds are **never** used for checkpoint selection or early stopping (`checkpoint_selection_mode="fixed_epoch"` default or `"inner_group_val"` drawn strictly from the training fold). Threshold-based metrics use nested out-of-fold threshold selection (`threshold_eval_mode="nested_out_of_fold"`), and multi-seed runs (`run_multi_seed_mil_cv`) execute and aggregate seeds honestly. `train-mil` and `train-student` persist `preprocessing_config.json` matching checkpoint metadata for Phase 10 verification. Phases `0`, `1`, `1.5`, `4`, `5`, `6`, `7`, `8`, `9` (`--mode host-proxy`), and `10` write checksummed `RunManifest` entries under `registry/` with strict required-artifact hashing and no placeholder dataset IDs; Phase 6 requires valid, matching Dataset v1 provenance on every candidate summary, and Phase 9 requires `--release-root` matching checkpoint provenance.
-  - **Label-policy enforcement & YAML configuration honoring:** `TrainingLabelPolicy` strictly requires `allowed_formal_use_statuses == ["permitted"]`, enforces `incomplete_screen_policy`, `cross_split_overlap_policy`, `pretrained_exposure_policy`, `unknown_provenance_policy`, and fold-train-only `balancing_strategy` (`none` | `inverse_frequency`), validates all policies against the live Dataset v1 release ID and schema version, and explicitly rejects enabled `allow_silver_window_loss`, `allow_human_localized_window_loss`, or `allow_cross_target_negatives`. `train-mil`, `train-student`, and `export-student` honor YAML settings (explicit CLI flags override YAML). Training-only augmentation (`augmentation.yaml`) wires both conservative waveform transforms (gain/time-shift when raw waveforms are loaded) and SpecAugment, while keeping `synthetic_mixing_enabled=true` fail-closed.
-  - **Local encoder loaders & label policy:** `benchmark-encoders` loads verified local BirdNET+ V3.0.1 (`.tflite`) and Perch v2 (TF SavedModel) backends with SHA-256, license, taxonomy, and output-shape checks, enforces `exposure_policy.approved_pretrained_checkpoints`, evaluates `pretrained_exposure_policy` against the model's `cohort_exposure` matrix, and keys feature/embedding/native caches by exact window IDs and timestamps; **not yet available/executed locally:** official pretrained checkpoints and GPU runs.
-  - **Verified nested distillation inputs:** `train-student` requires a frozen Phase 6 `teacher_freeze.json` matching the active release and `selection_policy.yaml`, plus **nested** outer/inner teacher OOF predictions (`generate-oof --nested`, `nested_oof_teacher_audit.json`) so outer held-out fold data never leaks into teacher soft targets. Distillation uses Hinton-style temperature softening on both student logits and teacher probabilities (converted from `T=1` probs), applies per-target student label masks so unknown targets are never distilled, and enforces `min_coverage_fraction`. Baseline shortcut comparisons validate provenance, uniqueness, finiteness, and 100% OOF coverage (no silent inner join).
-  - **Implementation status — Phase 9 export:** `export-student --release-root <dir> --mode host-proxy` (implemented) verifies checkpoint provenance against `--release-root` and runs a host-side PyTorch dynamic INT8 Linear drift check explicitly flagged `esp32_deployable: false`. **Not implemented / blocked:** `export-student --release-root <dir> --mode esp32` (default) gates real ESP32-compatible TFLite Micro INT8 export behind target board specs, calibration audio, `ai_edge_torch` (or `onnx` + `onnx2tf`), and on-board latency/arena profiling.
-  - **One-shot locked test with shared persistent lock:** `eval-locked-test` enforces strict sequencing: (1) validates permit hashes, approved policies against `--release-root`, computed `--preprocessing-config` fingerprint, exact 3 target thresholds in `(0, 1)`, shared-lock configuration, and checkpoint-bound predictions *without* reading locked-test labels; (2) atomically acquires the shared persistent lock (`--shared-lock-uri` / `BIOCASE_SHARED_LOCK_URI`: `gs://` via `if_generation_match=0`, `s3://` via `IfNoneMatch="*"`, or `file://` shared mount) **before** acquiring the local release-level lock at `~/.biocase_locks/locked_test_executed_<sha>.json`; (3) only *after* lock acquisition runs direct checkpoint inference (when configured), reads locked-test labels and applies `derive_training_masks(..., allow_locked_test_eval=True)`, rejects foreign IDs, and enforces exact 1:1 coverage; (4) evaluates and persists results plus dropped/masked counts. Any failure after lock acquisition permanently leaves locks occupied (`status="failed_after_access"`). On ephemeral Kaggle runtimes, missing shared lock fails closed by default (`--allow-local-only-lock` overrides only on non-shared hosts); configured shared lock failures never silently fall back to host-local locking.
-  - **Checkpoint and policy binding:** Locked-test inference requires the complete approved policy directory and validates checkpoint release ID, release-manifest SHA-256, schema version, architecture/model configuration, preprocessing fingerprint and checkpoint digest before inference. Policy models reject unknown fields and enforce the supported three-target Dataset v1 label/join contract; caller-provided hashes are not accepted as provenance without matching artifact verification.
-  - **Phase 6/7 provenance:** Teacher selection binds candidate summaries, checkpoints, baseline OOF rows and policy hashes to the active Dataset v1 release. Nested OOF generation requires the frozen Phase 6 selected teacher; its audit derives exact outer/inner fit and prediction groups from Stage 6 assignments and rejects missing, extra, duplicate, group-leaking or hash-inconsistent records.
-  - **Distillation configuration:** `distillation.yaml: enabled: false` blocks KD execution. Enabled runs validate alignment/coverage and OOF restrictions and record the effective configuration in their run manifest; direct-supervision student training remains separate.
-- **Supported acoustic features (`src/biocase_training/audio/features.py`):** `log_mel` (natural-log Mel power), `log_mel_db` (`10*log10` Mel power), and `ei_mfe` (Edge-Impulse-style pre-emphasized magnitude Mel filterbank energy clipped & normalized in dB).
-- **Model-training tests (PyTorch-optional tests skip cleanly when `torch` is absent):**
-  ```powershell
-  python -m pytest tests/training -v
-  ```

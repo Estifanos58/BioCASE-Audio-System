@@ -4,7 +4,10 @@ from __future__ import annotations
 import argparse
 import importlib.metadata
 import json
+import os
+import platform
 import shutil
+import sys
 from pathlib import Path
 
 import pandas as pd
@@ -24,16 +27,32 @@ CONFIG = Path("configs/training/v2_1_0_xc_primary")
 OVERLAY = Path("releases/grouping_overlay_v2_1_0")
 
 
+def is_kaggle_runtime() -> bool:
+    return bool(os.environ.get("KAGGLE_KERNEL_RUN_TYPE") or Path("/kaggle/working").is_dir())
+
+
 def environment(output):
     import torch
     packages = {}
-    for name in ("torch", "numpy", "pandas", "scikit-learn", "librosa", "pyarrow"):
+    for name in (
+        "torch", "numpy", "pandas", "scikit-learn", "librosa", "pyarrow",
+        "soundfile", "soxr", "PyYAML", "psutil", "pydantic", "scipy",
+    ):
         try:
             packages[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
             packages[name] = None
+    kaggle = is_kaggle_runtime()
     return {
-        "local_only": True, "cuda_available": torch.cuda.is_available(),
+        "runtime": "kaggle" if kaggle else "local",
+        "is_kaggle": kaggle,
+        "local_only": not kaggle,
+        "python_version": sys.version.split()[0],
+        "platform": platform.platform(),
+        "cpu_count_logical": os.cpu_count(),
+        "cpu_count_physical": psutil.cpu_count(logical=False),
+        "torch_version": torch.__version__,
+        "cuda_available": torch.cuda.is_available(),
         "cuda_version": torch.version.cuda,
         "gpu": [{"name": torch.cuda.get_device_name(i),
                  "memory_bytes": torch.cuda.get_device_properties(i).total_memory,
@@ -180,7 +199,7 @@ def audit(root: Path, output: Path, verify_audio: bool) -> dict:
         "resource_estimate": resources,
         "audio_plan_by_cohort": pd.Series([r["source_cohort"] for r in plan], dtype="object").value_counts().to_dict(),
         "locked_test_audio_opened": False, "locked_test_label_rows_requested": False,
-        "source_audio_transferred": False, "training_started": False,
+        "source_audio_transferred": is_kaggle_runtime(), "training_started": False,
         "environment": environment(output),
     }
     (output / "readiness_audit.json").write_text(json.dumps(report, indent=2), encoding="utf8")

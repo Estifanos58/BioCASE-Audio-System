@@ -44,11 +44,15 @@ def test_promoted_lineage_and_hashes():
 
 def test_promoted_evidence_and_training_block():
     inv = read(REPORT / "package_inventory.json")
+    pol_inv = read(REPORT / "policy_inventory.json")
     core = {k: v for k, v in inv["policy_hashes"].items() if k != "cross_target_experiment_policy"}
+    historical_core = dict(core)
+    assert inv["historical_exposure_policy_sha256"] == pol_inv["historical_exposure_policy_sha256"]
+    historical_core["exposure_policy"] = inv["historical_exposure_policy_sha256"]
     audit = read(REPORT / "data_adequacy/phase_1_5_data_adequacy.json")
     assert audit["gate_status"] == "blocked_training_not_authorized"
     assert audit["phase_4_ready"] is False and audit["training_authorized"] is False
-    assert audit["policy_hashes"] == core
+    assert audit["policy_hashes"] == historical_core
     assert audit["training_code_fingerprint"] == "014561aa7ce06988"
     assert audit["validation_code_fingerprint"] == get_training_code_fingerprint()
     assert audit["overlay_manifest_sha256"] == sha256_file(OVERLAY / "overlay_manifest.json")
@@ -57,7 +61,7 @@ def test_promoted_evidence_and_training_block():
     assert sha256_file(suite) == audit["shortcut_suite_manifest_sha256"]
     assert len(load_suite(suite, {"dataset_release_id": inv["dataset_release_id"],
         "dataset_manifest_sha256": inv["dataset_manifest_sha256"], "dataset_schema_version": "1.4",
-        "policy_versions_and_hashes": core, "grouping_overlay_version": "2.1.0",
+        "policy_versions_and_hashes": historical_core, "grouping_overlay_version": "2.1.0",
         "overlay_manifest_sha256": inv["overlay_manifest_sha256"]})) == 10
     assert verify_all_training_gates(CONFIG, phase="phase_4_task_trained") == core
     for phase in ("phase_5_pretrained_benchmark", "phase_6_teacher_selection",
