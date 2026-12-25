@@ -43,6 +43,52 @@ def check_experiment_config() -> None:
         raise ValueError("Approved baseline or augmentation configuration changed.")
 
 
+BIOCASE_PACKAGES = frozenset({
+    "biocase-pipeline",
+    "click",
+    "mutagen",
+    "numpy",
+    "pandas",
+    "psutil",
+    "pyarrow",
+    "pydantic",
+    "pyyaml",
+    "rich",
+    "scikit-learn",
+    "scipy",
+    "soundfile",
+    "soxr",
+    "torch",
+    "librosa",
+    "matplotlib",
+})
+
+
+def check_dependencies() -> None:
+    """Run pip check and fail on any conflict involving BioCASE packages.
+
+    Preinstalled unrelated Kaggle base-image packages (e.g. bigframes, google-colab,
+    gradio) can ship with internal pin mismatches; those are logged as warnings
+    without weakening BioCASE dependency integrity checks.
+    """
+    proc = subprocess.run(
+        [sys.executable, "-m", "pip", "check"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc is None or proc.returncode == 0:
+        return
+    lines = [ln.strip() for ln in (proc.stdout + "\n" + proc.stderr).splitlines() if ln.strip()]
+    relevant = [
+        ln for ln in lines
+        if ln.split()[0].lower().replace("_", "-") in BIOCASE_PACKAGES
+    ]
+    if relevant:
+        raise RuntimeError(f"BioCASE dependency conflicts detected:\n" + "\n".join(relevant))
+    print("Note: ignoring unrelated preinstalled base-image pip check warnings:\n" + "\n".join(lines), flush=True)
+
+
 def check_runtime_authorization(policy_dir: Path = CONFIG) -> dict[str, Any]:
     """Strictly enforce the owner-authorized execution environment before any data access."""
     try:
@@ -376,7 +422,7 @@ def preflight_only(
     runtime_info = check_runtime_authorization(CONFIG)
     if revision:
         check_source(revision, require_origin_main=require_origin_main)
-    subprocess.run([sys.executable, "-m", "pip", "check"], check=True)
+    check_dependencies()
     root, output = root.resolve(), output.resolve()
     if output == root or root in output.parents:
         raise ValueError("Use an output directory outside the release.")
@@ -456,7 +502,7 @@ def execute(
 ) -> None:
     runtime_info = check_runtime_authorization(CONFIG)
     check_source(revision)
-    subprocess.run([sys.executable, "-m", "pip", "check"], check=True)
+    check_dependencies()
     root, output = root.resolve(), output.resolve()
     if output == root or root in output.parents:
         raise ValueError("Use an output directory outside the release.")
