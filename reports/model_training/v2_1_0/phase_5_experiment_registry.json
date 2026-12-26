@@ -1,0 +1,115 @@
+{
+  "registry_version": "1.0.0",
+  "created_date": "2026-12-26",
+  "baseline_experiment_id": "baseline_mil_v1",
+  "baseline_source_commit": "1076583cba82450940e14ac78fd0bcc982469629",
+  "baseline_finalization_merge_commit": "9aef826849ead0351911b09d46a85687b5f941eb",
+  "dataset_release_id": "run_20261220T071549Z",
+  "dataset_manifest_sha256": "bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f",
+  "grouping_overlay_sha256": "add8588d1142503e429c7b22db07e481b9da0a711c5596b10eaede42e7f0c7d8",
+  "primary_objective": {
+    "target_metric": "within_xc_macro_f1",
+    "target_threshold": 0.9,
+    "external_benchmark_note": "External ~0.89 benchmark from another method/project; not inspected or recovered.",
+    "co_primary_ranking_metric": "within_xc_macro_average_precision",
+    "require_per_species_disclosure": true,
+    "precision_requirement": "FP32_unquantized_only",
+    "locked_test_access": false
+  },
+  "baseline_metrics": {
+    "within_xc_macro_f1": 0.69057,
+    "within_xc_micro_f1_binary_rows": 0.88034,
+    "within_xc_pos_weighted_f1": 0.7409,
+    "within_xc_macro_ap": 0.70364,
+    "within_xc_macro_roc_auc": 0.89919,
+    "per_species_f1": {
+      "red_billed_quelea": 0.55172,
+      "village_weaver": 0.76221,
+      "common_bulbul": 0.75779
+    },
+    "rw_recall_at_xc_thr": {
+      "red_billed_quelea": 0.43346,
+      "village_weaver": 0.88177,
+      "common_bulbul": 0.78282
+    },
+    "esc50_fp_per_hour": {
+      "red_billed_quelea": 198.8747,
+      "village_weaver": 275.2941,
+      "common_bulbul": 379.335
+    }
+  },
+  "experiments": [
+    {
+      "experiment_id": "EXP-01_mil_pooling_ablation",
+      "status": "planned_requires_policy_update_or_ablation_auth",
+      "requires_owner_authorization": true,
+      "authorization_reason": "Current training_authorization.yaml pins baseline_mil.yaml SHA-256 and pooling_mode=mean.",
+      "track": "task_trained_architecture",
+      "hypothesis": "Gated attention / top-k mean / log-sum-exp pooling outperforms mean pooling on weak recording-level labels by focusing on vocalization windows rather than silent/background frames.",
+      "proposed_change": "Single-factor ablation of pooling_mode in {attention, top_k_mean, log_sum_exp, max} keeping CRNN backbone, features, 5 folds, 3 seeds, and xeno_canto_only fixed.",
+      "target_weakness": "weak_label_dilution_and_long_xc_recordings",
+      "risks": "Higher variance or overfitting on 41 Quelea positives; attention collapse.",
+      "acceptance_criteria": "Beat baseline Macro-F1 (0.69057) and Macro-AP (0.70364) with no fold collapse and consistent 3-seed improvement."
+    },
+    {
+      "experiment_id": "EXP-02_imbalance_loss_and_calibration",
+      "status": "planned_requires_policy_update",
+      "requires_owner_authorization": true,
+      "authorization_reason": "Current training_label_policy.yaml pins per_target_loss_weights=1.0 and balancing_strategy=none.",
+      "track": "loss_and_sampling",
+      "hypothesis": "Class-balanced pos_weight / focal masked BCE and temperature scaling improve Red-billed Quelea precision-recall tradeoff (41+ vs 548-) and probability calibration.",
+      "proposed_change": "Controlled ablation of pos_weight / focal gamma (1.5, 2.0) and post-hoc nested OOF Platt/temperature calibration.",
+      "target_weakness": "red_billed_quelea_scarcity_and_calibration",
+      "risks": "Excessive false positives on background audio if pos_weight is too aggressive.",
+      "acceptance_criteria": "Improve Quelea F1 (>0.552) and AP (>0.484) without degrading Bulbul/Weaver F1 or increasing ESC-50 FPR."
+    },
+    {
+      "experiment_id": "EXP-03_feature_and_backbone_upgrade",
+      "status": "planned_requires_policy_update",
+      "requires_owner_authorization": true,
+      "authorization_reason": "Changes approved preprocessing_config / model_config hashes.",
+      "track": "features_and_architecture",
+      "hypothesis": "Higher-resolution log-mel (128 mels + PCEN or delta features) and a stronger regularized ResNet-CRNN backbone capture fine harmonic cues separating weaver/quelea/bulbul vocalizations.",
+      "proposed_change": "Controlled ablation: (a) 128-mel log-mel, (b) log-mel + delta/delta-delta, (c) deeper residual CNN + BiGRU + SpecAugment/Mixup.",
+      "target_weakness": "representation_bottleneck_and_species_confusion",
+      "risks": "Overfitting on small XC sample count without strong regularization.",
+      "acceptance_criteria": "Significant paired cluster-bootstrap Macro-AP/F1 gain over EXP-01/EXP-02 best."
+    },
+    {
+      "experiment_id": "EXP-04_esc50_hard_negative_policy",
+      "status": "blocked_pending_owner_policy_approval",
+      "requires_owner_authorization": true,
+      "authorization_reason": "Current training_cohort_scope=xeno_canto_only excludes ESC-50 from training.",
+      "track": "background_rejection",
+      "hypothesis": "Including a strictly disjoint ESC-50 training split (grouped by esc50_freesound_id / esc50_fold) as clean non-bird negatives will drastically reduce mechanical/impulsive false positives (currently 199-379 FP/hr).",
+      "proposed_change": "Versioned v2.2.0 cohort policy designating dedicated ESC-50 train folds for negative supervision while holding out untouched ESC-50 evaluation folds for unbiased background FPR/FP-per-hour reporting.",
+      "target_weakness": "esc50_impulsive_broadband_false_positives",
+      "risks": "Dataset leakage if grouped incorrectly; must split by esc50_freesound_id and preserve untouched eval folds.",
+      "acceptance_criteria": "Reduce ESC-50 FP/hr by >=50% on untouched held-out ESC-50 folds while maintaining or improving XC Macro-F1 and RW recall."
+    },
+    {
+      "experiment_id": "EXP-05_pretrained_bioacoustic_encoders",
+      "status": "blocked_pending_owner_policy_approval",
+      "requires_owner_authorization": true,
+      "authorization_reason": "Current training_authorization.yaml explicitly lists pretrained_benchmarking, pretrained_teacher_selection, and teacher_distillation as unauthorized_activities.",
+      "track": "transfer_learning_highest_expected_gain",
+      "hypothesis": "Pretrained bioacoustic encoders (BirdNET+ V3.0.1 / Google Perch v2 / Bird-MAE) already encode rich avian acoustics across millions of recordings and are the highest-leverage way to overcome Quelea's 41-positive-recording limit and reach Macro-F1 > 0.90.",
+      "proposed_change": "Benchmark approved pretrained encoder checkpoints in FP32 with strict exposure-matrix disclosure, then evaluate frozen-probe, LoRA/fine-tuned FP32 classifier, and/or OOF-safe distillation into a compact FP32 student.",
+      "target_weakness": "red_billed_quelea_scarcity_and_macro_f1_gap_to_0_90",
+      "risks": "Pretrained archive overlap with Xeno-canto (must disclose documented_overlap/possible_overlap per exposure_policy.yaml and verify on cross-source RW & held-out ESC-50).",
+      "acceptance_criteria": "Demonstrate Macro-F1 > 0.90 (or best valid score) on grouped CV with strong per-species F1, improved RW Quelea recall, and reduced ESC-50 FP/hr."
+    },
+    {
+      "experiment_id": "EXP-06_final_fp32_selection_and_export",
+      "status": "pending_prior_stages",
+      "requires_owner_authorization": true,
+      "authorization_reason": "Requires frozen winning candidate and separate owner sign-off for one-shot locked-test evaluation.",
+      "track": "final_delivery",
+      "hypothesis": "Freeze the winning development candidate architecture, preprocessing, thresholds, and provenance; export an unquantized FP32 checkpoint and run the single authorized locked-test evaluation.",
+      "proposed_change": "Package FP32 PyTorch weights, architecture, preprocessing, label map, thresholds, deterministic CPU/CUDA inference wrapper, and SHA-256 manifest.",
+      "target_weakness": "reproducible_deployment_delivery",
+      "risks": "Never access locked test before explicit owner sign-off.",
+      "acceptance_criteria": "Clean-environment FP32 load + inference verification + complete locked-test report."
+    }
+  ]
+}
