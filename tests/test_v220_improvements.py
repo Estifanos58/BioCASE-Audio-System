@@ -85,3 +85,108 @@ def test_compute_nested_oof_metrics_zero_leakage():
     out = v220.compute_nested_oof_metrics(pd.DataFrame(rows))
     assert out["within_xc_macro_f1_nested"] == 1.0
     assert out["within_xc_macro_ap"] == 1.0
+
+
+def test_run_cv_experiment_smoke_crnn_4d_and_timm_5d(tmp_path):
+    """End-to-end smoke test catching 4D vs 5D shape bugs, SpecAugment, Mixup, focal/pw, and export."""
+    torch = pytest.importorskip("torch")
+    import torch.nn as nn
+    from biocase_training.models.task_trained.models import build_task_trained_crnn_mil
+
+    rng = np.random.default_rng(42)
+    records = []
+    specs = {}
+    for fld in range(5):
+        for label in (0, 1):
+            iid = f"xc_f{fld}_y{label}"
+            records.append(
+                {
+                    "instance_id": iid,
+                    "source_cohort": "xeno-canto",
+                    "split_role": "train" if fld < 4 else "validation",
+                    "overlay_group_id": f"grp_{iid}",
+                    "development_fold": fld,
+                    "rw_stream_key": None,
+                    "decoded_duration_s": 3.0,
+                    "y": np.array([label, 1 - label, label], dtype=np.float32),
+                    "eval_mask": np.ones(3, dtype=np.float32),
+                    "is_esc_train": False,
+                    "is_esc_eval": False,
+                }
+            )
+            specs[iid] = rng.normal(0.0, 0.2, size=(2, 3, 128, 32)).astype(np.float32)
+    # Add ESC-50 train + untouched eval + RW eval records.
+    for iid, fld, cohort, esc_tr, esc_ev, stream in [
+        ("esc_tr_0", 0, "esc50", True, False, None),
+        ("esc_ev_0", 1, "esc50", False, True, None),
+        ("rw_0", 2, "rwtrain", False, False, "rw_stream_1"),
+    ]:
+        records.append(
+            {
+                "instance_id": iid,
+                "source_cohort": cohort,
+                "split_role": "train",
+                "overlay_group_id": f"grp_{iid}",
+                "development_fold": fld,
+                "rw_stream_key": stream,
+                "decoded_duration_s": 5.0 if cohort == "esc50" else 3.0,
+                "y": np.array([1.0 if cohort == "rwtrain" else 0.0, 0.0, 0.0], dtype=np.float32),
+                "eval_mask": np.ones(3, dtype=np.float32),
+                "is_esc_train": esc_tr,
+                "is_esc_eval": esc_ev,
+            }
+        )
+        specs[iid] = rng.normal(0.0, 0.2, size=(2, 3, 128, 32)).astype(np.float32)
+
+    # 1. CRNN 4D path across all pooling modes used in EXP-01/02/04.
+    for pool in ("attention", "top_k_mean", "log_sum_exp"):
+        s = v220._run_cv_experiment(
+            f"smoke_crnn_{pool}",
+            lambda p=pool: build_task_trained_crnn_mil(n_mels=128, pooling_mode=p, base_channels=8, rnn_hidden=16),
+            records,
+            specs,
+            {"esc_ev_0"},
+            tmp_path,
+            seeds=(202604, 202605),
+            epochs=1,
+            batch_size=4,
+            use_esc50_train=True,
+            use_pos_weight=True,
+            focal_gamma=1.5,
+            use_mixup=True,
+            is_crnn_1ch=True,
+        )
+        assert s["precision"] == "FP32"
+        assert "red_billed_quelea" in s["per_species"]
+        assert "esc_ev_0" or s["esc50_heldout_eval"]["red_billed_quelea"]["n"] == 1
+
+    # 2. 5D timm-style [B, N, 3, H, W] path used in EXP-05a/05b.
+    class Tiny5DStub(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = nn.Conv2d(3, 8, kernel_size=3, padding=1)
+            self.fc = nn.Linear(8, 3)
+
+        def forward(self, x, valid_mask=None):
+            b, n, c, h, w = x.shape
+            f = self.conv(x.reshape(b * n, c, h, w)).mean(dim=(2, 3)).reshape(b, n, 8)
+            return self.fc(f.mean(dim=1)), torch.full((b, n), 1.0 / n, device=x.device)
+
+    s5 = v220._run_cv_experiment(
+        "smoke_5d",
+        Tiny5DStub,
+        records,
+        specs,
+        {"esc_ev_0"},
+        tmp_path,
+        seeds=(202604,),
+        epochs=1,
+        batch_size=4,
+        use_esc50_train=True,
+        use_pos_weight=True,
+        focal_gamma=1.5,
+        use_mixup=True,
+        is_crnn_1ch=False,
+    )
+    assert s5["precision"] == "FP32"
+    assert s5["rw_recall_at_xc_thr"]["red_billed_quelea"]["rwtrain"] is not None

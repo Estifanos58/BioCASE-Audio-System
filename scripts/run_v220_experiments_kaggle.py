@@ -413,17 +413,17 @@ def _build_timm_mil_model(backbone: str, num_targets: int = 3, dropout: float = 
 
 
 def _spec_augment(x: Any, rng: np.random.Generator) -> Any:
-    """Apply lightweight SpecAugment (freq + time masking) strictly during training."""
+    """Apply lightweight SpecAugment (freq + time masking) strictly during training (4D or 5D)."""
     x = x.clone()
-    _, _, _, h, w = x.shape
+    h, w = int(x.shape[-2]), int(x.shape[-1])
     f_w = int(rng.integers(0, max(1, h // 8)))
     if f_w > 0:
         f0 = int(rng.integers(0, h - f_w))
-        x[:, :, :, f0 : f0 + f_w, :] = 0.0
+        x[..., f0 : f0 + f_w, :] = 0.0
     t_w = int(rng.integers(0, max(1, w // 8)))
     if t_w > 0:
         t0 = int(rng.integers(0, w - t_w))
-        x[:, :, :, :, t0 : t0 + t_w] = 0.0
+        x[..., :, t0 : t0 + t_w] = 0.0
     return x
 
 
@@ -503,7 +503,8 @@ def _run_cv_experiment(
                         wi = int(rng.integers(0, arr.shape[0]))
                         win = np.array(arr[wi : wi + 1], dtype=np.float32, copy=True)
                         if is_crnn_1ch:
-                            win = win[:, :1, :, :]
+                            # CRNN expects 4D [B, N, F, T] (drop channel dim 1).
+                            win = win[:, 0, :, :]
                         xs.append(win)
                         ys_b.append(rec["y"])
                         ms_b.append(rec["eval_mask"])
@@ -530,7 +531,8 @@ def _run_cv_experiment(
                 for rec in va_recs:
                     arr = np.array(specs[rec["instance_id"]], dtype=np.float32, copy=True)
                     if is_crnn_1ch:
-                        arr = arr[:, :1, :, :]
+                        # CRNN expects 4D [1, N, F, T] (drop channel dim 1).
+                        arr = arr[:, 0, :, :]
                     x_t = torch.from_numpy(arr).unsqueeze(0).to(device)
                     logits, _ = model(x_t)
                     probs = torch.sigmoid(logits).squeeze(0).cpu().numpy()
@@ -564,7 +566,12 @@ def _run_cv_experiment(
         sdf = pd.DataFrame(oof_rows).sort_values(["instance_id", "target_id"]).reset_index(drop=True)
         seed_oof_dfs.append(sdf)
 
-    # Strict multi-seed probability averaging preserving nullable rw_stream_key rows.
+    # Strict multi-seed key alignment + probability averaging preserving nullable rw_stream_key rows.
+    ref_keys = list(zip(seed_oof_dfs[0]["instance_id"].astype(str), seed_oof_dfs[0]["target_id"].astype(str)))
+    for si, sdf in enumerate(seed_oof_dfs[1:], start=1):
+        cur_keys = list(zip(sdf["instance_id"].astype(str), sdf["target_id"].astype(str)))
+        if cur_keys != ref_keys:
+            raise ValueError(f"{exp_id}: seed index {si} OOF keys misaligned with seed index 0.")
     agg = seed_oof_dfs[0].copy()
     agg["prob"] = np.mean(np.stack([d["prob"].to_numpy(dtype=np.float64) for d in seed_oof_dfs], axis=0), axis=0)
     agg_p = exp_dir / "oof_predictions.parquet"
