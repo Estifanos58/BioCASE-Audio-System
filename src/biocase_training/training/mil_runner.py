@@ -1633,16 +1633,49 @@ def run_mil_cross_validation(
     return summary
 
 
+MULTI_SEED_OOF_REQUIRED_COLS: tuple[str, ...] = ("instance_id", "target_id", "prob")
+MULTI_SEED_OOF_KNOWN_METADATA_COLS: tuple[str, ...] = (
+    "split_group_id",
+    "development_fold",
+    "v1_split_group_id",
+    "v1_development_fold",
+    "overlay_group_id",
+    "overlay_development_fold",
+    "rw_stream_key",
+    "in_training_scope",
+    "split_role",
+    "source_cohort",
+    "y",
+    "decoded_duration_s",
+    "possible_overlap_cross_split",
+    "n_windows",
+)
+
+
+def _series_dtype_family(series: pd.Series) -> str:
+    """Classify a pandas Series into a coarse dtype family for strict cross-seed schema checks."""
+    if bool(series.isna().all()):
+        return "all_null"
+    if pd.api.types.is_bool_dtype(series):
+        return "bool"
+    if pd.api.types.is_numeric_dtype(series):
+        return "numeric"
+    if pd.api.types.is_string_dtype(series) or pd.api.types.is_object_dtype(series):
+        return "string"
+    return str(series.dtype)
+
+
 def aggregate_multi_seed_oof(
     oof_dfs: list[pd.DataFrame],
     seeds: list[int] | None = None,
 ) -> pd.DataFrame:
     """Strictly align and average OOF probabilities across seeds WITHOUT dropping nullable metadata rows.
 
-    Previous pandas `groupby(key_cols)` with default `dropna=True` silently dropped every row whose
-    `rw_stream_key` was NaN/None (all xeno-canto and ESC-50 rows). This helper validates exact
-    `(instance_id, target_id)` key alignment and metadata equality across all seeds, preserves
-    nullable columns and exact source-cohort counts, and averages `prob` strictly per aligned key.
+    Enforces exact column-set equality across all seeds (no silent column intersection/dropping),
+    rejects unexpected extra columns and incompatible dtype families across seeds, validates exact
+    `(instance_id, target_id)` key alignment and metadata equality (treating NaN == NaN), preserves
+    nullable columns (such as `rw_stream_key`) and exact source-cohort counts, and averages `prob`
+    strictly per aligned key.
     """
     if not oof_dfs:
         raise ValueError("Cannot aggregate multi-seed OOF: no seed OOF DataFrames supplied.")
@@ -1651,13 +1684,30 @@ def aggregate_multi_seed_oof(
         if seeds is not None and len(seeds) == len(oof_dfs)
         else [f"idx_{i}" for i in range(len(oof_dfs))]
     )
-    required = {"instance_id", "target_id", "prob"}
+    required = set(MULTI_SEED_OOF_REQUIRED_COLS)
+    allowed_cols = required | set(MULTI_SEED_OOF_KNOWN_METADATA_COLS)
     aligned: list[pd.DataFrame] = []
     ref_keys: list[tuple[str, str]] | None = None
+    ref_col_set: set[str] | None = None
     for label, df in zip(seed_labels, oof_dfs):
         missing_cols = sorted(required - set(df.columns))
         if missing_cols:
             raise ValueError(f"Seed {label} OOF missing required column(s): {missing_cols}")
+        unexpected_cols = sorted(set(df.columns) - allowed_cols)
+        if unexpected_cols:
+            raise ValueError(
+                f"Seed {label} OOF contains unexpected column(s) outside approved OOF schema: {unexpected_cols}."
+            )
+        cur_col_set = set(df.columns)
+        if ref_col_set is None:
+            ref_col_set = cur_col_set
+        elif cur_col_set != ref_col_set:
+            missing_vs_ref = sorted(ref_col_set - cur_col_set)
+            extra_vs_ref = sorted(cur_col_set - ref_col_set)
+            raise ValueError(
+                f"Seed {label} OOF schema does not match seed {seed_labels[0]}: "
+                f"missing={missing_vs_ref}, extra={extra_vs_ref}."
+            )
         if df.empty:
             raise ValueError(f"Seed {label} OOF is empty.")
         work = df.copy()
@@ -1693,34 +1743,26 @@ def aggregate_multi_seed_oof(
         aligned.append(work)
 
     ref = aligned[0]
-    metadata_cols = [
-        c
-        for c in (
-            "split_group_id",
-            "development_fold",
-            "v1_split_group_id",
-            "v1_development_fold",
-            "overlay_group_id",
-            "overlay_development_fold",
-            "rw_stream_key",
-            "in_training_scope",
-            "split_role",
-            "source_cohort",
-            "y",
-            "decoded_duration_s",
-            "possible_overlap_cross_split",
-            "n_windows",
-        )
-        if all(c in df.columns for df in aligned)
-    ]
+    metadata_cols = [c for c in MULTI_SEED_OOF_KNOWN_METADATA_COLS if c in ref.columns]
     for col in metadata_cols:
         ref_s = ref[col]
+        ref_fam = _series_dtype_family(ref_s)
         for label, other in zip(seed_labels[1:], aligned[1:]):
             oth_s = other[col]
-            if pd.api.types.is_numeric_dtype(ref_s) and pd.api.types.is_numeric_dtype(oth_s):
+            oth_fam = _series_dtype_family(oth_s)
+            if ref_fam != "all_null" and oth_fam != "all_null" and ref_fam != oth_fam:
+                raise ValueError(
+                    f"Seed {label} OOF column '{col}' dtype family '{oth_fam}' ({oth_s.dtype}) "
+                    f"does not match seed {seed_labels[0]} dtype family '{ref_fam}' ({ref_s.dtype})."
+                )
+            if ref_fam == "all_null" and oth_fam == "all_null":
+                continue
+            if ref_fam == "numeric" and oth_fam == "numeric":
                 r_arr = pd.to_numeric(ref_s, errors="coerce").to_numpy(dtype=np.float64)
                 o_arr = pd.to_numeric(oth_s, errors="coerce").to_numpy(dtype=np.float64)
                 equal_mask = (np.isnan(r_arr) & np.isnan(o_arr)) | np.isclose(r_arr, o_arr, rtol=1e-6, atol=1e-9)
+            elif ref_fam == "bool" and oth_fam == "bool":
+                equal_mask = ref_s.to_numpy(dtype=bool) == oth_s.to_numpy(dtype=bool)
             else:
                 r_na = ref_s.isna().to_numpy()
                 o_na = oth_s.isna().to_numpy()

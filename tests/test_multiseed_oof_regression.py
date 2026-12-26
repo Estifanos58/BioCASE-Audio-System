@@ -204,6 +204,56 @@ def test_multiseed_aggregation_rejects_missing_duplicate_and_conflicting_rows():
         aggregate_multi_seed_oof([s1, bad_prob], seeds=[1, 2])
 
 
+def test_multiseed_aggregation_strict_schema_validation():
+    """Verify schema consistency: missing column, unexpected column, dtype mismatch, nullable, and valid."""
+    s1 = _make_seed_oof_df(-0.02)
+    s2 = _make_seed_oof_df(0.02)
+
+    # 1. Missing metadata column in one seed MUST fail closed (never silently dropped by intersection).
+    missing_col = s2.drop(columns=["rw_stream_key"])
+    with pytest.raises(ValueError, match="schema does not match.*missing=\\['rw_stream_key'\\]"):
+        aggregate_multi_seed_oof([s1, missing_col], seeds=[1, 2])
+
+    # 2. Additional unexpected column in one seed (or all seeds) MUST fail closed.
+    extra_one = s2.copy()
+    extra_one["unexpected_debug_col"] = "x"
+    with pytest.raises(ValueError, match="unexpected column"):
+        aggregate_multi_seed_oof([s1, extra_one], seeds=[1, 2])
+
+    extra_both_a = s1.copy()
+    extra_both_b = s2.copy()
+    extra_both_a["unexpected_debug_col"] = 1
+    extra_both_b["unexpected_debug_col"] = 1
+    with pytest.raises(ValueError, match="unexpected column"):
+        aggregate_multi_seed_oof([extra_both_a, extra_both_b], seeds=[1, 2])
+
+    # 3. Different dtype families for the same column MUST fail closed.
+    bad_dtype = s2.copy()
+    bad_dtype["development_fold"] = bad_dtype["development_fold"].astype(str)
+    with pytest.raises(ValueError, match="dtype family"):
+        aggregate_multi_seed_oof([s1, bad_dtype], seeds=[1, 2])
+
+    bad_bool_dtype = s2.copy()
+    bad_bool_dtype["in_training_scope"] = bad_bool_dtype["in_training_scope"].astype(int)
+    with pytest.raises(ValueError, match="dtype family"):
+        aggregate_multi_seed_oof([s1, bad_bool_dtype], seeds=[1, 2])
+
+    # 4. All-null nullable metadata values are preserved consistently across seeds.
+    null_a = s1.copy()
+    null_b = s2.copy()
+    null_a["rw_stream_key"] = None
+    null_b["rw_stream_key"] = None
+    agg_null = aggregate_multi_seed_oof([null_a, null_b], seeds=[1, 2])
+    assert "rw_stream_key" in agg_null.columns
+    assert agg_null["rw_stream_key"].isna().all()
+    assert len(agg_null) == len(s1)
+
+    # 5. Consistent valid schemas pass cleanly and retain every metadata column.
+    agg_ok = aggregate_multi_seed_oof([s1, s2], seeds=[1, 2])
+    assert set(agg_ok.columns) == set(s1.columns)
+    assert len(agg_ok) == len(s1)
+
+
 def test_validate_baseline_oof_reports_observed_cohorts_when_xc_missing(tmp_path):
     cfg = _make_cfg(tmp_path)
     full = _make_seed_oof_df(0.0)
