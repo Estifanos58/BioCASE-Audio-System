@@ -246,13 +246,13 @@ def _build_metadata_records(release_root: Path) -> tuple[list[dict[str, Any]], s
     cvp, _ = load_development_cv_policy(policy_dir / "development_cv_policy.yaml")
     overlay_dir = REPO_ROOT / cvp.grouping_overlay_path
 
-    manifest_df = reader.read_table("derived/manifest.parquet") if False else None
-    from biocase_training.data.grouping_overlay import apply_grouping_overlay_to_manifest
-    from biocase_training.data.manifests import build_training_manifest
+    from biocase_training.data.manifests import build_recording_target_manifest
 
-    manifest_df, _ = build_training_manifest(reader, label_policy=lp, include_locked_test=False)
-    ov_df = pd.read_parquet(overlay_dir / "overlay_group_assignments.parquet")
-    manifest_df = apply_grouping_overlay_to_manifest(manifest_df, ov_df)
+    manifest_df = build_recording_target_manifest(
+        reader,
+        overlay_dir=overlay_dir,
+        expected_parent_manifest_sha256=MANIFEST_SHA,
+    )
     assert not set(manifest_df["split_role"].astype(str)).intersection({"locked_test", "excluded"})
 
     # ESC-50 group-disjoint split metadata (only dev ESC-50 instance_ids!).
