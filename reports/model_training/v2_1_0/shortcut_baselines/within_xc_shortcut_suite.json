@@ -3,61 +3,61 @@
   "components": {
     "within_xc_all_non_species_shortcuts": {
       "audit": "within_xc_all_non_species_shortcuts_oof_audit.json",
-      "audit_sha256": "c18bafa270db44b5ef6b027c5f4d41bce9a4e66094d0dcb037c3586929db36cf",
+      "audit_sha256": "ad5c7f80bfcb5a370d466a5d9af10c0ed565843b831055e4a1f71cb9cf6094b7",
       "oof": "within_xc_all_non_species_shortcuts_oof.parquet",
       "oof_sha256": "2900cf1642dcceddc55e6034dbe52c8035d3a623f2db161fb271b8d7baf4cdcd"
     },
     "within_xc_bandwidth_only": {
       "audit": "within_xc_bandwidth_only_oof_audit.json",
-      "audit_sha256": "720c58fcf80e9a83079eaa4449fa3ef2dd4c070ec92c76b21a52956a47d68cf7",
+      "audit_sha256": "c37b928421aa0d6f4a429b11417fee96fb17e6f00f235f379a26485986507752",
       "oof": "within_xc_bandwidth_only_oof.parquet",
       "oof_sha256": "db3b0387997b0d76bcace4656c9a7e274b01142a6f3e5f79590c204ea54d9db0"
     },
     "within_xc_call_density_activity": {
       "audit": "within_xc_call_density_activity_oof_audit.json",
-      "audit_sha256": "e24cc5c8b8f198009c2472bc1d574f64739ef8ddf191204c7e73c1641ee90f5f",
+      "audit_sha256": "492c7751b71f376739e4cea683c8e0567df13a65b507c24d001428f5c3443f34",
       "oof": "within_xc_call_density_activity_oof.parquet",
       "oof_sha256": "2f0bfee69e6da9f42430938cb9491d34d5cfcceefa9bc0164d54253ba8100aef"
     },
     "within_xc_codec_sr_ch_bitrate": {
       "audit": "within_xc_codec_sr_ch_bitrate_oof_audit.json",
-      "audit_sha256": "e73da5ba7a9f408e003d77eae7fd1f067dfce7ffd3f99735c5e47d988521d16c",
+      "audit_sha256": "40934342a0326c2f80797d14170d233c887374e4dfaceb5b1b1432171e22cc17",
       "oof": "within_xc_codec_sr_ch_bitrate_oof.parquet",
       "oof_sha256": "e736aff58f6587471eacdbb640143c94652d299143d80880044fc5f669a28eab"
     },
     "within_xc_country_location": {
       "audit": "within_xc_country_location_oof_audit.json",
-      "audit_sha256": "484ad2d2c22bfaa72a38109367f21a76b42d7ac3f4ea8aa1c01df4deea29054c",
+      "audit_sha256": "c5361519fa2dae3d54caf9008e2a667e8d3d5bcfa85da6bad27cb14bc29cd96e",
       "oof": "within_xc_country_location_oof.parquet",
       "oof_sha256": "7ec6e64009d4cc679d3da09291622cfc8c88fcf9ff32f4646b6b22084e77902c"
     },
     "within_xc_duration_only": {
       "audit": "within_xc_duration_only_oof_audit.json",
-      "audit_sha256": "13edeae5cf89179b5238f9ee74ed9e6d7f27f99286232c0dee58e4a4aa65ac02",
+      "audit_sha256": "e41b8370ce37b35ed362d42b302d9a754273b3b5d72aa7a35869dfe621c64e01",
       "oof": "within_xc_duration_only_oof.parquet",
       "oof_sha256": "bf4cdb822c4742a230e2c4837bef06b7137c83fba97e3849133ac80dcab6e57d"
     },
     "within_xc_low_activity_ltas": {
       "audit": "within_xc_low_activity_ltas_oof_audit.json",
-      "audit_sha256": "6680008932465cc688cbf75b0354facd5f84217d6e1e4ab2dfd7244ca71f18ef",
+      "audit_sha256": "5db283bc9cc49d98e7e7604a78be41bcfa3526fec8fe25a225a276076204df09",
       "oof": "within_xc_low_activity_ltas_oof.parquet",
       "oof_sha256": "e381b9f610bf05bbb0f3d65517df8bf5cf6e1c65ae323b7784c50a82d0e05e18"
     },
     "within_xc_metadata_plus_duration": {
       "audit": "within_xc_metadata_plus_duration_oof_audit.json",
-      "audit_sha256": "f5a7620b25eca62e5ff1570e6e0d6810927d0ad5f367243e4fa0f016bbf5caf0",
+      "audit_sha256": "75a718555e2d71f69b88e5de9f676cdcf3e6b0c9056e5af43675eb8d01a0f9b7",
       "oof": "within_xc_metadata_plus_duration_oof.parquet",
       "oof_sha256": "9dafed2911e47c60e81a9fb9b26e351996de27e022346c9ed397d6bfdf868c2c"
     },
     "within_xc_recordist_only": {
       "audit": "within_xc_recordist_only_oof_audit.json",
-      "audit_sha256": "a6253bfea51cb6cb026fb8062cecf334535fd9f3b3783eee784bfd33fdaba6d4",
+      "audit_sha256": "16295a0d73d7f7f5b6f91355e1342c752d5266e2d4d1b067ab7af86caaed288b",
       "oof": "within_xc_recordist_only_oof.parquet",
       "oof_sha256": "f23a595e6b3f418d45fa73bbadf58b40a05fd162884f3f045e3235273ec3e944"
     },
     "within_xc_signal_chain": {
       "audit": "within_xc_signal_chain_oof_audit.json",
-      "audit_sha256": "82b7c0c57e165bc5c07ecf2c3235b6003e84737c7415b45d49526cf73bcfeef3",
+      "audit_sha256": "81604b27000fec1eb5859bcff3ec2e5d2b6cc6317d94f09b3e55047c37e5eb92",
       "oof": "within_xc_signal_chain_oof.parquet",
       "oof_sha256": "c741d3fb600eddc3422e6f330af957152368c51260e8e145b360aaffb033be6b"
     }
@@ -84,5 +84,5 @@
   },
   "status": "complete",
   "suite_id": "within_xc_all_non_species_shortcuts",
-  "validation_code_fingerprint": "70f90ba4ce881935"
+  "validation_code_fingerprint": "8a7912eea765e7de"
 }
