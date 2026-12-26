@@ -1307,7 +1307,13 @@ def train_mil_cmd(
     )
     if suite is not None:
         from biocase_training.training.mil_runner import validate_baseline_before_training
-        xc_samples = [b for b in samples if b.source_cohort == "xeno-canto"]
+        cohort_counts = pd.Series([b.source_cohort for b in samples]).astype(str).value_counts(dropna=False).to_dict()
+        xc_samples = [b for b in samples if str(b.source_cohort) == "xeno-canto"]
+        if not xc_samples:
+            raise click.ClickException(
+                "Pre-training shortcut suite validation failed: zero xeno-canto bags loaded "
+                f"(cohort_counts={cohort_counts}, mask_reasons={load_report.get('mask_reason_counts')})."
+            )
         for component, (predictions, audit) in suite.items():
             validate_baseline_before_training(xc_samples, mil_cfg, predictions, audit)
             expected = {b.instance_id: (b.v1_split_group_id, b.v1_development_fold) for b in xc_samples}

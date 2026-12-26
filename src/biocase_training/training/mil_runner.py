@@ -233,21 +233,31 @@ def validate_baseline_before_training(samples: list[BagTensorSample], cfg: MILTr
         if audit is not None:
             raise ValueError("Baseline audit supplied without predictions.")
         return
+    if not samples:
+        raise ValueError("Cannot validate baseline before training: evaluation sample list is empty.")
+    assert_locked_test_excluded(pd.Series([b.split_role for b in samples]), "validate_baseline_before_training")
+    cohort_counts: dict[str, int] = {}
     rows = []
     for b in samples:
+        cohort = str(b.source_cohort)
+        cohort_counts[cohort] = cohort_counts.get(cohort, 0) + 1
         gid = _sample_group_id(b, cfg.group_key)
         fld = _sample_fold(b, cfg.fold_col)
         ev_y = b.eval_y if b.eval_y is not None else b.y
         ev_m = b.eval_mask if b.eval_mask is not None else b.mask
         for c, tid in enumerate(cfg.target_ids):
-            if ev_m[c] > 0:
+            if float(ev_m[c]) > 0.0:
+                if not np.isfinite(float(ev_y[c])) or int(ev_y[c]) not in (0, 1):
+                    raise ValueError(
+                        f"Invalid evaluation label y={ev_y[c]!r} for instance '{b.instance_id}' target '{tid}'."
+                    )
                 rec = {
                     "instance_id": b.instance_id,
                     "target_id": tid,
                     "split_group_id": gid,
                     "development_fold": fld,
                     "split_role": b.split_role,
-                    "source_cohort": b.source_cohort,
+                    "source_cohort": cohort,
                     "y": int(ev_y[c]),
                 }
                 if cfg.group_key == "overlay_group_id":
@@ -255,8 +265,37 @@ def validate_baseline_before_training(samples: list[BagTensorSample], cfg: MILTr
                 if cfg.fold_col == "overlay_development_fold":
                     rec["overlay_development_fold"] = fld
                 rows.append(rec)
+    if not rows:
+        raise ValueError(
+            "Cannot validate baseline before training: zero evaluation rows have eval_mask > 0 "
+            f"(sample_cohorts={cohort_counts})."
+        )
+    eval_df = pd.DataFrame(rows)
+    baseline_id = str((audit or {}).get("baseline_id") or "")
+    cohort_scope = str((audit or {}).get("cohort_scope") or "")
+    if baseline_id.startswith("within_xc_") or cohort_scope == "xeno-canto":
+        xc_eval = eval_df[eval_df["source_cohort"].astype(str) == "xeno-canto"]
+        if xc_eval.empty:
+            raise ValueError(
+                f"Pre-training check failed for XC-only baseline '{baseline_id}': "
+                f"zero xeno-canto evaluation rows found (sample_cohorts={cohort_counts}, "
+                f"eval_cohorts={eval_df['source_cohort'].astype(str).value_counts().to_dict()})."
+            )
+        missing_targets = sorted(set(DEFAULT_TARGETS) - set(xc_eval["target_id"].astype(str)))
+        if missing_targets:
+            raise ValueError(
+                f"Pre-training check failed for XC-only baseline '{baseline_id}': "
+                f"missing xeno-canto target(s) {missing_targets}."
+            )
+        expected_folds = set(pd.to_numeric(baseline["development_fold"], errors="coerce").dropna().astype(int).unique())
+        actual_folds = set(xc_eval["development_fold"].astype(int).unique())
+        if expected_folds and not expected_folds.issubset(actual_folds):
+            raise ValueError(
+                f"Pre-training check failed for XC-only baseline '{baseline_id}': "
+                f"missing xeno-canto fold(s) {sorted(expected_folds - actual_folds)}."
+            )
     validate_baseline_oof_against_eval(
-        pd.DataFrame(rows),
+        eval_df,
         baseline,
         audit,
         cfg.dataset_manifest_sha256,
@@ -450,7 +489,7 @@ def _predict_bags_chunked_mean(
             logit_chunks: list[Any] = []
             for w_start in range(0, n, chunk):
                 w_end = min(n, w_start + chunk)
-                sub_arr = np.asarray(b.features[w_start:w_end], dtype=np.float32)
+                sub_arr = np.array(b.features[w_start:w_end], dtype=np.float32, copy=True)
                 x_t = torch.from_numpy(sub_arr).unsqueeze(0)
                 if device.type == "cuda":
                     x_t = x_t.pin_memory()
@@ -1141,18 +1180,24 @@ def validate_baseline_oof_against_eval(
                     f"XC-only baseline '{baseline_id}' contains {len(non_xc)} non-xeno-canto row(s)."
                 )
         if "source_cohort" in odf.columns:
+            observed_cohorts = odf["source_cohort"].astype(str).value_counts(dropna=False).to_dict()
+            total_rows = len(odf)
             odf = odf[odf["source_cohort"].astype(str) == "xeno-canto"].copy()
             if odf.empty:
                 raise ValueError(
-                    f"XC-only baseline '{baseline_id}' supplied, but model OOF has zero xeno-canto rows."
+                    f"XC-only baseline '{baseline_id}' supplied, but model OOF has zero xeno-canto rows "
+                    f"(total_rows={total_rows}, observed_source_cohorts={observed_cohorts})."
                 )
     key_cols = ["instance_id", "target_id"]
     expected_keys = set(map(tuple, odf[key_cols].to_numpy()))
     actual_keys = set(map(tuple, bdf[key_cols].to_numpy()))
     if expected_keys != actual_keys:
+        missing_keys = sorted(expected_keys - actual_keys)
+        extra_keys = sorted(actual_keys - expected_keys)
         raise ValueError(
             "Baseline OOF exact instance/target coverage mismatch: "
-            f"missing={len(expected_keys - actual_keys)}, extra={len(actual_keys - expected_keys)}."
+            f"missing={len(missing_keys)}, extra={len(extra_keys)}, "
+            f"sample_missing={missing_keys[:5]}, sample_extra={extra_keys[:5]}."
         )
     bdf = bdf.rename(columns={"prob": "base_prob", "y": "baseline_y"})
     merged = odf.merge(
@@ -1588,6 +1633,122 @@ def run_mil_cross_validation(
     return summary
 
 
+def aggregate_multi_seed_oof(
+    oof_dfs: list[pd.DataFrame],
+    seeds: list[int] | None = None,
+) -> pd.DataFrame:
+    """Strictly align and average OOF probabilities across seeds WITHOUT dropping nullable metadata rows.
+
+    Previous pandas `groupby(key_cols)` with default `dropna=True` silently dropped every row whose
+    `rw_stream_key` was NaN/None (all xeno-canto and ESC-50 rows). This helper validates exact
+    `(instance_id, target_id)` key alignment and metadata equality across all seeds, preserves
+    nullable columns and exact source-cohort counts, and averages `prob` strictly per aligned key.
+    """
+    if not oof_dfs:
+        raise ValueError("Cannot aggregate multi-seed OOF: no seed OOF DataFrames supplied.")
+    seed_labels = (
+        [str(s) for s in seeds]
+        if seeds is not None and len(seeds) == len(oof_dfs)
+        else [f"idx_{i}" for i in range(len(oof_dfs))]
+    )
+    required = {"instance_id", "target_id", "prob"}
+    aligned: list[pd.DataFrame] = []
+    ref_keys: list[tuple[str, str]] | None = None
+    for label, df in zip(seed_labels, oof_dfs):
+        missing_cols = sorted(required - set(df.columns))
+        if missing_cols:
+            raise ValueError(f"Seed {label} OOF missing required column(s): {missing_cols}")
+        if df.empty:
+            raise ValueError(f"Seed {label} OOF is empty.")
+        work = df.copy()
+        work["instance_id"] = work["instance_id"].astype(str)
+        work["target_id"] = work["target_id"].astype(str)
+        dup_mask = work.duplicated(subset=["instance_id", "target_id"], keep=False)
+        if bool(dup_mask.any()):
+            dup_sample = (
+                work.loc[dup_mask, ["instance_id", "target_id"]]
+                .drop_duplicates()
+                .head(5)
+                .to_dict(orient="records")
+            )
+            raise ValueError(
+                f"Seed {label} OOF contains {int(dup_mask.sum())} duplicate (instance_id, target_id) row(s): "
+                f"{dup_sample}."
+            )
+        probs = pd.to_numeric(work["prob"], errors="coerce").to_numpy(dtype=np.float64)
+        if not np.all(np.isfinite(probs)) or bool(((probs < 0.0) | (probs > 1.0)).any()):
+            raise ValueError(f"Seed {label} OOF contains invalid (non-finite or out-of-[0,1]) probabilities.")
+        work["prob"] = probs
+        work = work.sort_values(["instance_id", "target_id"], kind="mergesort").reset_index(drop=True)
+        keys = list(zip(work["instance_id"].tolist(), work["target_id"].tolist()))
+        if ref_keys is None:
+            ref_keys = keys
+        elif keys != ref_keys:
+            ref_set = set(ref_keys)
+            cur_set = set(keys)
+            raise ValueError(
+                f"Seed {label} OOF (instance_id, target_id) keys do not match seed {seed_labels[0]}: "
+                f"missing={len(ref_set - cur_set)}, extra={len(cur_set - ref_set)}."
+            )
+        aligned.append(work)
+
+    ref = aligned[0]
+    metadata_cols = [
+        c
+        for c in (
+            "split_group_id",
+            "development_fold",
+            "v1_split_group_id",
+            "v1_development_fold",
+            "overlay_group_id",
+            "overlay_development_fold",
+            "rw_stream_key",
+            "in_training_scope",
+            "split_role",
+            "source_cohort",
+            "y",
+            "decoded_duration_s",
+            "possible_overlap_cross_split",
+            "n_windows",
+        )
+        if all(c in df.columns for df in aligned)
+    ]
+    for col in metadata_cols:
+        ref_s = ref[col]
+        for label, other in zip(seed_labels[1:], aligned[1:]):
+            oth_s = other[col]
+            if pd.api.types.is_numeric_dtype(ref_s) and pd.api.types.is_numeric_dtype(oth_s):
+                r_arr = pd.to_numeric(ref_s, errors="coerce").to_numpy(dtype=np.float64)
+                o_arr = pd.to_numeric(oth_s, errors="coerce").to_numpy(dtype=np.float64)
+                equal_mask = (np.isnan(r_arr) & np.isnan(o_arr)) | np.isclose(r_arr, o_arr, rtol=1e-6, atol=1e-9)
+            else:
+                r_na = ref_s.isna().to_numpy()
+                o_na = oth_s.isna().to_numpy()
+                equal_mask = (r_na & o_na) | (~r_na & ~o_na & (ref_s.astype(str).to_numpy() == oth_s.astype(str).to_numpy()))
+            if not bool(equal_mask.all()):
+                bad_idx = int(np.flatnonzero(~equal_mask)[0])
+                raise ValueError(
+                    f"Seed {label} OOF metadata column '{col}' conflicts with seed {seed_labels[0]} "
+                    f"at ({ref.at[bad_idx, 'instance_id']!r}, {ref.at[bad_idx, 'target_id']!r}): "
+                    f"{oth_s.iat[bad_idx]!r} != {ref_s.iat[bad_idx]!r}."
+                )
+
+    out_cols = ["instance_id", "target_id", *metadata_cols]
+    agg_oof = ref[out_cols].copy()
+    prob_matrix = np.stack([df["prob"].to_numpy(dtype=np.float64) for df in aligned], axis=0)
+    agg_oof["prob"] = np.mean(prob_matrix, axis=0)
+    if len(agg_oof) != len(ref):
+        raise ValueError(f"Multi-seed aggregation row count mismatch: expected {len(ref)}, got {len(agg_oof)}.")
+    if "source_cohort" in ref.columns:
+        ref_cohorts = ref["source_cohort"].astype(str).value_counts(dropna=False).sort_index().to_dict()
+        agg_cohorts = agg_oof["source_cohort"].astype(str).value_counts(dropna=False).sort_index().to_dict()
+        if ref_cohorts != agg_cohorts:
+            raise ValueError(
+                f"Multi-seed aggregation altered source_cohort counts: expected {ref_cohorts}, got {agg_cohorts}."
+            )
+    return agg_oof
+
+
 def run_multi_seed_mil_cv(
     all_samples: list[BagTensorSample],
     model_factory: Callable[[], Any],
@@ -1658,31 +1819,8 @@ def run_multi_seed_mil_cv(
             seed_aps.append(float(s_res["macro_average_precision"]))
         oof_dfs.append(pd.read_parquet(s_res["oof_predictions_path"]))
 
-    # Ensemble/mean OOF probability across seeds strictly on aligned keys
-    key_cols = [
-        c
-        for c in (
-            "instance_id",
-            "split_group_id",
-            "development_fold",
-            "v1_split_group_id",
-            "v1_development_fold",
-            "overlay_group_id",
-            "overlay_development_fold",
-            "rw_stream_key",
-            "in_training_scope",
-            "split_role",
-            "source_cohort",
-            "target_id",
-            "y",
-            "decoded_duration_s",
-            "possible_overlap_cross_split",
-            "n_windows",
-        )
-        if all(c in df.columns for df in oof_dfs)
-    ]
-    cat_df = pd.concat(oof_dfs, ignore_index=True)
-    agg_oof = cat_df.groupby(key_cols, as_index=False, sort=True)["prob"].mean()
+    # Ensemble/mean OOF probability across seeds strictly on aligned keys (never drop nullable rw_stream_key rows).
+    agg_oof = aggregate_multi_seed_oof(oof_dfs, seeds=clean_seeds)
     agg_oof_path = output_dir / "oof_predictions.parquet"
     agg_oof.to_parquet(agg_oof_path, index=False)
 

@@ -17,37 +17,41 @@
     "releases/grouping_overlay_v2_1_0/rw_cohort_adequacy.json": "f90825e97006a0f97b960157fea3750d41710dce091a19efe6ac5c24693affd2",
     "releases/grouping_overlay_v2_1_0/rw_token_verification.json": "ed271906dc69f13ff542f8cd2fbcc3a46490f652187176cf97d7f237fd57be8f",
     "reports/model_training/v2_1_0/composition.json": "773606032c4586b8ae9c44275b5eba6d5d133c1d1c098e7e7cbbcf0b9edbe79c",
-    "reports/model_training/v2_1_0/data_adequacy/phase_1_5_data_adequacy.json": "caa37df1a8a073bb8281e73ba90e59a07644987329e49cc2a9b10d70baa35d78",
+    "reports/model_training/v2_1_0/data_adequacy/phase_1_5_data_adequacy.json": "d26a6b645ae7ae10716e4f635cfc5088c391a26e270d8bb04927bb520b16019d",
     "reports/model_training/v2_1_0/data_adequacy/phase_1_5_data_adequacy.md": "b96ac5f72df77a18b4603da5905ae580a3a7587679b590c1573b10c0c52544cc",
     "reports/model_training/v2_1_0/group_balanced_sensitivity.json": "e757126d463c2473a5e600a60207e092bf00cafd84657a85c6e5926ac4c47ec1",
     "reports/model_training/v2_1_0/policy_inventory.json": "e38a36a3a73c2c26e4349fa2a6231c34cb30a05a48c7eace21eac0a1efd31510",
     "reports/model_training/v2_1_0/shortcut_baselines/shortcut_baselines_summary.json": "f3dff289a5f3b71b9c3c320af90c7eec2c4d1491c745215bd7dc870a85315494",
     "reports/model_training/v2_1_0/shortcut_baselines/within_xc_all_non_species_shortcuts_oof.parquet": "2900cf1642dcceddc55e6034dbe52c8035d3a623f2db161fb271b8d7baf4cdcd",
-    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_all_non_species_shortcuts_oof_audit.json": "eba7660181876a67428aab3493d621b10373068a3ee69257aada79fc89886892",
+    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_all_non_species_shortcuts_oof_audit.json": "c18bafa270db44b5ef6b027c5f4d41bce9a4e66094d0dcb037c3586929db36cf",
     "reports/model_training/v2_1_0/shortcut_baselines/within_xc_bandwidth_only_oof.parquet": "db3b0387997b0d76bcace4656c9a7e274b01142a6f3e5f79590c204ea54d9db0",
-    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_bandwidth_only_oof_audit.json": "9b83e5737f4372b5b66edf4b86cf0940b55744acab2dbaf0e68fca7acf2865e1",
+    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_bandwidth_only_oof_audit.json": "720c58fcf80e9a83079eaa4449fa3ef2dd4c070ec92c76b21a52956a47d68cf7",
     "reports/model_training/v2_1_0/shortcut_baselines/within_xc_call_density_activity_oof.parquet": "2f0bfee69e6da9f42430938cb9491d34d5cfcceefa9bc0164d54253ba8100aef",
-    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_call_density_activity_oof_audit.json": "5b8b1422e699bb0ee026002ff4df05f559efdfa9b4a1b2322b5f65aa0a49cb46",
+    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_call_density_activity_oof_audit.json": "e24cc5c8b8f198009c2472bc1d574f64739ef8ddf191204c7e73c1641ee90f5f",
     "reports/model_training/v2_1_0/shortcut_baselines/within_xc_codec_sr_ch_bitrate_oof.parquet": "e736aff58f6587471eacdbb640143c94652d299143d80880044fc5f669a28eab",
-    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_codec_sr_ch_bitrate_oof_audit.json": "5ea588aa6a0d8d9600b34b4322ff9a5b35081af869240c5f5c894293ddaa100b",
+    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_codec_sr_ch_bitrate_oof_audit.json": "e73da5ba7a9f408e003d77eae7fd1f067dfce7ffd3f99735c5e47d988521d16c",
     "reports/model_training/v2_1_0/shortcut_baselines/within_xc_country_location_oof.parquet": "7ec6e64009d4cc679d3da09291622cfc8c88fcf9ff32f4646b6b22084e77902c",
-    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_country_location_oof_audit.json": "d77e2fe79208417fda31b01a9e3f2b28afcaa9adfa1ca8d032b368fd2f30f58a",
+    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_country_location_oof_audit.json": "484ad2d2c22bfaa72a38109367f21a76b42d7ac3f4ea8aa1c01df4deea29054c",
     "reports/model_training/v2_1_0/shortcut_baselines/within_xc_duration_only_oof.parquet": "bf4cdb822c4742a230e2c4837bef06b7137c83fba97e3849133ac80dcab6e57d",
-    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_duration_only_oof_audit.json": "4c4b214880a48e2a95b0f8974d0ea8afdc040fda5d581067dd8b7599d65e528f",
+    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_duration_only_oof_audit.json": "13edeae5cf89179b5238f9ee74ed9e6d7f27f99286232c0dee58e4a4aa65ac02",
     "reports/model_training/v2_1_0/shortcut_baselines/within_xc_low_activity_ltas_oof.parquet": "e381b9f610bf05bbb0f3d65517df8bf5cf6e1c65ae323b7784c50a82d0e05e18",
-    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_low_activity_ltas_oof_audit.json": "291925804aeb70e8cdb7dee1114812b71a0e6441c131f6517d8fe4ade7e39146",
+    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_low_activity_ltas_oof_audit.json": "6680008932465cc688cbf75b0354facd5f84217d6e1e4ab2dfd7244ca71f18ef",
     "reports/model_training/v2_1_0/shortcut_baselines/within_xc_metadata_plus_duration_oof.parquet": "9dafed2911e47c60e81a9fb9b26e351996de27e022346c9ed397d6bfdf868c2c",
-    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_metadata_plus_duration_oof_audit.json": "02635d61e0c76185ebf6f888d8f7c957fdc12529463e9c79cd3c28c1de043e8f",
+    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_metadata_plus_duration_oof_audit.json": "f5a7620b25eca62e5ff1570e6e0d6810927d0ad5f367243e4fa0f016bbf5caf0",
     "reports/model_training/v2_1_0/shortcut_baselines/within_xc_recordist_only_oof.parquet": "f23a595e6b3f418d45fa73bbadf58b40a05fd162884f3f045e3235273ec3e944",
-    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_recordist_only_oof_audit.json": "ceaff1049a8f028f78deebd0b4718675d91c2a87f1b7a627687b8412e8dc8442",
-    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_shortcut_suite.json": "3852735e0a16460efe27c98118304dd3a8dd0a593405bf11ad0e554622294780",
+    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_recordist_only_oof_audit.json": "a6253bfea51cb6cb026fb8062cecf334535fd9f3b3783eee784bfd33fdaba6d4",
+    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_shortcut_suite.json": "712872a87d96f27ca868c4664477721bcf2b96f5c87db83950d3f3cf626fcdaf",
     "reports/model_training/v2_1_0/shortcut_baselines/within_xc_signal_chain_oof.parquet": "c741d3fb600eddc3422e6f330af957152368c51260e8e145b360aaffb033be6b",
-    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_signal_chain_oof_audit.json": "698d09c5c172ff2fb51711e9d082cf1ba5ec0058190a3c6457c5129b11a352ee"
+    "reports/model_training/v2_1_0/shortcut_baselines/within_xc_signal_chain_oof_audit.json": "82b7c0c57e165bc5c07ecf2c3235b6003e84737c7415b45d49526cf73bcfeef3"
   },
   "assignment_sha256": "b5fe9115d022c62f8c78adef38fe8a88abf47fdee71eabd16c0294867cdaf15e",
+  "authorized_phases": [
+    "phase_4_task_trained"
+  ],
   "code_fingerprint": "c7efa58f3f55c5a5",
   "dataset_manifest_sha256": "bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f",
   "dataset_release_id": "run_20261220T071549Z",
+  "execution_environment": "kaggle_notebooks",
   "generation_provenance": {
     "code_fingerprint": "014561aa7ce06988",
     "package_inventory_sha256": "0ebc17b75a4f45a6d81909f26a1c2cc8f789dc3e16086c804c0a4c93d52c6bd8",
@@ -55,6 +59,9 @@
     "source_git_commit": "677d459b9262993a99fa131b7bab5e8505b4d14c",
     "suite_sha256": "9434b57edd3b397847a6baae5dad0a8c25d21f8ba60fdc8a04d38aa87e6c092a"
   },
+  "historical_exposure_policy_sha256": "9bed421a14db38c865e113d41e307721b455c8d288862fbe239bce7ef94dfb25",
+  "historical_training_authorization_sha256": "e92c69f0ba352c637b2e1c37aa0b63c2626e259f04d4d73b1f1b7a57b888d420",
+  "historical_validation_code_fingerprint": "f952cdd57327232d",
   "overlay_manifest_sha256": "add8588d1142503e429c7b22db07e481b9da0a711c5596b10eaede42e7f0c7d8",
   "policy_hashes": {
     "cross_target_experiment_policy": "52c8a207328aaeda3695189512536709d10da67d1d66ca1259a59c00963a03ea",
@@ -66,12 +73,5 @@
   },
   "source_git_commit": "31bd122b4cebd3a41e199f921cc1159917b95bd1",
   "status": "APPROVED_CONFIGURATION",
-  "training_authorized": true,
-  "authorized_phases": [
-    "phase_4_task_trained"
-  ],
-  "historical_exposure_policy_sha256": "9bed421a14db38c865e113d41e307721b455c8d288862fbe239bce7ef94dfb25",
-  "historical_training_authorization_sha256": "e92c69f0ba352c637b2e1c37aa0b63c2626e259f04d4d73b1f1b7a57b888d420",
-  "execution_environment": "kaggle_notebooks",
-  "historical_validation_code_fingerprint": "f952cdd57327232d"
+  "training_authorized": true
 }
