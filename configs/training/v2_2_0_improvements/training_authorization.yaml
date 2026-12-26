@@ -1,0 +1,46 @@
+metadata:
+  version: 2.2.0
+  owner_approved: true
+  approved_by: Estifanos Kebede
+  approval_date: "2026-12-26"
+  approval_option: "Option B (EXP-01 through EXP-05)"
+
+training_authorized: true
+authorized_phases:
+  - phase_4_task_trained
+  - phase_5_ablations
+  - phase_5_esc50_hard_negatives
+  - phase_5_pretrained_benchmarking
+
+execution_environment:
+  compute_platform: kaggle_notebooks
+  dataset_access: private_owner_controlled_kaggle_dataset
+  source_audio_transfer_authorized: true
+  source_audio_public_redistribution_authorized: false
+  output_storage: private_kaggle_working_and_output_artifacts
+  locked_test_access_authorized: false
+
+authorized_experiments:
+  - EXP-01_mil_pooling_ablation
+  - EXP-02_imbalance_loss_and_calibration
+  - EXP-03_feature_and_backbone_upgrade
+  - EXP-04_esc50_hard_negative_policy
+  - EXP-05_pretrained_bioacoustic_encoders
+
+esc50_hard_negative_policy:
+  train_folds: [1, 2, 3]
+  held_out_eval_folds: [4, 5]
+  group_disjoint_key: esc50_freesound_id
+  require_zero_group_overlap: true
+
+unauthorized_activities:
+  - locked_test_evaluation
+  - rwandan_eval_cohort_training
+  - target_label_changes
+  - quantization_or_pruning
+  - public_source_audio_redistribution
+
+dataset_release_id: run_20261220T071549Z
+dataset_manifest_sha256: bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f
+overlay_manifest_sha256: add8588d1142503e429c7b22db07e481b9da0a711c5596b10eaede42e7f0c7d8
+supersedes_v210_authorization_note: "Preserves v2.1.0 Phase 4 as an immutable baseline; locked_test_access remains false pending separate approval."

@@ -84,8 +84,10 @@ def masked_bce_with_logits_torch(
     targets: Any,
     masks: Any,
     target_weights: Any | None = None,
+    pos_weight: Any | None = None,
+    focal_gamma: float = 0.0,
 ) -> Any:
-    """PyTorch masked multi-label BCE with logits; recording-level, unknown-safe."""
+    """PyTorch masked multi-label BCE (optionally class-weighted/focal); recording-level, unknown-safe."""
     import torch
     import torch.nn.functional as F
 
@@ -93,7 +95,13 @@ def masked_bce_with_logits_torch(
     w = torch.ones_like(m) if target_weights is None else target_weights.to(dtype=logits.dtype)
     eff_w = torch.where(m > 0.0, m * w, torch.zeros_like(m))
     y_safe = torch.where(m > 0.0, targets.to(dtype=logits.dtype), torch.zeros_like(targets, dtype=logits.dtype))
-    bce = F.binary_cross_entropy_with_logits(logits, y_safe, reduction="none")
+    pw = pos_weight.to(device=logits.device, dtype=logits.dtype) if pos_weight is not None else None
+    bce = F.binary_cross_entropy_with_logits(logits, y_safe, reduction="none", pos_weight=pw)
+    gamma = float(focal_gamma)
+    if gamma > 0.0:
+        probs = torch.sigmoid(logits).detach()
+        pt = torch.where(y_safe > 0.5, probs, 1.0 - probs).clamp(1e-6, 1.0 - 1e-6)
+        bce = bce * ((1.0 - pt) ** gamma)
     denom = eff_w.sum()
     if denom.item() <= 0.0:
         return logits.sum() * 0.0
