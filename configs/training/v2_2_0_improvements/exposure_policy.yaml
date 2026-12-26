@@ -1,0 +1,44 @@
+metadata:
+  version: 2.2.0
+  owner_approved: true
+  approved_by: Estifanos Kebede
+  approval_date: "2026-12-26"
+  rationale: "Option B owner authorization: permits private Kaggle v2.2.0 improvement experiments including leakage-safe ESC-50 hard negatives and FP32 pretrained encoder benchmarking with full exposure disclosure."
+  source_release_id: run_20261220T071549Z
+  dataset_schema_version: "1.4"
+required_cohorts:
+  - esc50
+  - xeno-canto
+  - rwtrain
+  - rwtest
+  - other_untagged
+allowed_exposure_labels:
+  - documented_overlap
+  - possible_overlap
+  - unknown
+  - documented_disjoint
+require_evidence_for_disjoint: true
+allow_kaggle_private_audio_upload: true
+approved_pretrained_checkpoints:
+  - model_id: "MIT/ast-finetuned-audioset-10-10-0.4593"
+    source: "huggingface_public"
+    xeno_canto_exposure: "possible_overlap"
+    esc50_exposure: "possible_overlap"
+    precision: "FP32"
+  - model_id: "convnext_small.fb_in22k_ft_in1k"
+    source: "timm_imagenet_public"
+    xeno_canto_exposure: "documented_disjoint"
+    esc50_exposure: "documented_disjoint"
+    evidence_citation: "ImageNet-22k/1k visual pretraining only; no audio archive overlap."
+    precision: "FP32"
+  - model_id: "tf_efficientnet_b2.ns_jft_in1k"
+    source: "timm_imagenet_public"
+    xeno_canto_exposure: "documented_disjoint"
+    esc50_exposure: "documented_disjoint"
+    evidence_citation: "ImageNet visual pretraining only; no audio archive overlap."
+    precision: "FP32"
+  - model_id: "BirdNET_v2.4_public"
+    source: "birdnet_official_public"
+    xeno_canto_exposure: "documented_overlap"
+    esc50_exposure: "possible_overlap"
+    precision: "FP32"
