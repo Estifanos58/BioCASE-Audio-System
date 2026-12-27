@@ -34,6 +34,10 @@ g++ -std=c++17 -O2 -Wall -Wextra \
   -Ithird_party/gemmlowp \
   -Ithird_party/ruy \
   -Ithird_party/kissfft \
+  -Itensorflow/lite/micro/tools/make/downloads/flatbuffers/include \
+  -Itensorflow/lite/micro/tools/make/downloads/gemmlowp \
+  -Itensorflow/lite/micro/tools/make/downloads/ruy \
+  -Itensorflow/lite/micro/tools/make/downloads/kissfft \
   "${SCRIPT_DIR}/main.cc" \
   "${TFLM_LIB}" \
   -lm \
