@@ -8,6 +8,7 @@ tensor, QUANTIZE/DEQUANTIZE boundary op, or non-TFLM/ESP-NN op remains in the gr
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import re
 from pathlib import Path
@@ -16,9 +17,10 @@ from typing import Any
 import numpy as np
 
 from biocase_training.audio.features import FeatureConfig, extract_features
-from biocase_training.registry.run_registry import sha256_file
+from biocase_training.registry.run_registry import atomic_write_json, sha256_bytes, sha256_file
 
 _C_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+CALIBRATION_MANIFEST_SCHEMA_VERSION = "biocase_calibration_manifest_v2"
 
 # Strictly allowed TFLite Micro / ESP-NN full-INT8 operators for DS-CNN.
 ALLOWED_TFLM_INT8_OPS = frozenset({
@@ -301,6 +303,185 @@ def parity_metrics(a: np.ndarray, b: np.ndarray) -> dict[str, float]:
     }
 
 
+def _normalize_optional_fold(val: Any) -> int | None:
+    if val is None:
+        return None
+    if isinstance(val, bool):
+        raise ValueError(f"Invalid boolean fold value: {val!r}.")
+    if isinstance(val, (float, np.floating)) and np.isnan(val):
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid development_fold value: {val!r}.") from exc
+
+
+def build_calibration_artifact_from_release(
+    release_root: Path,
+    pp_cfg: dict[str, Any],
+    output_dir: Path,
+    *,
+    max_samples: int = 128,
+    seed: int = 20261227,
+    held_out_fold: int | None = None,
+    allowed_roles: frozenset[str] = frozenset({"train"}),
+) -> dict[str, Any]:
+    """Build a row-provenance INT8 calibration artifact strictly from authorized Dataset v1 audio.
+
+    Defaults to `allowed_roles=frozenset({"train"})`. Never permits `locked_test` or `excluded`.
+    Loads canonical audio read-only with SHA-256 verification and runs `extract_features()`.
+    """
+    from biocase_training.audio.canonical import load_canonical_audio
+    from biocase_training.data.dataset_v1 import DatasetV1Reader
+
+    forbidden_roles = {"locked_test", "excluded"}
+    if set(allowed_roles) & forbidden_roles or not allowed_roles:
+        raise ValueError(
+            f"allowed_roles must be non-empty and never include locked_test/excluded: {sorted(allowed_roles)}"
+        )
+    if max_samples < 1:
+        raise ValueError(f"max_samples must be >= 1, got {max_samples}.")
+
+    fcfg, win_s = build_validated_feature_config(pp_cfg)
+    reader = DatasetV1Reader(release_root)
+    info = reader.preflight(verify_all_audio_checksums=False)
+    sa_df = reader.read_table("policy/split_assignments.parquet")[
+        ["instance_id", "split_role", "development_fold"]
+    ]
+    can_df = reader.read_table(
+        "facts/canonical_audio_manifest.parquet",
+        columns=["instance_id", "target_sample_rate_hz", "relative_path", "duration_s", "file_sha256", "status"],
+    )
+    can_df = can_df[can_df["target_sample_rate_hz"] == fcfg.sample_rate_hz].copy()
+    merged = sa_df.merge(can_df, on="instance_id", how="inner")
+
+    eligible: list[dict[str, Any]] = []
+    for row in merged.itertuples(index=False):
+        role = str(row.split_role)
+        if role in forbidden_roles or role not in allowed_roles:
+            continue
+        fold_val = _normalize_optional_fold(row.development_fold)
+        if held_out_fold is not None and fold_val is not None and int(fold_val) == int(held_out_fold):
+            continue
+        rel_path = str(row.relative_path or "").strip()
+        file_sha = str(row.file_sha256 or "").strip()
+        dur_s = float(row.duration_s) if row.duration_s is not None else 0.0
+        status = str(row.status or "").strip().lower()
+        if not rel_path or not file_sha or dur_s < win_s or status != "ok":
+            continue
+        eligible.append({
+            "instance_id": str(row.instance_id),
+            "split_role": role,
+            "development_fold": fold_val,
+            "relative_path": rel_path,
+            "file_sha256": file_sha,
+            "duration_s": dur_s,
+        })
+
+    if not eligible:
+        raise ValueError(
+            f"No eligible calibration recordings found for allowed_roles={sorted(allowed_roles)}, "
+            f"sample_rate_hz={fcfg.sample_rate_hz}, window_length_s={win_s}, held_out_fold={held_out_fold}."
+        )
+
+    eligible.sort(key=lambda r: r["instance_id"])
+    rng = np.random.default_rng(int(seed))
+    order = rng.permutation(len(eligible))
+    win_samples = int(round(fcfg.sample_rate_hz * win_s))
+
+    feats: list[np.ndarray] = []
+    manifest_rows: list[dict[str, Any]] = []
+    seen_feat_hashes: set[str] = set()
+    for idx in order:
+        if len(feats) >= max_samples:
+            break
+        rec = eligible[int(idx)]
+        wave, _ = load_canonical_audio(
+            release_root,
+            rec["relative_path"],
+            expected_sr_hz=fcfg.sample_rate_hz,
+            expected_sha256=rec["file_sha256"],
+        )
+        if wave.size < win_samples:
+            continue
+        start_sample = max(0, (wave.size - win_samples) // 2)
+        end_sample = start_sample + win_samples
+        spec = extract_features(wave[start_sample:end_sample], fcfg).astype(np.float32, copy=False)
+        if spec.ndim != 2 or spec.shape[0] != fcfg.n_mels or not np.isfinite(spec).all():
+            continue
+        spec_nhwc = spec[:, :, None]
+        feat_sha = sha256_bytes(spec_nhwc.tobytes())
+        if feat_sha in seen_feat_hashes:
+            continue
+        seen_feat_hashes.add(feat_sha)
+        manifest_rows.append({
+            "row_index": len(feats),
+            "instance_id": rec["instance_id"],
+            "split_role": rec["split_role"],
+            "development_fold": rec["development_fold"],
+            "source_audio_sha256": rec["file_sha256"],
+            "window_start_s": round(start_sample / float(fcfg.sample_rate_hz), 6),
+            "window_end_s": round(end_sample / float(fcfg.sample_rate_hz), 6),
+            "row_feature_sha256": feat_sha,
+        })
+        feats.append(spec_nhwc)
+
+    if not feats:
+        raise ValueError("Failed to extract any finite, unique calibration feature windows.")
+
+    cal_arr = np.stack(feats, axis=0).astype(np.float32, copy=False)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    npy_path = output_dir / "calibration.npy"
+    tmp_npy = npy_path.with_suffix(".tmp.npy")
+    np.save(tmp_npy, cal_arr, allow_pickle=False)
+    tmp_npy.replace(npy_path)
+    npy_sha = sha256_file(npy_path)
+
+    manifest = {
+        "schema_version": CALIBRATION_MANIFEST_SCHEMA_VERSION,
+        "dataset_release_id": info.run_id,
+        "dataset_manifest_sha256": info.manifest_sha256,
+        "dataset_schema_version": info.schema_version,
+        "preprocessing_fingerprint": fcfg.fingerprint(),
+        "preprocessing_config": {
+            "feature_type": fcfg.feature_type,
+            "sample_rate_hz": fcfg.sample_rate_hz,
+            "channels": fcfg.channels,
+            "n_fft": fcfg.n_fft,
+            "win_length": fcfg.win_length,
+            "hop_length": fcfg.hop_length,
+            "n_mels": fcfg.n_mels,
+            "f_min_hz": fcfg.f_min_hz,
+            "f_max_hz": fcfg.f_max_hz,
+            "eps": fcfg.eps,
+            "pre_emphasis": fcfg.pre_emphasis,
+            "ei_noise_floor_db": fcfg.ei_noise_floor_db,
+            "window_length_s": win_s,
+            "fingerprint": fcfg.fingerprint(),
+        },
+        "calibration_npy_sha256": npy_sha,
+        "dtype": str(cal_arr.dtype),
+        "shape": [int(x) for x in cal_arr.shape],
+        "n_rows": int(cal_arr.shape[0]),
+        "allowed_roles": sorted(allowed_roles),
+        "held_out_fold_excluded": held_out_fold,
+        "locked_test_instances": 0,
+        "seed": int(seed),
+        "provenance_mode": "built_from_verified_dataset_v1_canonical_audio",
+        "rows": manifest_rows,
+    }
+    manifest_path = output_dir / "calibration_manifest.json"
+    atomic_write_json(manifest_path, manifest)
+    return {
+        "calibration_npy": str(npy_path),
+        "calibration_manifest": str(manifest_path),
+        "n_rows": int(cal_arr.shape[0]),
+        "shape": [int(x) for x in cal_arr.shape],
+        "calibration_npy_sha256": npy_sha,
+        "preprocessing_fingerprint": fcfg.fingerprint(),
+    }
+
+
 def verify_calibration_provenance(
     calibration_npy: Path,
     calibration_manifest_path: Path,
@@ -310,27 +491,67 @@ def verify_calibration_provenance(
     expected_dataset_manifest_sha256: str,
     expected_dataset_schema_version: str,
     expected_preprocessing_fingerprint: str | None = None,
+    expected_shape_hw: tuple[int, int] | None = None,
+    canonical_audio_df: Any | None = None,
     held_out_fold: int | None = None,
-    allowed_roles: frozenset[str] = frozenset({"train", "validation"}),
-) -> dict[str, Any]:
-    """Fail-closed provenance and anti-leakage verification for INT8 calibration spectrograms.
+    allowed_roles: frozenset[str] = frozenset({"train"}),
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Fail-closed provenance, row-alignment, and anti-leakage verification for INT8 calibration artifacts.
 
-    Cross-checks every listed `instance_id` against the authoritative `policy/split_assignments.parquet`
-    table so a forged manifest cannot claim `train` for a `locked_test`, `excluded`, or held-out-fold row.
+    Defaults strictly to `allowed_roles=frozenset({"train"})`. Never allows `locked_test` or `excluded`.
+    Reads the `.npy` bytes ONCE into memory to eliminate TOCTOU races between SHA-256 checking and loading,
+    and verifies per-row feature SHA-256 hashes, ordering, duplicate-row absence, authoritative split roles,
+    held-out fold exclusion, and (when `canonical_audio_df` is provided) authoritative source audio SHA-256.
     """
     forbidden_roles = {"locked_test", "excluded"}
-    if set(allowed_roles) & forbidden_roles:
-        raise ValueError(f"allowed_roles must never include locked_test/excluded: {sorted(allowed_roles)}")
+    if not allowed_roles or (set(allowed_roles) & forbidden_roles):
+        raise ValueError(
+            f"allowed_roles must be non-empty and never include locked_test/excluded: {sorted(allowed_roles)}"
+        )
 
     manifest = json.loads(calibration_manifest_path.read_text(encoding="utf-8"))
     if not isinstance(manifest, dict):
         raise ValueError("Calibration manifest must be a JSON object.")
+    if str(manifest.get("schema_version") or "") != CALIBRATION_MANIFEST_SCHEMA_VERSION:
+        raise ValueError(
+            f"Unsupported calibration manifest schema_version={manifest.get('schema_version')!r}; "
+            f"expected {CALIBRATION_MANIFEST_SCHEMA_VERSION!r}."
+        )
 
-    actual_npy_sha = sha256_file(calibration_npy)
+    # Single-read TOCTOU-safe load & SHA-256 verification.
+    raw_bytes = calibration_npy.read_bytes()
+    actual_npy_sha = sha256_bytes(raw_bytes)
     rec_npy_sha = str(manifest.get("calibration_npy_sha256") or "").strip()
     if rec_npy_sha != actual_npy_sha:
         raise ValueError(
             f"Calibration .npy SHA-256 mismatch: manifest={rec_npy_sha!r} vs actual={actual_npy_sha!r}."
+        )
+    try:
+        cal_arr = np.load(io.BytesIO(raw_bytes), allow_pickle=False)
+    except Exception as exc:
+        raise ValueError(f"Malformed calibration .npy file '{calibration_npy}': {exc}") from exc
+
+    if not isinstance(cal_arr, np.ndarray) or cal_arr.dtype != np.float32:
+        raise ValueError(f"Calibration .npy must have dtype float32, got {getattr(cal_arr, 'dtype', None)}.")
+    if cal_arr.ndim != 4 or cal_arr.shape[0] < 1 or cal_arr.shape[3] != 1:
+        raise ValueError(f"Calibration .npy must have NHWC shape [N>=1, H, W, 1], got {cal_arr.shape}.")
+    if expected_shape_hw is not None and (int(cal_arr.shape[1]), int(cal_arr.shape[2])) != (
+        int(expected_shape_hw[0]),
+        int(expected_shape_hw[1]),
+    ):
+        raise ValueError(
+            f"Calibration .npy spatial shape {(cal_arr.shape[1], cal_arr.shape[2])} != expected {expected_shape_hw}."
+        )
+    if not np.isfinite(cal_arr).all():
+        raise ValueError("Calibration .npy contains NaN or Inf values.")
+
+    if manifest.get("shape") != [int(x) for x in cal_arr.shape]:
+        raise ValueError(
+            f"Calibration manifest shape={manifest.get('shape')!r} != actual {list(cal_arr.shape)}."
+        )
+    if int(manifest.get("n_rows", -1)) != int(cal_arr.shape[0]):
+        raise ValueError(
+            f"Calibration manifest n_rows={manifest.get('n_rows')!r} != actual {cal_arr.shape[0]}."
         )
 
     for key, expected in (
@@ -352,57 +573,120 @@ def verify_calibration_provenance(
                 f"manifest={rec_fp!r} vs checkpoint={expected_preprocessing_fingerprint!r}."
             )
 
-    raw_ids = manifest.get("instance_ids")
-    if not isinstance(raw_ids, list) or len(raw_ids) == 0:
-        raise ValueError("Calibration manifest must list a non-empty 'instance_ids' array.")
-    instance_ids = [str(x).strip() for x in raw_ids]
-    if any(not x for x in instance_ids):
-        raise ValueError("Calibration manifest contains empty instance_id entries.")
-    if len(set(instance_ids)) != len(instance_ids):
-        raise ValueError("Calibration manifest contains duplicate instance_ids.")
+    rows = manifest.get("rows")
+    if not isinstance(rows, list) or len(rows) != int(cal_arr.shape[0]):
+        raise ValueError(
+            f"Calibration manifest 'rows' must be a list of length {cal_arr.shape[0]}, "
+            f"got {type(rows).__name__} len={len(rows) if isinstance(rows, list) else 'N/A'}."
+        )
 
-    # Cross-check authoritative split_assignments.parquet (never trust manifest roles alone).
+    # Authoritative split_assignments lookup (never trust manifest roles alone).
     sa_lookup: dict[str, tuple[str, int | None]] = {}
     for row in split_assignments_df[["instance_id", "split_role", "development_fold"]].itertuples(index=False):
         iid = str(row.instance_id)
         role = str(row.split_role)
-        fold_val = None if row.development_fold is None or (isinstance(row.development_fold, float) and np.isnan(row.development_fold)) else int(row.development_fold)
+        fold_val = _normalize_optional_fold(row.development_fold)
         sa_lookup[iid] = (role, fold_val)
 
-    missing_ids = [iid for iid in instance_ids if iid not in sa_lookup]
-    if missing_ids:
-        raise ValueError(f"Calibration instance_id(s) not found in split_assignments.parquet: {missing_ids[:5]}")
+    audio_sha_lookup: dict[str, set[str]] | None = None
+    if canonical_audio_df is not None:
+        audio_sha_lookup = {}
+        for arow in canonical_audio_df[["instance_id", "file_sha256"]].itertuples(index=False):
+            iid = str(arow.instance_id)
+            fsha = str(arow.file_sha256 or "").strip()
+            if fsha:
+                audio_sha_lookup.setdefault(iid, set()).add(fsha)
 
+    seen_ids: set[str] = set()
+    seen_feat_hashes: set[str] = set()
     seen_roles: set[str] = set()
     seen_folds: set[int] = set()
-    for iid in instance_ids:
-        role, fold_val = sa_lookup[iid]
-        if role in forbidden_roles:
+    for i, entry in enumerate(rows):
+        if not isinstance(entry, dict):
+            raise ValueError(f"Calibration manifest rows[{i}] must be a dict.")
+        raw_ridx = entry.get("row_index")
+        if isinstance(raw_ridx, bool) or not isinstance(raw_ridx, int) or raw_ridx != i:
             raise ValueError(
-                f"Calibration contamination BLOCKED: instance_id={iid!r} has forbidden split_role={role!r}."
+                f"Calibration row ordering mismatch at index {i}: row_index={raw_ridx!r}."
             )
-        if role not in allowed_roles:
+        iid = str(entry.get("instance_id") or "").strip()
+        if not iid:
+            raise ValueError(f"Calibration manifest rows[{i}] has empty instance_id.")
+        if iid in seen_ids:
+            raise ValueError(f"Calibration manifest contains duplicate instance_id={iid!r}.")
+        seen_ids.add(iid)
+
+        if iid not in sa_lookup:
+            raise ValueError(f"Calibration instance_id={iid!r} not found in split_assignments.parquet.")
+        auth_role, auth_fold = sa_lookup[iid]
+        if auth_role in forbidden_roles:
             raise ValueError(
-                f"Calibration instance_id={iid!r} has disallowed split_role={role!r} (allowed={sorted(allowed_roles)})."
+                f"Calibration contamination BLOCKED: instance_id={iid!r} has forbidden split_role={auth_role!r}."
             )
-        if held_out_fold is not None and fold_val is not None and int(fold_val) == int(held_out_fold):
+        if auth_role not in allowed_roles:
+            raise ValueError(
+                f"Calibration instance_id={iid!r} has disallowed split_role={auth_role!r} "
+                f"(allowed={sorted(allowed_roles)})."
+            )
+        decl_role = str(entry.get("split_role") or "").strip()
+        if decl_role != auth_role:
+            raise ValueError(
+                f"Calibration manifest role forgery/mismatch for {iid!r}: "
+                f"manifest={decl_role!r} vs split_assignments={auth_role!r}."
+            )
+        decl_fold = _normalize_optional_fold(entry.get("development_fold"))
+        if decl_fold != auth_fold:
+            raise ValueError(
+                f"Calibration manifest fold mismatch for {iid!r}: "
+                f"manifest={decl_fold!r} vs split_assignments={auth_fold!r}."
+            )
+        if held_out_fold is not None and auth_fold is not None and int(auth_fold) == int(held_out_fold):
             raise ValueError(
                 f"Calibration leakage BLOCKED: instance_id={iid!r} belongs to held_out_fold={held_out_fold}."
             )
-        seen_roles.add(role)
-        if fold_val is not None:
-            seen_folds.add(fold_val)
 
-    return {
+        actual_row_sha = sha256_bytes(cal_arr[i].tobytes())
+        rec_row_sha = str(entry.get("row_feature_sha256") or "").strip()
+        if rec_row_sha != actual_row_sha:
+            raise ValueError(
+                f"Calibration row[{i}] feature hash mismatch for {iid!r}: "
+                f"manifest={rec_row_sha!r} vs actual={actual_row_sha!r}."
+            )
+        if actual_row_sha in seen_feat_hashes:
+            raise ValueError(f"Calibration .npy contains duplicate feature row at index {i} ({iid!r}).")
+        seen_feat_hashes.add(actual_row_sha)
+
+        src_sha = str(entry.get("source_audio_sha256") or "").strip()
+        if not src_sha:
+            raise ValueError(f"Calibration manifest rows[{i}] ({iid!r}) missing source_audio_sha256.")
+        if audio_sha_lookup is not None:
+            valid_shas = audio_sha_lookup.get(iid, set())
+            if src_sha not in valid_shas:
+                raise ValueError(
+                    f"Calibration source_audio_sha256 mismatch for {iid!r}: "
+                    f"manifest={src_sha!r} not in canonical_audio_manifest."
+                )
+
+        seen_roles.add(auth_role)
+        if auth_fold is not None:
+            seen_folds.add(auth_fold)
+
+    prov = {
         "verified": True,
+        "schema_version": CALIBRATION_MANIFEST_SCHEMA_VERSION,
         "calibration_npy_sha256": actual_npy_sha,
         "calibration_manifest_sha256": sha256_file(calibration_manifest_path),
-        "n_instance_ids": len(instance_ids),
+        "n_rows": int(cal_arr.shape[0]),
+        "n_instance_ids": len(seen_ids),
+        "row_hashes_verified": True,
+        "source_audio_manifest_checked": audio_sha_lookup is not None,
+        "source_audio_redecoded_at_export": False,
         "roles_verified": sorted(seen_roles),
         "folds_verified": sorted(seen_folds),
         "held_out_fold_excluded": held_out_fold,
         "locked_test_instances": 0,
     }
+    return cal_arr, prov
 
 
 def emit_c_model_files(

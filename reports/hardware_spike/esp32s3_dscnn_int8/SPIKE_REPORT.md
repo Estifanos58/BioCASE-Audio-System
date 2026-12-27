@@ -91,13 +91,18 @@ idf.py build
 idf.py -p <PORT> flash monitor
 ```
 
-## 7. Independent Technical Audit Findings & Resolutions
+## 7. Deep Calibration-Lifecycle Audit & Resolutions
 
-| Finding | Verdict | Action Taken |
-|---|---|---|
-| `--calibration-npy` lacked provenance & anti-leakage verification | **GENUINE (High)** | Added `verify_calibration_provenance()` cross-checking every `instance_id` against authoritative `policy/split_assignments.parquet` (blocks `locked_test`, `excluded`, unknown/duplicate IDs, held-out fold, SHA-256 mismatch, and `preprocessing_fingerprint` mismatch). `export-student --mode esp32` now requires `--calibration-manifest` whenever `--calibration-npy` is supplied. |
-| FP32 vs INT8 parity used synthetic random inputs instead of representative audio features | **MIXED (Spike = false positive; CLI = genuine)** | For the **random-weight spike**, synthetic `[0, 1]` inputs are explicitly mandated (zero dataset audio). In **`export_esp32_tflite_int8()`**, passing a single `torch.randn` (`[-3, +3]`, `N=1`) tensor against a `[0, 1]`-calibrated model caused OOD clipping; fixed to use up to 32 deterministic in-distribution samples from `calibration_data` (or explicit `eval_data`), recording `eval_source`. |
-| `export-student --mode esp32` did not emit or hash firmware C model files | **GENUINE (Medium)** | Added `--emit-c-dir` (defaulting safely to `<output-dir>/firmware/`, never overwriting checked-in spike firmware files), emitted `model_data.{h,cc}`, validated C `symbol_prefix`, and recorded SHA-256 hashes in both `esp32_tflite_export_report.json` and `RunManifest.output_artifact_hashes`. |
+| Finding | Verdict | Severity | Action Taken |
+|---|---|---|---|
+| `allowed_roles` defaulted to `{"train", "validation"}` | **GENUINE** | High | Changed default in both `verify_calibration_provenance()` and `build_calibration_artifact_from_release()` strictly to `frozenset({"train"})`; `cli.py` explicitly passes `allowed_roles=frozenset({"train"})`. `locked_test` and `excluded` are always blocked. |
+| Manifest bound file-level SHA-256 + `instance_ids` only (no row-to-recording alignment) | **GENUINE** | High | Upgraded to `biocase_calibration_manifest_v2` with per-row `{row_index, instance_id, split_role, development_fold, source_audio_sha256, window_start_s, window_end_s, row_feature_sha256}` and added `build_calibration_artifact_from_release()` reading verified canonical WAVs read-only. |
+| TOCTOU & missing `.npy` array validation in `cli.py` | **GENUINE** | Medium | `verify_calibration_provenance()` now reads `.npy` bytes once into memory (`io.BytesIO`, `allow_pickle=False`), checks `dtype==float32`, NHWC shape, finiteness, duplicate feature rows, `row_index` int ordering, role/fold forgery against `policy/split_assignments.parquet`, and `source_audio_sha256` against `facts/canonical_audio_manifest.parquet`, returning the exact verified array. |
+| Missing `preprocessing_config.fingerprint` silently skipped fingerprint check | **GENUINE** | Medium | `cli.py` now falls back to computing `fcfg.fingerprint()` from validated `pp_dict` so preprocessing-fingerprint verification is always enforced. |
+| Calibration-subset parity vs independent evaluation ambiguity | **MIXED** | Medium | Random-weight spike synthetic inputs are intentional (zero dataset audio). In `export_esp32_tflite_int8()`, calibration-subset parity is now explicitly labeled `eval_is_independent: false` (`eval_note`: conversion smoke check only). |
+| Unused `--calibration-npy`/`--calibration-manifest` ignored in `--mode host-proxy` | **GENUINE** | Low | `cli.py` now fails closed if calibration flags are passed with `--mode host-proxy`. |
+| Re-decoding raw audio at export time | **Limitation** | Info | `source_audio_redecoded_at_export: false` is recorded honestly. Export verifies row-level hashes, manifest checksums, and authoritative split/audio metadata; matching hashes prove artifact integrity against the manifest, not full raw-audio re-extraction unless built/rebuilt via `build_calibration_artifact_from_release()`. |
+| `export-student --mode esp32` firmware C model file emission | **GENUINE** | Medium | Added `--emit-c-dir` (default `<output-dir>/firmware/`), validated C `symbol_prefix`, and recorded SHA-256 hashes in both `esp32_tflite_export_report.json` and `RunManifest.output_artifact_hashes`. |
 
 ## 8. Remaining Blockers & Next Steps
 

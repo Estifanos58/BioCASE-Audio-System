@@ -222,10 +222,14 @@ def export_esp32_tflite_int8(
     if eval_data is not None:
         eval_nhwc = np.asarray(eval_data, dtype=np.float32)
         parity_eval_source = "explicit_eval_data"
+        parity_eval_is_independent: bool | None = None
+        parity_eval_note = "Caller-supplied eval_data (must be non-locked-test)."
     else:
         n_eval = min(32, int(cal_arr.shape[0]))
         eval_nhwc = cal_arr[:n_eval]
         parity_eval_source = "calibration_subset_in_distribution"
+        parity_eval_is_independent = False
+        parity_eval_note = "Conversion smoke check on calibration subset ONLY; NOT an independent evaluation."
 
     target_c_dir = emit_c_dir if emit_c_dir is not None else (output_dir / "firmware")
     res = export_dscnn_full_int8_tflite(
@@ -240,6 +244,8 @@ def export_esp32_tflite_int8(
         emit_c_dir=target_c_dir,
     )
     res["parity"]["eval_source"] = parity_eval_source
+    res["parity"]["eval_is_independent"] = parity_eval_is_independent
+    res["parity"]["eval_note"] = parity_eval_note
     res["parity"]["n_eval_samples"] = int(eval_nhwc.shape[0])
 
     int8_bytes = int(res["int8_tflite"]["size_bytes"])

@@ -3078,11 +3078,19 @@ def export_student_cmd(
     """Phase 9: Hardware-gated ESP32 TFLite INT8 export or clearly labeled host-only dynamic INT8 proxy."""
     import torch
 
-    from biocase_training.export.tflite_int8 import derive_single_window_shape, verify_calibration_provenance
+    from biocase_training.export.tflite_int8 import (
+        build_validated_feature_config,
+        derive_single_window_shape,
+        verify_calibration_provenance,
+    )
 
     assert_output_outside_release(output_dir, release_root)
     if emit_c_dir is not None:
         assert_output_outside_release(emit_c_dir, release_root)
+    if mode == "host-proxy" and (calibration_npy is not None or calibration_manifest is not None):
+        raise click.ClickException(
+            "--calibration-npy and --calibration-manifest are only valid with --mode esp32."
+        )
     raw = yaml.safe_load(student_config.read_text(encoding="utf-8"))
     spec = HardwareDecisionSpec(**raw.get("hardware_decision", {}))
     spec.validate()
@@ -3117,6 +3125,7 @@ def export_student_cmd(
     pp_dict.setdefault("window_length_s", float(raw.get("window_length_s", 1.5)))
     pp_dict.setdefault("n_mels", int(raw.get("n_mels", 40)))
     pp_dict.setdefault("feature_type", str(raw.get("feature_type", "ei_mfe")))
+    fcfg, _ = build_validated_feature_config(pp_dict)
     n_mels, n_frames = derive_single_window_shape(pp_dict)
 
     model = build_dscnn_student(
@@ -3139,27 +3148,33 @@ def export_student_cmd(
                     "to prevent validation/locked-test calibration leakage."
                 )
             sa_df = reader.read_table("policy/split_assignments.parquet")
+            can_df = reader.read_table(
+                "facts/canonical_audio_manifest.parquet",
+                columns=["instance_id", "file_sha256"],
+            )
             expected_pp_fp = (
                 str(ck_prov["preprocessing_config"].get("fingerprint"))
                 if isinstance(ck_prov.get("preprocessing_config"), dict) and ck_prov["preprocessing_config"].get("fingerprint")
-                else None
+                else fcfg.fingerprint()
             )
             raw_ho_fold = ck_prov.get("held_out_fold")
             ho_fold = int(raw_ho_fold) if isinstance(raw_ho_fold, (int, np.integer)) and not isinstance(raw_ho_fold, bool) else None
             try:
-                cal_prov = verify_calibration_provenance(
+                cal_arr, cal_prov = verify_calibration_provenance(
                     calibration_npy,
                     calibration_manifest,
                     split_assignments_df=sa_df,
+                    canonical_audio_df=can_df,
                     expected_dataset_release_id=info.run_id,
                     expected_dataset_manifest_sha256=info.manifest_sha256,
                     expected_dataset_schema_version=info.schema_version,
                     expected_preprocessing_fingerprint=expected_pp_fp,
+                    expected_shape_hw=(n_mels, n_frames),
                     held_out_fold=ho_fold,
+                    allowed_roles=frozenset({"train"}),
                 )
             except ValueError as exc:
                 raise click.ClickException(f"Calibration provenance check failed: {exc}") from exc
-            cal_arr = np.load(calibration_npy, allow_pickle=False)
 
         c_out_dir = emit_c_dir if emit_c_dir is not None else (output_dir / "firmware")
         rep = export_esp32_tflite_int8(
@@ -3215,7 +3230,10 @@ def export_student_cmd(
                     "derived_input_shape_nhwc": rep["derived_single_window_shape_nhwc"],
                     "calibration_samples": rep["calibration_samples"],
                     "calibration_provenance_verified": bool(rep["calibration_provenance"].get("verified")),
+                    "calibration_schema_version": rep["calibration_provenance"].get("schema_version"),
+                    "calibration_row_hashes_verified": bool(rep["calibration_provenance"].get("row_hashes_verified")),
                     "parity_eval_source": rep["parity"].get("eval_source"),
+                    "parity_eval_is_independent": rep["parity"].get("eval_is_independent"),
                     "source_held_out_fold": ck_prov["held_out_fold"],
                     "source_training_code_fingerprint": ck_prov["training_code_fingerprint"],
                 },

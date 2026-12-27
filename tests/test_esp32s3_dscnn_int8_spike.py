@@ -122,6 +122,7 @@ def test_export_esp32_tflite_int8_blocks_without_calibration_and_exports_with_it
     assert rep["export_target"] == "esp32_tflite_micro_full_int8"
     assert rep["on_device_measurement_required"] is True
     assert rep["parity"]["eval_source"] == "calibration_subset_in_distribution"
+    assert rep["parity"]["eval_is_independent"] is False
     assert rep["parity"]["n_eval_samples"] == 16
     assert rep["c_model_files"] is not None
     assert (tmp_path / "exported" / "firmware" / "model_data.h").exists()
@@ -132,70 +133,134 @@ def test_export_esp32_tflite_int8_blocks_without_calibration_and_exports_with_it
     assert (tmp_path / "exported" / "esp32_tflite_export_report.json").exists()
 
 
-def test_calibration_provenance_verification_blocks_leakage_and_locked_test(tmp_path: Path) -> None:
+def test_calibration_provenance_v2_enforces_train_only_and_row_hashes(tmp_path: Path) -> None:
     import hashlib
     import pandas as pd
-    from biocase_training.export.tflite_int8 import emit_c_model_files, verify_calibration_provenance
+    from biocase_training.export.tflite_int8 import (
+        CALIBRATION_MANIFEST_SCHEMA_VERSION,
+        emit_c_model_files,
+        verify_calibration_provenance,
+    )
 
+    rng = np.random.default_rng(7)
+    arr = rng.uniform(0.0, 1.0, size=(2, 40, 72, 1)).astype(np.float32)
     cal_npy = tmp_path / "cal.npy"
-    np.save(cal_npy, np.zeros((2, 40, 72, 1), dtype=np.float32), allow_pickle=False)
+    np.save(cal_npy, arr, allow_pickle=False)
     cal_sha = hashlib.sha256(cal_npy.read_bytes()).hexdigest()
+    row_shas = [hashlib.sha256(arr[i].tobytes()).hexdigest() for i in range(2)]
 
     sa_df = pd.DataFrame([
         {"instance_id": "tr_0", "split_role": "train", "development_fold": 0},
         {"instance_id": "tr_1", "split_role": "train", "development_fold": 1},
+        {"instance_id": "val_1", "split_role": "validation", "development_fold": 1},
         {"instance_id": "ho_2", "split_role": "validation", "development_fold": 2},
         {"instance_id": "lt_0", "split_role": "locked_test", "development_fold": None},
         {"instance_id": "ex_0", "split_role": "excluded", "development_fold": None},
     ])
+    can_df = pd.DataFrame([
+        {"instance_id": "tr_0", "file_sha256": "1" * 64},
+        {"instance_id": "tr_1", "file_sha256": "2" * 64},
+        {"instance_id": "val_1", "file_sha256": "3" * 64},
+        {"instance_id": "ho_2", "file_sha256": "4" * 64},
+        {"instance_id": "lt_0", "file_sha256": "5" * 64},
+        {"instance_id": "ex_0", "file_sha256": "6" * 64},
+    ])
 
-    def _write_manifest(name: str, overrides: dict) -> Path:
+    def _rows(ids: list[str], roles: list[str], folds: list[int | None], src_shas: list[str], fshas: list[str], indices: list[int] | None = None) -> list[dict]:
+        idxs = list(range(len(ids))) if indices is None else indices
+        return [
+            {
+                "row_index": idxs[i],
+                "instance_id": ids[i],
+                "split_role": roles[i],
+                "development_fold": folds[i],
+                "source_audio_sha256": src_shas[i],
+                "window_start_s": 0.0,
+                "window_end_s": 1.5,
+                "row_feature_sha256": fshas[i],
+            }
+            for i in range(len(ids))
+        ]
+
+    def _write_manifest(name: str, overrides: dict, npy_path: Path = cal_npy) -> Path:
         base = {
-            "calibration_npy_sha256": cal_sha,
+            "schema_version": CALIBRATION_MANIFEST_SCHEMA_VERSION,
+            "calibration_npy_sha256": hashlib.sha256(npy_path.read_bytes()).hexdigest(),
             "dataset_release_id": "run_test",
             "dataset_manifest_sha256": "a" * 64,
             "dataset_schema_version": "1.0",
             "preprocessing_fingerprint": "deadbeef12345678",
-            "instance_ids": ["tr_0", "tr_1"],
+            "dtype": "float32",
+            "shape": [2, 40, 72, 1],
+            "n_rows": 2,
+            "rows": _rows(["tr_0", "tr_1"], ["train", "train"], [0, 1], ["1" * 64, "2" * 64], row_shas),
         }
         base.update(overrides)
         p = tmp_path / name
         p.write_text(json.dumps(base), encoding="utf-8")
         return p
 
-    ok_res = verify_calibration_provenance(
+    verified_arr, ok_res = verify_calibration_provenance(
         cal_npy,
         _write_manifest("ok.json", {}),
         split_assignments_df=sa_df,
+        canonical_audio_df=can_df,
         expected_dataset_release_id="run_test",
         expected_dataset_manifest_sha256="a" * 64,
         expected_dataset_schema_version="1.0",
         expected_preprocessing_fingerprint="deadbeef12345678",
+        expected_shape_hw=(40, 72),
         held_out_fold=2,
     )
+    assert np.array_equal(verified_arr, arr)
     assert ok_res["verified"] is True
+    assert ok_res["row_hashes_verified"] is True
+    assert ok_res["source_audio_manifest_checked"] is True
+    assert ok_res["source_audio_redecoded_at_export"] is False
     assert ok_res["locked_test_instances"] == 0
     assert ok_res["roles_verified"] == ["train"]
     assert ok_res["folds_verified"] == [0, 1]
 
-    for case, overrides, pattern in (
-        ("locked_test", {"instance_ids": ["tr_0", "lt_0"]}, "forbidden split_role='locked_test'"),
-        ("excluded", {"instance_ids": ["tr_0", "ex_0"]}, "forbidden split_role='excluded'"),
-        ("held_out_fold", {"instance_ids": ["tr_0", "ho_2"]}, "held_out_fold=2"),
-        ("unknown_id", {"instance_ids": ["tr_0", "ghost_99"]}, "not found"),
-        ("dup_id", {"instance_ids": ["tr_0", "tr_0"]}, "duplicate"),
-        ("bad_sha", {"calibration_npy_sha256": "0" * 64}, "SHA-256 mismatch"),
-        ("bad_pp_fp", {"preprocessing_fingerprint": "0000000000000000"}, "preprocessing_fingerprint mismatch"),
-    ):
+    # Negative cases (including validation outside held-out fold, forged role, reordered rows, dup feature row, bad audio sha)
+    dup_arr = np.stack([arr[0], arr[0]], axis=0)
+    dup_npy = tmp_path / "dup.npy"
+    np.save(dup_npy, dup_arr, allow_pickle=False)
+    dup_sha = hashlib.sha256(dup_arr[0].tobytes()).hexdigest()
+
+    nan_arr = arr.copy()
+    nan_arr[0, 0, 0, 0] = np.nan
+    nan_npy = tmp_path / "nan.npy"
+    np.save(nan_npy, nan_arr, allow_pickle=False)
+
+    cases = [
+        ("validation_outside_heldout", cal_npy, {"rows": _rows(["tr_0", "val_1"], ["train", "validation"], [0, 1], ["1" * 64, "3" * 64], row_shas)}, "disallowed split_role='validation'"),
+        ("held_out_fold", cal_npy, {"rows": _rows(["tr_0", "ho_2"], ["train", "validation"], [0, 2], ["1" * 64, "4" * 64], row_shas)}, "disallowed split_role='validation'|held_out_fold=2"),
+        ("locked_test", cal_npy, {"rows": _rows(["tr_0", "lt_0"], ["train", "locked_test"], [0, None], ["1" * 64, "5" * 64], row_shas)}, "forbidden split_role='locked_test'"),
+        ("excluded", cal_npy, {"rows": _rows(["tr_0", "ex_0"], ["train", "excluded"], [0, None], ["1" * 64, "6" * 64], row_shas)}, "forbidden split_role='excluded'"),
+        ("forged_role", cal_npy, {"rows": _rows(["tr_0", "tr_1"], ["train", "validation"], [0, 1], ["1" * 64, "2" * 64], row_shas)}, "role forgery/mismatch"),
+        ("reordered_row_index", cal_npy, {"rows": _rows(["tr_0", "tr_1"], ["train", "train"], [0, 1], ["1" * 64, "2" * 64], row_shas, indices=[1, 0])}, "row ordering mismatch"),
+        ("swapped_row_hash", cal_npy, {"rows": _rows(["tr_0", "tr_1"], ["train", "train"], [0, 1], ["1" * 64, "2" * 64], [row_shas[1], row_shas[0]])}, "feature hash mismatch"),
+        ("unknown_id", cal_npy, {"rows": _rows(["tr_0", "ghost"], ["train", "train"], [0, 1], ["1" * 64, "2" * 64], row_shas)}, "not found"),
+        ("dup_id", cal_npy, {"rows": _rows(["tr_0", "tr_0"], ["train", "train"], [0, 0], ["1" * 64, "1" * 64], row_shas)}, "duplicate instance_id"),
+        ("bad_audio_sha", cal_npy, {"rows": _rows(["tr_0", "tr_1"], ["train", "train"], [0, 1], ["1" * 64, "f" * 64], row_shas)}, "source_audio_sha256 mismatch"),
+        ("bad_npy_sha", cal_npy, {"calibration_npy_sha256": "0" * 64}, "SHA-256 mismatch"),
+        ("bad_pp_fp", cal_npy, {"preprocessing_fingerprint": "0000000000000000"}, "preprocessing_fingerprint mismatch"),
+        ("bad_schema", cal_npy, {"schema_version": "legacy_v1"}, "schema_version"),
+        ("dup_feat_row", dup_npy, {"rows": _rows(["tr_0", "tr_1"], ["train", "train"], [0, 1], ["1" * 64, "2" * 64], [dup_sha, dup_sha])}, "duplicate feature row"),
+        ("nan_values", nan_npy, {}, "NaN or Inf"),
+    ]
+    for case, npy_p, overrides, pattern in cases:
         with pytest.raises(ValueError, match=pattern):
             verify_calibration_provenance(
-                cal_npy,
-                _write_manifest(f"{case}.json", overrides),
+                npy_p,
+                _write_manifest(f"{case}.json", overrides, npy_path=npy_p),
                 split_assignments_df=sa_df,
+                canonical_audio_df=can_df,
                 expected_dataset_release_id="run_test",
                 expected_dataset_manifest_sha256="a" * 64,
                 expected_dataset_schema_version="1.0",
                 expected_preprocessing_fingerprint="deadbeef12345678",
+                expected_shape_hw=(40, 72),
                 held_out_fold=2,
             )
 
@@ -210,6 +275,7 @@ def test_cli_export_student_wires_calibration_manifest_and_c_dir() -> None:
     assert "--calibration-manifest" in text
     assert "--emit-c-dir" in text
     assert "verify_calibration_provenance" in text
+    assert 'allowed_roles=frozenset({"train"})' in text
 
 
 def test_spike_report_enforces_full_int8_and_parity() -> None:
