@@ -324,16 +324,20 @@ def build_calibration_artifact_from_release(
     max_samples: int = 128,
     seed: int = 20261227,
     held_out_fold: int | None = None,
+    fold_col: str | None = None,
+    overlay_df: Any | None = None,
     allowed_roles: frozenset[str] = frozenset({"train"}),
 ) -> dict[str, Any]:
     """Build a row-provenance INT8 calibration artifact strictly from authorized Dataset v1 audio.
 
-    Defaults to `allowed_roles=frozenset({"train"})`. Never permits `locked_test` or `excluded`.
+    Defaults to `allowed_roles=frozenset({"train"})` and requires `formal_use_status == "permitted"`.
+    Never permits `locked_test` or `excluded`, and refuses to write inside `release_root`.
     Loads canonical audio read-only with SHA-256 verification and runs `extract_features()`.
     """
     from biocase_training.audio.canonical import load_canonical_audio
-    from biocase_training.data.dataset_v1 import DatasetV1Reader
+    from biocase_training.release.reader import DatasetV1Reader, assert_output_outside_release
 
+    assert_output_outside_release(output_dir, release_root)
     forbidden_roles = {"locked_test", "excluded"}
     if set(allowed_roles) & forbidden_roles or not allowed_roles:
         raise ValueError(
@@ -345,9 +349,25 @@ def build_calibration_artifact_from_release(
     fcfg, win_s = build_validated_feature_config(pp_cfg)
     reader = DatasetV1Reader(release_root)
     info = reader.preflight(verify_all_audio_checksums=False)
-    sa_df = reader.read_table("policy/split_assignments.parquet")[
-        ["instance_id", "split_role", "development_fold"]
-    ]
+    sa_full = reader.read_table("policy/split_assignments.parquet")
+    if "formal_use_status" not in sa_full.columns:
+        raise ValueError("policy/split_assignments.parquet missing required column 'formal_use_status'.")
+    sa_cols = ["instance_id", "split_role", "development_fold", "formal_use_status"]
+    if "overlay_development_fold" in sa_full.columns:
+        sa_cols.append("overlay_development_fold")
+    sa_df = sa_full[sa_cols].copy()
+    if overlay_df is not None:
+        if "instance_id" not in overlay_df.columns or "overlay_development_fold" not in overlay_df.columns:
+            raise ValueError("overlay_df must contain 'instance_id' and 'overlay_development_fold'.")
+        sa_df = sa_df.drop(columns=["overlay_development_fold"], errors="ignore").merge(
+            overlay_df[["instance_id", "overlay_development_fold"]].drop_duplicates(subset=["instance_id"]),
+            on="instance_id",
+            how="left",
+        )
+    eff_fold_col = fold_col or ("overlay_development_fold" if "overlay_development_fold" in sa_df.columns else "development_fold")
+    if eff_fold_col not in sa_df.columns:
+        raise ValueError(f"Requested fold_col={eff_fold_col!r} not present in split_assignments.")
+
     can_df = reader.read_table(
         "facts/canonical_audio_manifest.parquet",
         columns=["instance_id", "target_sample_rate_hz", "relative_path", "duration_s", "file_sha256", "status"],
@@ -360,7 +380,9 @@ def build_calibration_artifact_from_release(
         role = str(row.split_role)
         if role in forbidden_roles or role not in allowed_roles:
             continue
-        fold_val = _normalize_optional_fold(row.development_fold)
+        if str(row.formal_use_status) != "permitted":
+            continue
+        fold_val = _normalize_optional_fold(getattr(row, eff_fold_col))
         if held_out_fold is not None and fold_val is not None and int(fold_val) == int(held_out_fold):
             continue
         rel_path = str(row.relative_path or "").strip()
@@ -372,7 +394,8 @@ def build_calibration_artifact_from_release(
         eligible.append({
             "instance_id": str(row.instance_id),
             "split_role": role,
-            "development_fold": fold_val,
+            "formal_use_status": "permitted",
+            "fold_value": fold_val,
             "relative_path": rel_path,
             "file_sha256": file_sha,
             "duration_s": dur_s,
@@ -381,7 +404,8 @@ def build_calibration_artifact_from_release(
     if not eligible:
         raise ValueError(
             f"No eligible calibration recordings found for allowed_roles={sorted(allowed_roles)}, "
-            f"sample_rate_hz={fcfg.sample_rate_hz}, window_length_s={win_s}, held_out_fold={held_out_fold}."
+            f"formal_use_status='permitted', sample_rate_hz={fcfg.sample_rate_hz}, "
+            f"window_length_s={win_s}, fold_col={eff_fold_col!r}, held_out_fold={held_out_fold}."
         )
 
     eligible.sort(key=lambda r: r["instance_id"])
@@ -418,7 +442,8 @@ def build_calibration_artifact_from_release(
             "row_index": len(feats),
             "instance_id": rec["instance_id"],
             "split_role": rec["split_role"],
-            "development_fold": rec["development_fold"],
+            "formal_use_status": rec["formal_use_status"],
+            "development_fold": rec["fold_value"],
             "source_audio_sha256": rec["file_sha256"],
             "window_start_s": round(start_sample / float(fcfg.sample_rate_hz), 6),
             "window_end_s": round(end_sample / float(fcfg.sample_rate_hz), 6),
@@ -464,6 +489,7 @@ def build_calibration_artifact_from_release(
         "shape": [int(x) for x in cal_arr.shape],
         "n_rows": int(cal_arr.shape[0]),
         "allowed_roles": sorted(allowed_roles),
+        "fold_col": eff_fold_col,
         "held_out_fold_excluded": held_out_fold,
         "locked_test_instances": 0,
         "seed": int(seed),
@@ -479,7 +505,55 @@ def build_calibration_artifact_from_release(
         "shape": [int(x) for x in cal_arr.shape],
         "calibration_npy_sha256": npy_sha,
         "preprocessing_fingerprint": fcfg.fingerprint(),
+        "fold_col": eff_fold_col,
     }
+
+
+def reverify_calibration_features_from_release(
+    release_root: Path,
+    cal_arr: np.ndarray,
+    manifest: dict[str, Any],
+    pp_cfg: dict[str, Any],
+    *,
+    canonical_audio_df: Any,
+) -> dict[str, Any]:
+    """Re-decode every calibration row's canonical WAV and assert exact feature-hash reproduction."""
+    from biocase_training.audio.canonical import load_canonical_audio
+
+    fcfg, win_s = build_validated_feature_config(pp_cfg)
+    win_samples = int(round(fcfg.sample_rate_hz * win_s))
+    path_lookup: dict[tuple[str, str], str] = {}
+    for arow in canonical_audio_df[
+        ["instance_id", "target_sample_rate_hz", "relative_path", "file_sha256", "status"]
+    ].itertuples(index=False):
+        if int(arow.target_sample_rate_hz) != fcfg.sample_rate_hz:
+            continue
+        if str(arow.status or "").strip().lower() != "ok":
+            continue
+        path_lookup[(str(arow.instance_id), str(arow.file_sha256 or "").strip())] = str(arow.relative_path or "").strip()
+
+    rows = manifest["rows"]
+    for i, entry in enumerate(rows):
+        iid = str(entry["instance_id"])
+        src_sha = str(entry["source_audio_sha256"])
+        rel_path = path_lookup.get((iid, src_sha))
+        if not rel_path:
+            raise ValueError(f"Canonical audio path missing for ({iid!r}, {src_sha!r}) at sr={fcfg.sample_rate_hz}.")
+        wave, _ = load_canonical_audio(
+            release_root, rel_path, expected_sr_hz=fcfg.sample_rate_hz, expected_sha256=src_sha
+        )
+        start_sample = int(round(float(entry["window_start_s"]) * fcfg.sample_rate_hz))
+        end_sample = start_sample + win_samples
+        if start_sample < 0 or end_sample > wave.size:
+            raise ValueError(f"Window [{start_sample}, {end_sample}] out of bounds for {iid!r} (size={wave.size}).")
+        re_spec = extract_features(wave[start_sample:end_sample], fcfg).astype(np.float32, copy=False)[:, :, None]
+        re_sha = sha256_bytes(re_spec.tobytes())
+        if re_sha != str(entry["row_feature_sha256"]):
+            raise ValueError(
+                f"Source-audio-to-feature mismatch at row[{i}] ({iid!r}): "
+                f"re-extracted={re_sha!r} vs manifest={entry['row_feature_sha256']!r}."
+            )
+    return {"source_audio_redecoded_at_export": True, "rows_reverified": len(rows)}
 
 
 def verify_calibration_provenance(
@@ -487,21 +561,26 @@ def verify_calibration_provenance(
     calibration_manifest_path: Path,
     *,
     split_assignments_df: Any,
+    canonical_audio_df: Any,
     expected_dataset_release_id: str,
     expected_dataset_manifest_sha256: str,
     expected_dataset_schema_version: str,
     expected_preprocessing_fingerprint: str | None = None,
+    expected_sample_rate_hz: int | None = None,
     expected_shape_hw: tuple[int, int] | None = None,
-    canonical_audio_df: Any | None = None,
     held_out_fold: int | None = None,
+    fold_col: str | None = None,
     allowed_roles: frozenset[str] = frozenset({"train"}),
+    reverify_from_release_root: Path | None = None,
+    reverify_pp_cfg: dict[str, Any] | None = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Fail-closed provenance, row-alignment, and anti-leakage verification for INT8 calibration artifacts.
 
-    Defaults strictly to `allowed_roles=frozenset({"train"})`. Never allows `locked_test` or `excluded`.
-    Reads the `.npy` bytes ONCE into memory to eliminate TOCTOU races between SHA-256 checking and loading,
-    and verifies per-row feature SHA-256 hashes, ordering, duplicate-row absence, authoritative split roles,
-    held-out fold exclusion, and (when `canonical_audio_df` is provided) authoritative source audio SHA-256.
+    Defaults strictly to `allowed_roles=frozenset({"train"})` and requires `formal_use_status == "permitted"`.
+    Never allows `locked_test` or `excluded`. Reads the `.npy` bytes ONCE into memory to eliminate TOCTOU
+    races between SHA-256 checking and loading, and verifies per-row feature SHA-256 hashes, ordering,
+    duplicate-row absence, authoritative split roles/folds (`fold_col`), and authoritative canonical audio
+    sample rate, status (`"ok"`), and SHA-256.
     """
     forbidden_roles = {"locked_test", "excluded"}
     if not allowed_roles or (set(allowed_roles) & forbidden_roles):
@@ -580,22 +659,49 @@ def verify_calibration_provenance(
             f"got {type(rows).__name__} len={len(rows) if isinstance(rows, list) else 'N/A'}."
         )
 
-    # Authoritative split_assignments lookup (never trust manifest roles alone).
-    sa_lookup: dict[str, tuple[str, int | None]] = {}
-    for row in split_assignments_df[["instance_id", "split_role", "development_fold"]].itertuples(index=False):
+    if "formal_use_status" not in split_assignments_df.columns:
+        raise ValueError("split_assignments_df missing required column 'formal_use_status'.")
+    eff_fold_col = fold_col or (
+        "overlay_development_fold"
+        if "overlay_development_fold" in split_assignments_df.columns
+        else "development_fold"
+    )
+    if eff_fold_col not in split_assignments_df.columns:
+        raise ValueError(f"Requested fold_col={eff_fold_col!r} not in split_assignments_df.")
+    decl_fold_col = manifest.get("fold_col")
+    if decl_fold_col is not None and str(decl_fold_col) != eff_fold_col:
+        raise ValueError(
+            f"Calibration manifest fold_col={decl_fold_col!r} != expected {eff_fold_col!r}."
+        )
+
+    req_can_cols = {"instance_id", "target_sample_rate_hz", "file_sha256", "status"}
+    missing_can_cols = sorted(req_can_cols - set(canonical_audio_df.columns))
+    if missing_can_cols:
+        raise ValueError(f"canonical_audio_df missing required column(s): {missing_can_cols}.")
+
+    # Authoritative split_assignments lookup (never trust manifest roles/status alone).
+    sa_lookup: dict[str, tuple[str, int | None, str]] = {}
+    for row in split_assignments_df[
+        ["instance_id", "split_role", eff_fold_col, "formal_use_status"]
+    ].itertuples(index=False):
         iid = str(row.instance_id)
         role = str(row.split_role)
-        fold_val = _normalize_optional_fold(row.development_fold)
-        sa_lookup[iid] = (role, fold_val)
+        fold_val = _normalize_optional_fold(getattr(row, eff_fold_col))
+        fstat = str(row.formal_use_status)
+        sa_lookup[iid] = (role, fold_val, fstat)
 
-    audio_sha_lookup: dict[str, set[str]] | None = None
-    if canonical_audio_df is not None:
-        audio_sha_lookup = {}
-        for arow in canonical_audio_df[["instance_id", "file_sha256"]].itertuples(index=False):
-            iid = str(arow.instance_id)
-            fsha = str(arow.file_sha256 or "").strip()
-            if fsha:
-                audio_sha_lookup.setdefault(iid, set()).add(fsha)
+    audio_sha_lookup: dict[str, set[str]] = {}
+    for arow in canonical_audio_df[
+        ["instance_id", "target_sample_rate_hz", "file_sha256", "status"]
+    ].itertuples(index=False):
+        if expected_sample_rate_hz is not None and int(arow.target_sample_rate_hz) != int(expected_sample_rate_hz):
+            continue
+        if str(arow.status or "").strip().lower() != "ok":
+            continue
+        iid = str(arow.instance_id)
+        fsha = str(arow.file_sha256 or "").strip()
+        if fsha:
+            audio_sha_lookup.setdefault(iid, set()).add(fsha)
 
     seen_ids: set[str] = set()
     seen_feat_hashes: set[str] = set()
@@ -618,7 +724,7 @@ def verify_calibration_provenance(
 
         if iid not in sa_lookup:
             raise ValueError(f"Calibration instance_id={iid!r} not found in split_assignments.parquet.")
-        auth_role, auth_fold = sa_lookup[iid]
+        auth_role, auth_fold, auth_fstat = sa_lookup[iid]
         if auth_role in forbidden_roles:
             raise ValueError(
                 f"Calibration contamination BLOCKED: instance_id={iid!r} has forbidden split_role={auth_role!r}."
@@ -627,6 +733,11 @@ def verify_calibration_provenance(
             raise ValueError(
                 f"Calibration instance_id={iid!r} has disallowed split_role={auth_role!r} "
                 f"(allowed={sorted(allowed_roles)})."
+            )
+        if auth_fstat != "permitted":
+            raise ValueError(
+                f"Calibration instance_id={iid!r} has disallowed formal_use_status={auth_fstat!r} "
+                "(expected 'permitted')."
             )
         decl_role = str(entry.get("split_role") or "").strip()
         if decl_role != auth_role:
@@ -659,17 +770,29 @@ def verify_calibration_provenance(
         src_sha = str(entry.get("source_audio_sha256") or "").strip()
         if not src_sha:
             raise ValueError(f"Calibration manifest rows[{i}] ({iid!r}) missing source_audio_sha256.")
-        if audio_sha_lookup is not None:
-            valid_shas = audio_sha_lookup.get(iid, set())
-            if src_sha not in valid_shas:
-                raise ValueError(
-                    f"Calibration source_audio_sha256 mismatch for {iid!r}: "
-                    f"manifest={src_sha!r} not in canonical_audio_manifest."
-                )
+        valid_shas = audio_sha_lookup.get(iid, set())
+        if src_sha not in valid_shas:
+            raise ValueError(
+                f"Calibration source_audio_sha256 mismatch for {iid!r}: "
+                f"manifest={src_sha!r} not in valid status='ok' canonical_audio_manifest entries."
+            )
 
         seen_roles.add(auth_role)
         if auth_fold is not None:
             seen_folds.add(auth_fold)
+
+    redecoded = False
+    if reverify_from_release_root is not None:
+        if reverify_pp_cfg is None:
+            raise ValueError("reverify_pp_cfg is required when reverify_from_release_root is set.")
+        reverify_calibration_features_from_release(
+            reverify_from_release_root,
+            cal_arr,
+            manifest,
+            reverify_pp_cfg,
+            canonical_audio_df=canonical_audio_df,
+        )
+        redecoded = True
 
     prov = {
         "verified": True,
@@ -679,8 +802,10 @@ def verify_calibration_provenance(
         "n_rows": int(cal_arr.shape[0]),
         "n_instance_ids": len(seen_ids),
         "row_hashes_verified": True,
-        "source_audio_manifest_checked": audio_sha_lookup is not None,
-        "source_audio_redecoded_at_export": False,
+        "formal_use_status_verified": "permitted",
+        "fold_col": eff_fold_col,
+        "source_audio_manifest_checked": True,
+        "source_audio_redecoded_at_export": redecoded,
         "roles_verified": sorted(seen_roles),
         "folds_verified": sorted(seen_folds),
         "held_out_fold_excluded": held_out_fold,

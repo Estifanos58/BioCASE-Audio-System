@@ -3150,7 +3150,7 @@ def export_student_cmd(
             sa_df = reader.read_table("policy/split_assignments.parquet")
             can_df = reader.read_table(
                 "facts/canonical_audio_manifest.parquet",
-                columns=["instance_id", "file_sha256"],
+                columns=["instance_id", "target_sample_rate_hz", "relative_path", "file_sha256", "status"],
             )
             expected_pp_fp = (
                 str(ck_prov["preprocessing_config"].get("fingerprint"))
@@ -3169,9 +3169,12 @@ def export_student_cmd(
                     expected_dataset_manifest_sha256=info.manifest_sha256,
                     expected_dataset_schema_version=info.schema_version,
                     expected_preprocessing_fingerprint=expected_pp_fp,
+                    expected_sample_rate_hz=fcfg.sample_rate_hz,
                     expected_shape_hw=(n_mels, n_frames),
                     held_out_fold=ho_fold,
                     allowed_roles=frozenset({"train"}),
+                    reverify_from_release_root=release_root,
+                    reverify_pp_cfg=pp_dict,
                 )
             except ValueError as exc:
                 raise click.ClickException(f"Calibration provenance check failed: {exc}") from exc

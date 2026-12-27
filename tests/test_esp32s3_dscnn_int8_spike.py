@@ -150,20 +150,22 @@ def test_calibration_provenance_v2_enforces_train_only_and_row_hashes(tmp_path: 
     row_shas = [hashlib.sha256(arr[i].tobytes()).hexdigest() for i in range(2)]
 
     sa_df = pd.DataFrame([
-        {"instance_id": "tr_0", "split_role": "train", "development_fold": 0},
-        {"instance_id": "tr_1", "split_role": "train", "development_fold": 1},
-        {"instance_id": "val_1", "split_role": "validation", "development_fold": 1},
-        {"instance_id": "ho_2", "split_role": "validation", "development_fold": 2},
-        {"instance_id": "lt_0", "split_role": "locked_test", "development_fold": None},
-        {"instance_id": "ex_0", "split_role": "excluded", "development_fold": None},
+        {"instance_id": "tr_0", "split_role": "train", "development_fold": 0, "formal_use_status": "permitted"},
+        {"instance_id": "tr_1", "split_role": "train", "development_fold": 1, "formal_use_status": "permitted"},
+        {"instance_id": "np_1", "split_role": "train", "development_fold": 1, "formal_use_status": "pending"},
+        {"instance_id": "val_1", "split_role": "validation", "development_fold": 1, "formal_use_status": "permitted"},
+        {"instance_id": "ho_2", "split_role": "validation", "development_fold": 2, "formal_use_status": "permitted"},
+        {"instance_id": "lt_0", "split_role": "locked_test", "development_fold": None, "formal_use_status": "permitted"},
+        {"instance_id": "ex_0", "split_role": "excluded", "development_fold": None, "formal_use_status": "permitted"},
     ])
     can_df = pd.DataFrame([
-        {"instance_id": "tr_0", "file_sha256": "1" * 64},
-        {"instance_id": "tr_1", "file_sha256": "2" * 64},
-        {"instance_id": "val_1", "file_sha256": "3" * 64},
-        {"instance_id": "ho_2", "file_sha256": "4" * 64},
-        {"instance_id": "lt_0", "file_sha256": "5" * 64},
-        {"instance_id": "ex_0", "file_sha256": "6" * 64},
+        {"instance_id": "tr_0", "target_sample_rate_hz": 16000, "file_sha256": "1" * 64, "status": "ok"},
+        {"instance_id": "tr_1", "target_sample_rate_hz": 16000, "file_sha256": "2" * 64, "status": "ok"},
+        {"instance_id": "np_1", "target_sample_rate_hz": 16000, "file_sha256": "7" * 64, "status": "ok"},
+        {"instance_id": "val_1", "target_sample_rate_hz": 16000, "file_sha256": "3" * 64, "status": "ok"},
+        {"instance_id": "ho_2", "target_sample_rate_hz": 16000, "file_sha256": "4" * 64, "status": "ok"},
+        {"instance_id": "lt_0", "target_sample_rate_hz": 16000, "file_sha256": "5" * 64, "status": "ok"},
+        {"instance_id": "ex_0", "target_sample_rate_hz": 16000, "file_sha256": "6" * 64, "status": "ok"},
     ])
 
     def _rows(ids: list[str], roles: list[str], folds: list[int | None], src_shas: list[str], fshas: list[str], indices: list[int] | None = None) -> list[dict]:
@@ -209,19 +211,22 @@ def test_calibration_provenance_v2_enforces_train_only_and_row_hashes(tmp_path: 
         expected_dataset_manifest_sha256="a" * 64,
         expected_dataset_schema_version="1.0",
         expected_preprocessing_fingerprint="deadbeef12345678",
+        expected_sample_rate_hz=16000,
         expected_shape_hw=(40, 72),
         held_out_fold=2,
     )
     assert np.array_equal(verified_arr, arr)
     assert ok_res["verified"] is True
     assert ok_res["row_hashes_verified"] is True
+    assert ok_res["formal_use_status_verified"] == "permitted"
     assert ok_res["source_audio_manifest_checked"] is True
     assert ok_res["source_audio_redecoded_at_export"] is False
     assert ok_res["locked_test_instances"] == 0
     assert ok_res["roles_verified"] == ["train"]
     assert ok_res["folds_verified"] == [0, 1]
 
-    # Negative cases (including validation outside held-out fold, forged role, reordered rows, dup feature row, bad audio sha)
+    # Negative cases (including validation outside held-out fold, non-permitted formal_use_status,
+    # forged role, reordered rows, dup feature row, bad audio sha)
     dup_arr = np.stack([arr[0], arr[0]], axis=0)
     dup_npy = tmp_path / "dup.npy"
     np.save(dup_npy, dup_arr, allow_pickle=False)
@@ -233,6 +238,7 @@ def test_calibration_provenance_v2_enforces_train_only_and_row_hashes(tmp_path: 
     np.save(nan_npy, nan_arr, allow_pickle=False)
 
     cases = [
+        ("non_permitted", cal_npy, {"rows": _rows(["tr_0", "np_1"], ["train", "train"], [0, 1], ["1" * 64, "7" * 64], row_shas)}, "formal_use_status='pending'"),
         ("validation_outside_heldout", cal_npy, {"rows": _rows(["tr_0", "val_1"], ["train", "validation"], [0, 1], ["1" * 64, "3" * 64], row_shas)}, "disallowed split_role='validation'"),
         ("held_out_fold", cal_npy, {"rows": _rows(["tr_0", "ho_2"], ["train", "validation"], [0, 2], ["1" * 64, "4" * 64], row_shas)}, "disallowed split_role='validation'|held_out_fold=2"),
         ("locked_test", cal_npy, {"rows": _rows(["tr_0", "lt_0"], ["train", "locked_test"], [0, None], ["1" * 64, "5" * 64], row_shas)}, "forbidden split_role='locked_test'"),
@@ -260,14 +266,152 @@ def test_calibration_provenance_v2_enforces_train_only_and_row_hashes(tmp_path: 
                 expected_dataset_manifest_sha256="a" * 64,
                 expected_dataset_schema_version="1.0",
                 expected_preprocessing_fingerprint="deadbeef12345678",
+                expected_sample_rate_hz=16000,
                 expected_shape_hw=(40, 72),
                 held_out_fold=2,
             )
+
+    # Wrong sample rate or non-"ok" canonical status must be rejected
+    bad_sr_can = can_df.copy()
+    bad_sr_can.loc[bad_sr_can["instance_id"] == "tr_1", "target_sample_rate_hz"] = 32000
+    with pytest.raises(ValueError, match="source_audio_sha256 mismatch"):
+        verify_calibration_provenance(
+            cal_npy, _write_manifest("ok_sr.json", {}),
+            split_assignments_df=sa_df, canonical_audio_df=bad_sr_can,
+            expected_dataset_release_id="run_test", expected_dataset_manifest_sha256="a" * 64,
+            expected_dataset_schema_version="1.0", expected_preprocessing_fingerprint="deadbeef12345678",
+            expected_sample_rate_hz=16000, expected_shape_hw=(40, 72), held_out_fold=2,
+        )
+
+    bad_status_can = can_df.copy()
+    bad_status_can.loc[bad_status_can["instance_id"] == "tr_1", "status"] = "failed"
+    with pytest.raises(ValueError, match="source_audio_sha256 mismatch"):
+        verify_calibration_provenance(
+            cal_npy, _write_manifest("ok_st.json", {}),
+            split_assignments_df=sa_df, canonical_audio_df=bad_status_can,
+            expected_dataset_release_id="run_test", expected_dataset_manifest_sha256="a" * 64,
+            expected_dataset_schema_version="1.0", expected_preprocessing_fingerprint="deadbeef12345678",
+            expected_sample_rate_hz=16000, expected_shape_hw=(40, 72), held_out_fold=2,
+        )
+
+    # Overlay fold column enforcement
+    ov_sa = sa_df.copy()
+    ov_sa["overlay_development_fold"] = [0, 2, 1, 1, 2, None, None]
+    with pytest.raises(ValueError, match="fold_col|fold mismatch|held_out_fold"):
+        verify_calibration_provenance(
+            cal_npy, _write_manifest("ok_ov.json", {"fold_col": "overlay_development_fold"}),
+            split_assignments_df=ov_sa, canonical_audio_df=can_df,
+            expected_dataset_release_id="run_test", expected_dataset_manifest_sha256="a" * 64,
+            expected_dataset_schema_version="1.0", expected_preprocessing_fingerprint="deadbeef12345678",
+            expected_sample_rate_hz=16000, expected_shape_hw=(40, 72), held_out_fold=2,
+            fold_col="overlay_development_fold",
+        )
 
     dummy_tflite = tmp_path / "dummy.tflite"
     dummy_tflite.write_bytes(b"\x01\x02\x03")
     with pytest.raises(ValueError, match="symbol_prefix"):
         emit_c_model_files(dummy_tflite, tmp_path / "c_bad", symbol_prefix="bad-name;int x")
+
+
+def test_build_and_reverify_calibration_artifact_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import hashlib
+    import pandas as pd
+    import soundfile as sf
+    from types import SimpleNamespace
+    import biocase_training.release.reader as reader_mod
+    from biocase_training.export.tflite_int8 import (
+        build_calibration_artifact_from_release,
+        verify_calibration_provenance,
+    )
+
+    rel_root = tmp_path / "fake_release"
+    audio_dir = rel_root / "audio"
+    audio_dir.mkdir(parents=True)
+    sr = 16000
+    n_samples = int(1.5 * sr)
+    t = np.linspace(0.0, 1.5, n_samples, endpoint=False, dtype=np.float32)
+
+    def _make_wav(name: str, freq: float) -> tuple[str, str]:
+        p = audio_dir / name
+        wav = (0.2 * np.sin(2.0 * np.pi * freq * t)).astype(np.float32)
+        sf.write(str(p), wav, sr)
+        return f"audio/{name}", hashlib.sha256(p.read_bytes()).hexdigest()
+
+    rp_ok0, sha_ok0 = _make_wav("ok0.wav", 1200.0)
+    rp_ok1, sha_ok1 = _make_wav("ok1.wav", 2400.0)
+    rp_val, sha_val = _make_wav("val.wav", 1800.0)
+    rp_np, sha_np = _make_wav("np.wav", 900.0)
+    rp_lt, sha_lt = _make_wav("lt.wav", 3000.0)
+
+    sa_df = pd.DataFrame([
+        {"instance_id": "ok_0", "split_role": "train", "development_fold": 0, "overlay_development_fold": 0, "formal_use_status": "permitted"},
+        {"instance_id": "ok_1", "split_role": "train", "development_fold": 1, "overlay_development_fold": 1, "formal_use_status": "permitted"},
+        {"instance_id": "val_0", "split_role": "validation", "development_fold": 0, "overlay_development_fold": 0, "formal_use_status": "permitted"},
+        {"instance_id": "np_0", "split_role": "train", "development_fold": 0, "overlay_development_fold": 0, "formal_use_status": "pending"},
+        {"instance_id": "lt_0", "split_role": "locked_test", "development_fold": None, "overlay_development_fold": None, "formal_use_status": "permitted"},
+    ])
+    can_df = pd.DataFrame([
+        {"instance_id": "ok_0", "target_sample_rate_hz": sr, "relative_path": rp_ok0, "duration_s": 1.5, "file_sha256": sha_ok0, "status": "ok"},
+        {"instance_id": "ok_1", "target_sample_rate_hz": sr, "relative_path": rp_ok1, "duration_s": 1.5, "file_sha256": sha_ok1, "status": "ok"},
+        {"instance_id": "val_0", "target_sample_rate_hz": sr, "relative_path": rp_val, "duration_s": 1.5, "file_sha256": sha_val, "status": "ok"},
+        {"instance_id": "np_0", "target_sample_rate_hz": sr, "relative_path": rp_np, "duration_s": 1.5, "file_sha256": sha_np, "status": "ok"},
+        {"instance_id": "lt_0", "target_sample_rate_hz": sr, "relative_path": rp_lt, "duration_s": 1.5, "file_sha256": sha_lt, "status": "ok"},
+    ])
+
+    class _FakeReader:
+        def __init__(self, root: Path) -> None:
+            self.root = root
+
+        def preflight(self, verify_all_audio_checksums: bool = False):
+            return SimpleNamespace(run_id="fake_run", manifest_sha256="b" * 64, schema_version="1.0")
+
+        def read_table(self, rel_path: str, columns=None):
+            df = sa_df if "split_assignments" in rel_path else can_df
+            return df[list(columns)].copy() if columns else df.copy()
+
+    monkeypatch.setattr(reader_mod, "DatasetV1Reader", _FakeReader)
+    pp_cfg = {
+        "feature_type": "ei_mfe",
+        "sample_rate_hz": sr,
+        "window_length_s": 1.5,
+        "n_mels": 40,
+        "f_min_hz": 100.0,
+        "f_max_hz": 7500.0,
+        "pre_emphasis": 0.97,
+        "ei_noise_floor_db": -52.0,
+    }
+
+    # Must refuse to write inside release_root
+    with pytest.raises((PermissionError, ValueError), match="inside|release"):
+        build_calibration_artifact_from_release(rel_root, pp_cfg, rel_root / "cal_inside")
+
+    cal_out = tmp_path / "cal_outside"
+    built = build_calibration_artifact_from_release(
+        rel_root, pp_cfg, cal_out, max_samples=10, seed=42, held_out_fold=1,
+    )
+    assert built["n_rows"] == 1  # ONLY ok_0 (ok_1 is held_out_fold=1; val_0/np_0/lt_0 excluded!)
+    assert built["fold_col"] == "overlay_development_fold"
+
+    _, prov = verify_calibration_provenance(
+        Path(built["calibration_npy"]),
+        Path(built["calibration_manifest"]),
+        split_assignments_df=sa_df,
+        canonical_audio_df=can_df,
+        expected_dataset_release_id="fake_run",
+        expected_dataset_manifest_sha256="b" * 64,
+        expected_dataset_schema_version="1.0",
+        expected_preprocessing_fingerprint=built["preprocessing_fingerprint"],
+        expected_sample_rate_hz=sr,
+        expected_shape_hw=(40, 72),
+        held_out_fold=1,
+        fold_col="overlay_development_fold",
+        reverify_from_release_root=rel_root,
+        reverify_pp_cfg=pp_cfg,
+    )
+    assert prov["verified"] is True
+    assert prov["source_audio_redecoded_at_export"] is True
+    assert prov["formal_use_status_verified"] == "permitted"
+    assert prov["locked_test_instances"] == 0
 
 
 def test_cli_export_student_wires_calibration_manifest_and_c_dir() -> None:
