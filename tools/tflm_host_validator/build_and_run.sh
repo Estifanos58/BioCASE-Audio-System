@@ -7,6 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 BUILD_DIR="${TFLM_BUILD_DIR:-/tmp/biocase_tflm_build}"
 MODEL_PATH="${1:-${REPO_ROOT}/reports/hardware_spike/esp32s3_dscnn_int8/dscnn_single_window_random_full_int8.tflite}"
+MODEL_PATH="$(realpath "${MODEL_PATH}")"
 ARENA_BYTES="${2:-262144}"
 
 echo "Building pinned tflite-micro (${TFLM_COMMIT}) in ${BUILD_DIR}"
