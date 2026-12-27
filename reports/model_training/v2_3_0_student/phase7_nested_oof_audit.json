@@ -1,0 +1,7 @@
+{
+  "n_records": 1491,
+  "n_xc_oof": 1004,
+  "n_esc50_train": 487,
+  "locked_test_records": 0,
+  "oof_parquet_sha256": "1beffb7b344e5922daf6888c44f40c4e7338cd0fdafdce3f575800c41564d94e"
+}
