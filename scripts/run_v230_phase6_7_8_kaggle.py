@@ -82,6 +82,9 @@ def discover_release(input_root: Path, expected_manifest_sha: str) -> Path:
     raise FileNotFoundError(f"Dataset v1 release ({expected_manifest_sha}) not found under {input_root}.")
 
 
+import re
+
+
 def discover_teacher_checkpoints(input_root: Path, expected_hashes: dict[str, str]) -> dict[int, tuple[Path, str]]:
     found: dict[int, tuple[Path, str]] = {}
     for fname, exp_sha in sorted(expected_hashes.items()):
@@ -91,7 +94,10 @@ def discover_teacher_checkpoints(input_root: Path, expected_hashes: dict[str, st
         act_sha = sha256_file(matches[0])
         if act_sha != exp_sha:
             raise ValueError(f"Teacher checkpoint SHA-256 mismatch for {fname}: expected={exp_sha}, actual={act_sha}")
-        fold = int(fname.split("_f")[1].split(".")[0])
+        m = re.search(r"_f(\d+)_fp32\.pt$", fname)
+        if not m:
+            raise ValueError(f"Could not parse fold index from teacher checkpoint filename: {fname!r}")
+        fold = int(m.group(1))
         found[fold] = (matches[0], act_sha)
     if sorted(found.keys()) != [0, 1, 2, 3, 4]:
         raise ValueError(f"Expected teacher folds [0,1,2,3,4], got {sorted(found.keys())}.")
