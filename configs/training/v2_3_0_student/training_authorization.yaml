@@ -27,11 +27,11 @@ authorized_teacher:
   within_xc_macro_f1_dev: 0.91545
   oof_predictions_sha256: "af8bb459ea96e24c2e27986fae3b157e379a39ddba21a4daaab5b114e45c5757"
   checkpoint_hashes:
-    model_s202604_f0.pt: "3b1546125ce21ead696f96b897436eadbb5d7a7fbf9d166f3090db237f3f5699"
-    model_s202604_f1.pt: "d46b469a62fea241a6ceabdae5329105b80a573eaafcf8b37f6ee3f8ecbec286"
-    model_s202604_f2.pt: "191140105a138ff36ccfc8c802e6240d6424c76bbd932e56571de0695475db43"
-    model_s202604_f3.pt: "02e135f09a539d6b50169cb545dc60c761febffc82906321b741b6775ca4144f"
-    model_s202604_f4.pt: "3596739f0150baf8795da18694ca80f36dec9a75325e6be1e18bbd580550a44e"
+    model_s202604_f0_fp32.pt: "3b1546125ce21ead696f96b897436eadbb5d7a7fbf9d166f3090db237f3f5699"
+    model_s202604_f1_fp32.pt: "d46b469a62fea241a6ceabdae5329105b80a573eaafcf8b37f6ee3f8ecbec286"
+    model_s202604_f2_fp32.pt: "191140105a138ff36ccfc8c802e6240d6424c76bbd932e56571de0695475db43"
+    model_s202604_f3_fp32.pt: "02e135f09a539d6b50169cb545dc60c761febffc82906321b741b6775ca4144f"
+    model_s202604_f4_fp32.pt: "3596739f0150baf8795da18694ca80f36dec9a75325e6be1e18bbd580550a44e"
 
 authorized_student_experiments:
   - EXP-S1_dscnn_16k_direct
