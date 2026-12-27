@@ -326,6 +326,8 @@ def build_calibration_artifact_from_release(
     held_out_fold: int | None = None,
     fold_col: str | None = None,
     overlay_df: Any | None = None,
+    grouping_overlay_version: str | None = None,
+    overlay_manifest_sha256: str | None = None,
     allowed_roles: frozenset[str] = frozenset({"train"}),
 ) -> dict[str, Any]:
     """Build a row-provenance INT8 calibration artifact strictly from authorized Dataset v1 audio.
@@ -356,11 +358,19 @@ def build_calibration_artifact_from_release(
     if "overlay_development_fold" in sa_full.columns:
         sa_cols.append("overlay_development_fold")
     sa_df = sa_full[sa_cols].copy()
+    if not sa_df["instance_id"].is_unique:
+        raise ValueError("split_assignments.parquet contains duplicate instance_id values.")
     if overlay_df is not None:
         if "instance_id" not in overlay_df.columns or "overlay_development_fold" not in overlay_df.columns:
             raise ValueError("overlay_df must contain 'instance_id' and 'overlay_development_fold'.")
+        if not overlay_df["instance_id"].is_unique:
+            raise ValueError("overlay_df contains duplicate/conflicting instance_id mappings.")
+        if bool(grouping_overlay_version) != bool(overlay_manifest_sha256):
+            raise ValueError(
+                "Both grouping_overlay_version and overlay_manifest_sha256 must be provided together."
+            )
         sa_df = sa_df.drop(columns=["overlay_development_fold"], errors="ignore").merge(
-            overlay_df[["instance_id", "overlay_development_fold"]].drop_duplicates(subset=["instance_id"]),
+            overlay_df[["instance_id", "overlay_development_fold"]],
             on="instance_id",
             how="left",
         )
@@ -490,6 +500,8 @@ def build_calibration_artifact_from_release(
         "n_rows": int(cal_arr.shape[0]),
         "allowed_roles": sorted(allowed_roles),
         "fold_col": eff_fold_col,
+        "grouping_overlay_version": grouping_overlay_version,
+        "overlay_manifest_sha256": overlay_manifest_sha256,
         "held_out_fold_excluded": held_out_fold,
         "locked_test_instances": 0,
         "seed": int(seed),
@@ -506,6 +518,8 @@ def build_calibration_artifact_from_release(
         "calibration_npy_sha256": npy_sha,
         "preprocessing_fingerprint": fcfg.fingerprint(),
         "fold_col": eff_fold_col,
+        "grouping_overlay_version": grouping_overlay_version,
+        "overlay_manifest_sha256": overlay_manifest_sha256,
     }
 
 
@@ -553,6 +567,10 @@ def reverify_calibration_features_from_release(
                 f"Source-audio-to-feature mismatch at row[{i}] ({iid!r}): "
                 f"re-extracted={re_sha!r} vs manifest={entry['row_feature_sha256']!r}."
             )
+        if not np.array_equal(re_spec, cal_arr[i]):
+            raise ValueError(
+                f"In-memory calibration array row[{i}] ({iid!r}) differs from re-extracted features."
+            )
     return {"source_audio_redecoded_at_export": True, "rows_reverified": len(rows)}
 
 
@@ -570,6 +588,8 @@ def verify_calibration_provenance(
     expected_shape_hw: tuple[int, int] | None = None,
     held_out_fold: int | None = None,
     fold_col: str | None = None,
+    expected_grouping_overlay_version: str | None = None,
+    expected_overlay_manifest_sha256: str | None = None,
     allowed_roles: frozenset[str] = frozenset({"train"}),
     reverify_from_release_root: Path | None = None,
     reverify_pp_cfg: dict[str, Any] | None = None,
@@ -674,6 +694,31 @@ def verify_calibration_provenance(
             f"Calibration manifest fold_col={decl_fold_col!r} != expected {eff_fold_col!r}."
         )
 
+    decl_ov_ver = manifest.get("grouping_overlay_version")
+    decl_ov_sha = manifest.get("overlay_manifest_sha256")
+    if expected_grouping_overlay_version is not None:
+        if str(decl_ov_ver or "") != str(expected_grouping_overlay_version):
+            raise ValueError(
+                f"Calibration manifest grouping_overlay_version={decl_ov_ver!r} "
+                f"!= expected {expected_grouping_overlay_version!r}."
+            )
+    elif decl_ov_ver is not None:
+        raise ValueError(
+            f"Unexpected grouping_overlay_version={decl_ov_ver!r} in calibration manifest "
+            "when no grouping overlay is expected."
+        )
+    if expected_overlay_manifest_sha256 is not None:
+        if str(decl_ov_sha or "") != str(expected_overlay_manifest_sha256):
+            raise ValueError(
+                f"Calibration manifest overlay_manifest_sha256={decl_ov_sha!r} "
+                f"!= expected {expected_overlay_manifest_sha256!r}."
+            )
+    elif decl_ov_sha is not None:
+        raise ValueError(
+            f"Unexpected overlay_manifest_sha256={decl_ov_sha!r} in calibration manifest "
+            "when no grouping overlay is expected."
+        )
+
     req_can_cols = {"instance_id", "target_sample_rate_hz", "file_sha256", "status"}
     missing_can_cols = sorted(req_can_cols - set(canonical_audio_df.columns))
     if missing_can_cols:
@@ -685,6 +730,10 @@ def verify_calibration_provenance(
         ["instance_id", "split_role", eff_fold_col, "formal_use_status"]
     ].itertuples(index=False):
         iid = str(row.instance_id)
+        if iid in sa_lookup:
+            raise ValueError(
+                f"split_assignments_df contains duplicate/conflicting instance_id={iid!r}."
+            )
         role = str(row.split_role)
         fold_val = _normalize_optional_fold(getattr(row, eff_fold_col))
         fstat = str(row.formal_use_status)
@@ -804,6 +853,8 @@ def verify_calibration_provenance(
         "row_hashes_verified": True,
         "formal_use_status_verified": "permitted",
         "fold_col": eff_fold_col,
+        "grouping_overlay_version": expected_grouping_overlay_version,
+        "overlay_manifest_sha256": expected_overlay_manifest_sha256,
         "source_audio_manifest_checked": True,
         "source_audio_redecoded_at_export": redecoded,
         "roles_verified": sorted(seen_roles),

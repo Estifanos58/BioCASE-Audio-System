@@ -294,17 +294,75 @@ def test_calibration_provenance_v2_enforces_train_only_and_row_hashes(tmp_path: 
             expected_sample_rate_hz=16000, expected_shape_hw=(40, 72), held_out_fold=2,
         )
 
-    # Overlay fold column enforcement
+    # Overlay fold column + version/SHA-256 + duplicate instance_id enforcement
     ov_sa = sa_df.copy()
-    ov_sa["overlay_development_fold"] = [0, 2, 1, 1, 2, None, None]
-    with pytest.raises(ValueError, match="fold_col|fold mismatch|held_out_fold"):
+    ov_sa["overlay_development_fold"] = [0, 2, 1, 1, 2, None, None]  # tr_1 moved to held_out_fold=2!
+    ov_ver = "2.1.0"
+    ov_sha = "c" * 64
+    with pytest.raises(ValueError, match="held_out_fold=2|fold mismatch"):
         verify_calibration_provenance(
-            cal_npy, _write_manifest("ok_ov.json", {"fold_col": "overlay_development_fold"}),
+            cal_npy,
+            _write_manifest("ok_ov_leak.json", {
+                "fold_col": "overlay_development_fold",
+                "grouping_overlay_version": ov_ver,
+                "overlay_manifest_sha256": ov_sha,
+            }),
             split_assignments_df=ov_sa, canonical_audio_df=can_df,
             expected_dataset_release_id="run_test", expected_dataset_manifest_sha256="a" * 64,
             expected_dataset_schema_version="1.0", expected_preprocessing_fingerprint="deadbeef12345678",
             expected_sample_rate_hz=16000, expected_shape_hw=(40, 72), held_out_fold=2,
             fold_col="overlay_development_fold",
+            expected_grouping_overlay_version=ov_ver,
+            expected_overlay_manifest_sha256=ov_sha,
+        )
+
+    ov_sa_ok = sa_df.copy()
+    ov_sa_ok["overlay_development_fold"] = [0, 1, 1, 1, 2, None, None]
+    _, ov_prov = verify_calibration_provenance(
+        cal_npy,
+        _write_manifest("ok_ov_valid.json", {
+            "fold_col": "overlay_development_fold",
+            "grouping_overlay_version": ov_ver,
+            "overlay_manifest_sha256": ov_sha,
+        }),
+        split_assignments_df=ov_sa_ok, canonical_audio_df=can_df,
+        expected_dataset_release_id="run_test", expected_dataset_manifest_sha256="a" * 64,
+        expected_dataset_schema_version="1.0", expected_preprocessing_fingerprint="deadbeef12345678",
+        expected_sample_rate_hz=16000, expected_shape_hw=(40, 72), held_out_fold=2,
+        fold_col="overlay_development_fold",
+        expected_grouping_overlay_version=ov_ver,
+        expected_overlay_manifest_sha256=ov_sha,
+    )
+    assert ov_prov["grouping_overlay_version"] == ov_ver
+    assert ov_prov["overlay_manifest_sha256"] == ov_sha
+
+    for name, overrides, exp_ver, exp_sha, pat in (
+        ("ov_missing_ver", {"fold_col": "overlay_development_fold"}, ov_ver, ov_sha, "grouping_overlay_version"),
+        ("ov_bad_ver", {"fold_col": "overlay_development_fold", "grouping_overlay_version": "9.9.9", "overlay_manifest_sha256": ov_sha}, ov_ver, ov_sha, "grouping_overlay_version"),
+        ("ov_bad_sha", {"fold_col": "overlay_development_fold", "grouping_overlay_version": ov_ver, "overlay_manifest_sha256": "d" * 64}, ov_ver, ov_sha, "overlay_manifest_sha256"),
+        ("ov_unexpected", {"fold_col": "development_fold", "grouping_overlay_version": ov_ver, "overlay_manifest_sha256": ov_sha}, None, None, "Unexpected grouping_overlay_version"),
+    ):
+        with pytest.raises(ValueError, match=pat):
+            verify_calibration_provenance(
+                cal_npy, _write_manifest(f"{name}.json", overrides),
+                split_assignments_df=ov_sa_ok, canonical_audio_df=can_df,
+                expected_dataset_release_id="run_test", expected_dataset_manifest_sha256="a" * 64,
+                expected_dataset_schema_version="1.0", expected_preprocessing_fingerprint="deadbeef12345678",
+                expected_sample_rate_hz=16000, expected_shape_hw=(40, 72), held_out_fold=2,
+                fold_col="overlay_development_fold" if exp_ver else "development_fold",
+                expected_grouping_overlay_version=exp_ver,
+                expected_overlay_manifest_sha256=exp_sha,
+            )
+
+    # Duplicate/conflicting instance_id in split_assignments_df must fail closed
+    dup_sa = pd.concat([sa_df, sa_df.iloc[[0]]], ignore_index=True)
+    with pytest.raises(ValueError, match="duplicate/conflicting instance_id"):
+        verify_calibration_provenance(
+            cal_npy, _write_manifest("ok_dup_sa.json", {}),
+            split_assignments_df=dup_sa, canonical_audio_df=can_df,
+            expected_dataset_release_id="run_test", expected_dataset_manifest_sha256="a" * 64,
+            expected_dataset_schema_version="1.0", expected_preprocessing_fingerprint="deadbeef12345678",
+            expected_sample_rate_hz=16000, expected_shape_hw=(40, 72), held_out_fold=2,
         )
 
     dummy_tflite = tmp_path / "dummy.tflite"
@@ -417,7 +475,11 @@ def test_build_and_reverify_calibration_artifact_end_to_end(tmp_path: Path, monk
 def test_cli_export_student_wires_calibration_manifest_and_c_dir() -> None:
     text = CLI_PATH.read_text(encoding="utf8")
     assert "--calibration-manifest" in text
+    assert "--overlay-dir" in text
     assert "--emit-c-dir" in text
+    assert "load_grouping_overlay" in text
+    assert "expected_grouping_overlay_version" in text
+    assert "expected_overlay_manifest_sha256" in text
     assert "verify_calibration_provenance" in text
     assert 'allowed_roles=frozenset({"train"})' in text
 

@@ -230,6 +230,9 @@ def _extract_checkpoint_state_and_provenance(checkpoint_path: Path) -> tuple[dic
         "training_code_fingerprint": ck_meta.get("training_code_fingerprint"),
         "data_manifest_hash": ck_meta.get("data_manifest_hash"),
         "held_out_fold": ck_meta.get("held_out_fold"),
+        "fold_col": ck_meta.get("fold_col"),
+        "grouping_overlay_version": ck_meta.get("grouping_overlay_version"),
+        "overlay_manifest_sha256": ck_meta.get("overlay_manifest_sha256"),
         "source_teacher_oof_sha256": ck_meta.get("source_teacher_oof_sha256"),
     }
     return payload["model_state_dict"], provenance
@@ -3063,6 +3066,7 @@ def train_student_cmd(
 @click.option("--mode", type=click.Choice(["esp32", "host-proxy"]), default="esp32", help="'esp32' gates real TFLite Micro INT8 export; 'host-proxy' runs non-ESP32 PyTorch dynamic INT8 Linear check.")
 @click.option("--calibration-npy", type=click.Path(exists=True, path_type=Path), default=None, help="Approved representative NHWC float32 calibration spectrograms [N, n_mels, n_frames, 1] required for --mode esp32.")
 @click.option("--calibration-manifest", type=click.Path(exists=True, path_type=Path), default=None, help="JSON provenance manifest verified against policy/split_assignments.parquet (required with --calibration-npy).")
+@click.option("--overlay-dir", type=click.Path(exists=True, path_type=Path), default=None, help="Grouping overlay directory matching checkpoint provenance (required when checkpoint used an overlay).")
 @click.option("--emit-c-dir", type=click.Path(path_type=Path), default=None, help="Optional directory for generated model_data.{h,cc} (defaults to <output-dir>/firmware).")
 @click.option("--output-dir", type=click.Path(path_type=Path), default=Path("reports/model_training/deployment"))
 def export_student_cmd(
@@ -3072,6 +3076,7 @@ def export_student_cmd(
     mode: str,
     calibration_npy: Path | None,
     calibration_manifest: Path | None,
+    overlay_dir: Path | None,
     emit_c_dir: Path | None,
     output_dir: Path,
 ) -> None:
@@ -3141,6 +3146,20 @@ def export_student_cmd(
     if mode == "esp32":
         cal_arr = None
         cal_prov = None
+        ck_ov_ver = ck_prov.get("grouping_overlay_version")
+        ck_ov_sha = ck_prov.get("overlay_manifest_sha256")
+        ck_fold_col = ck_prov.get("fold_col")
+        expects_overlay = bool(ck_ov_ver or ck_ov_sha or ck_fold_col == "overlay_development_fold")
+        if expects_overlay and overlay_dir is None:
+            raise click.ClickException(
+                "Student checkpoint records grouping-overlay provenance "
+                f"(version={ck_ov_ver!r}, sha256={ck_ov_sha!r}, fold_col={ck_fold_col!r}); "
+                "--overlay-dir is required and cannot be omitted."
+            )
+        if not expects_overlay and overlay_dir is not None:
+            raise click.ClickException(
+                "Student checkpoint has no grouping-overlay provenance, but --overlay-dir was supplied."
+            )
         if calibration_npy is not None:
             if calibration_manifest is None:
                 raise click.ClickException(
@@ -3148,6 +3167,35 @@ def export_student_cmd(
                     "to prevent validation/locked-test calibration leakage."
                 )
             sa_df = reader.read_table("policy/split_assignments.parquet")
+            eff_fold_col = "development_fold"
+            ov_ver_verified: str | None = None
+            ov_sha_verified: str | None = None
+            if overlay_dir is not None:
+                from biocase_training.data.grouping_overlay import load_grouping_overlay
+
+                ov_df, ov_meta = load_grouping_overlay(
+                    overlay_dir,
+                    expected_parent_manifest_sha256=info.manifest_sha256,
+                    require_parent_match=True,
+                    development_only=True,
+                )
+                ov_ver_verified = str(ov_meta.get("grouping_overlay_version") or "")
+                ov_sha_verified = str(ov_meta.get("overlay_manifest_sha256") or "")
+                if ck_ov_ver and str(ck_ov_ver) != ov_ver_verified:
+                    raise click.ClickException(
+                        f"Grouping overlay version mismatch: checkpoint={ck_ov_ver!r} vs overlay={ov_ver_verified!r}."
+                    )
+                if ck_ov_sha and str(ck_ov_sha) != ov_sha_verified:
+                    raise click.ClickException(
+                        f"Grouping overlay manifest SHA-256 mismatch: checkpoint={ck_ov_sha!r} vs overlay={ov_sha_verified!r}."
+                    )
+                export_inputs["grouping_overlay/overlay_manifest.json"] = ov_sha_verified
+                sa_df = sa_df.drop(columns=["overlay_development_fold"], errors="ignore").merge(
+                    ov_df[["instance_id", "overlay_development_fold"]],
+                    on="instance_id",
+                    how="left",
+                )
+                eff_fold_col = "overlay_development_fold"
             can_df = reader.read_table(
                 "facts/canonical_audio_manifest.parquet",
                 columns=["instance_id", "target_sample_rate_hz", "relative_path", "file_sha256", "status"],
@@ -3172,6 +3220,9 @@ def export_student_cmd(
                     expected_sample_rate_hz=fcfg.sample_rate_hz,
                     expected_shape_hw=(n_mels, n_frames),
                     held_out_fold=ho_fold,
+                    fold_col=eff_fold_col,
+                    expected_grouping_overlay_version=ov_ver_verified,
+                    expected_overlay_manifest_sha256=ov_sha_verified,
                     allowed_roles=frozenset({"train"}),
                     reverify_from_release_root=release_root,
                     reverify_pp_cfg=pp_dict,
