@@ -26,19 +26,12 @@ make -f tensorflow/lite/micro/tools/make/Makefile \
 
 TFLM_LIB="$(find gen/linux_x86_64*/lib -name 'libtensorflow-microlite.a' | head -n 1)"
 TFLM_GEN_DIR="$(dirname "$(dirname "${TFLM_LIB}")")"
-TFLM_SCHEMA_INC=""
-SCHEMA_FOUND="$(find . -name 'schema_generated.h' | head -n 1 || true)"
-if [ -n "${SCHEMA_FOUND}" ]; then
-  # Strip trailing /tensorflow/lite/schema/schema_generated.h
-  TFLM_SCHEMA_INC="-I${SCHEMA_FOUND%/tensorflow/lite/schema/schema_generated.h}"
-fi
-echo "Built TFLM library: ${TFLM_LIB} (gen=${TFLM_GEN_DIR}, schema_inc=${TFLM_SCHEMA_INC})"
+echo "Built TFLM library: ${TFLM_LIB} (gen=${TFLM_GEN_DIR})"
 
 g++ -std=c++17 -O2 -Wall -Wextra \
   -DTF_LITE_STATIC_MEMORY \
   -I. \
   -I"${TFLM_GEN_DIR}/genfiles" \
-  ${TFLM_SCHEMA_INC} \
   -Ithird_party/flatbuffers/include \
   -Ithird_party/gemmlowp \
   -Ithird_party/ruy \
