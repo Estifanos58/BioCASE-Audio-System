@@ -1,0 +1,58 @@
+# PROVISIONAL Hardware Target — NOT purchased, NOT physically validated, NOT approved for Phase 9 export.
+# Keeps configs/training/student.yaml hardware_decision.owner_approved: false untouched.
+provisional: true
+purchased: false
+physically_validated: false
+owner_approved: false
+selected_date: "2026-12-27"
+
+board:
+  model: "ESP32-S3-DevKitC-1 N8R8"
+  flash_mb: 8
+  psram_mb: 8
+  notes: "Provisional target selected by owner; not yet purchased or physically profiled."
+
+microphone:
+  model: "PUI Audio DMM-4026-B-I2S-R"
+  interface: "I2S"
+  carrier_note: "Requires suitable carrier/breakout PCB."
+  capture_sample_rate_hz: 32000
+  channels: 1
+
+model_input_benchmark:
+  window_length_s: 1.5
+  feature_type: "ei_mfe"
+  n_mels: 40
+  n_fft: 1024
+  win_length: 1024
+  hop_length: 320
+  f_min_hz: 100.0
+  pre_emphasis: 0.97
+  ei_noise_floor_db: -52.0
+  candidates:
+    sr_16000:
+      sample_rate_hz: 16000
+      f_max_hz: 7500.0
+      expected_shape_hw: [40, 72]
+    sr_32000:
+      sample_rate_hz: 32000
+      f_max_hz: 14000.0
+      expected_shape_hw: [40, 147]
+
+student_architecture:
+  architecture: "dscnn_student"
+  width: 48
+  num_blocks: 3
+  pooling_mode: "mean"
+  dropout: 0.15
+  num_targets: 3
+
+distillation:
+  teacher_experiment_id: "EXP-05b_convnext_small_fp32_esc50_hn"
+  kd_weight: 0.5
+  kd_temperature: 2.0
+  seeds: [202604, 202605]
+  epochs: 30
+  batch_size: 32
+  learning_rate: 1.0e-3
+  weight_decay: 1.0e-4
