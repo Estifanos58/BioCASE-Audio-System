@@ -2839,11 +2839,14 @@ def train_student_cmd(
     status_lut = manifest_df[attach_cols].drop_duplicates(subset=["instance_id"])
     sa_with_status = sa_df.merge(status_lut, on="instance_id", how="left")
     audit_path = teacher_oof_audit if teacher_oof_audit is not None else teacher_oof.parent / "nested_oof_teacher_audit.json"
+    stu_ftype = str(stu_cfg_raw.get("feature_type", "ei_mfe"))
+    stu_pre = float(stu_cfg_raw.get("pre_emphasis", 0.97 if stu_ftype == "ei_mfe" else 0.0))
     fcfg = FeatureConfig(
-        feature_type=str(stu_cfg_raw.get("feature_type", "ei_mfe")),
+        feature_type=stu_ftype,
         sample_rate_hz=eff_sr,
         n_mels=int(stu_cfg_raw.get("n_mels", 40)),
         f_max_hz=min(7500.0, eff_sr / 2.0 - 200.0),
+        pre_emphasis=stu_pre,
     )
     base_samples, win_df, load_report = _load_bag_samples_from_release(
         reader, manifest_df, lp, eff_wl, eff_sr, eff_fwc, fcfg, output_dir / "feature_cache",
@@ -2895,7 +2898,16 @@ def train_student_cmd(
     stu_pp_cfg = {
         "feature_type": fcfg.feature_type,
         "sample_rate_hz": eff_sr,
+        "channels": fcfg.channels,
+        "n_fft": fcfg.n_fft,
+        "win_length": fcfg.win_length,
+        "hop_length": fcfg.hop_length,
         "n_mels": fcfg.n_mels,
+        "f_min_hz": fcfg.f_min_hz,
+        "f_max_hz": fcfg.f_max_hz,
+        "eps": fcfg.eps,
+        "pre_emphasis": fcfg.pre_emphasis,
+        "ei_noise_floor_db": fcfg.ei_noise_floor_db,
         "window_length_s": eff_wl,
         "fixed_window_count": eff_fwc,
         "fingerprint": fcfg.fingerprint(),

@@ -529,6 +529,24 @@ def test_cli_export_student_wires_calibration_manifest_and_c_dir() -> None:
     assert "expected_overlay_manifest_sha256" in text
     assert "verify_calibration_provenance" in text
     assert 'allowed_roles=frozenset({"train"})' in text
+    # Phase 8 train-student must persist full ei_mfe preprocessing config including pre_emphasis=0.97
+    assert 'stu_pre = float(stu_cfg_raw.get("pre_emphasis", 0.97 if stu_ftype == "ei_mfe" else 0.0))' in text
+    assert '"pre_emphasis": fcfg.pre_emphasis' in text
+
+
+def test_tflm_host_validator_artifacts_present_and_pinned() -> None:
+    validator_cc = REPO_ROOT / "tools/tflm_host_validator/main.cc"
+    build_sh = REPO_ROOT / "tools/tflm_host_validator/build_and_run.sh"
+    verify_py = REPO_ROOT / "tools/tflm_host_validator/verify_parity.py"
+    wf = REPO_ROOT / ".github/workflows/tflm_host_validation.yml"
+    for p in (validator_cc, build_sh, verify_py, wf):
+        assert p.exists(), f"Missing {p}"
+    cc_txt = validator_cc.read_text(encoding="utf8")
+    assert "AllOpsResolver" not in cc_txt
+    assert "MicroMutableOpResolver<5>" in cc_txt
+    assert "arena_used_bytes" in cc_txt
+    sh_txt = build_sh.read_text(encoding="utf8")
+    assert "0afb6241d6e1e08e2f09efc4db2ba9eda538794c" in sh_txt
 
 
 def test_spike_report_enforces_full_int8_and_parity() -> None:
