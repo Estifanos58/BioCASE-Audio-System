@@ -1,0 +1,50 @@
+# PROVISIONAL — ESP32-S3 Full-INT8 Toolchain Feasibility Spike ONLY
+# Does NOT modify configs/training/student.yaml or any authorization/policy file.
+# Does NOT set hardware_decision.owner_approved (remains unapproved).
+# Uses randomly initialized weights and synthetic calibration data ONLY (zero dataset audio).
+provisional: true
+spike_id: esp32s3_dscnn_int8_feasibility_spike
+purpose: toolchain_feasibility_only_no_accuracy_claim
+weights_source: random_init_seed_20261227
+calibration_source: synthetic_uniform_0_1_only
+dataset_audio_used: false
+target_hardware:
+  board: "no board available (provisional ESP32-S3 target)"
+  flash_budget_bytes: 1048576
+  tensor_arena_budget_bytes: 262144
+  max_latency_ms_per_window: 500.0
+preprocessing_provisional:
+  feature_type: ei_mfe
+  sample_rate_hz: 16000
+  window_length_s: 1.5
+  n_mels: 40
+  n_fft: 1024
+  win_length: 1024
+  hop_length: 320
+  f_min_hz: 100.0
+  # Canonical student ei_mfe bound at 16 kHz: min(7500.0, sr/2 - 200.0) = 7500.0 Hz (Nyquist = 8000 Hz).
+  f_max_hz: 7500.0
+  pre_emphasis: 0.97
+  ei_noise_floor_db: -52.0
+student_architecture:
+  architecture: dscnn_student
+  width: 48
+  num_blocks: 3
+  num_targets: 3
+  pooling_mode: mean
+  dropout: 0.15
+  export_graph: single_window_backbone_plus_classifier_no_bag_pooling
+pinned_tool_versions:
+  python: "3.14.7"
+  torch: "2.15.0+cpu"
+  tensorflow: "2.22.0-rc1"
+  numpy: "2.5.5"
+  scipy: "1.18.1"
+  librosa: "1.0.1"
+  flatbuffers: "25.12.19"
+parity_tolerances:
+  pytorch_fp32_vs_tflite_fp32_max_abs_diff: 1.0e-4
+  pytorch_fp32_vs_tflite_fp32_min_corr: 0.99999
+  tflite_fp32_vs_tflite_int8_max_abs_diff: 0.15
+  tflite_fp32_vs_tflite_int8_mean_abs_diff: 0.05
+  tflite_fp32_vs_tflite_int8_min_corr: 0.99

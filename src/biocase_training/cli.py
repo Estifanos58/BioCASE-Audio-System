@@ -230,6 +230,9 @@ def _extract_checkpoint_state_and_provenance(checkpoint_path: Path) -> tuple[dic
         "training_code_fingerprint": ck_meta.get("training_code_fingerprint"),
         "data_manifest_hash": ck_meta.get("data_manifest_hash"),
         "held_out_fold": ck_meta.get("held_out_fold"),
+        "fold_col": ck_meta.get("fold_col"),
+        "grouping_overlay_version": ck_meta.get("grouping_overlay_version"),
+        "overlay_manifest_sha256": ck_meta.get("overlay_manifest_sha256"),
         "source_teacher_oof_sha256": ck_meta.get("source_teacher_oof_sha256"),
     }
     return payload["model_state_dict"], provenance
@@ -3061,17 +3064,44 @@ def train_student_cmd(
 @click.option("--checkpoint", type=click.Path(path_type=Path), required=True)
 @click.option("--release-root", type=click.Path(path_type=Path), required=True, help="Dataset v1 release root required to verify checkpoint provenance.")
 @click.option("--mode", type=click.Choice(["esp32", "host-proxy"]), default="esp32", help="'esp32' gates real TFLite Micro INT8 export; 'host-proxy' runs non-ESP32 PyTorch dynamic INT8 Linear check.")
+@click.option("--calibration-npy", type=click.Path(exists=True, path_type=Path), default=None, help="Approved representative NHWC float32 calibration spectrograms [N, n_mels, n_frames, 1] required for --mode esp32.")
+@click.option("--calibration-manifest", type=click.Path(exists=True, path_type=Path), default=None, help="JSON provenance manifest verified against policy/split_assignments.parquet (required with --calibration-npy).")
+@click.option("--overlay-dir", type=click.Path(exists=True, path_type=Path), default=None, help="Grouping overlay directory matching checkpoint provenance (required when checkpoint used an overlay).")
+@click.option("--emit-c-dir", type=click.Path(path_type=Path), default=None, help="Optional directory for generated model_data.{h,cc} (defaults to <output-dir>/firmware).")
 @click.option("--output-dir", type=click.Path(path_type=Path), default=Path("reports/model_training/deployment"))
-def export_student_cmd(student_config: Path, checkpoint: Path, release_root: Path, mode: str, output_dir: Path) -> None:
+def export_student_cmd(
+    student_config: Path,
+    checkpoint: Path,
+    release_root: Path,
+    mode: str,
+    calibration_npy: Path | None,
+    calibration_manifest: Path | None,
+    overlay_dir: Path | None,
+    emit_c_dir: Path | None,
+    output_dir: Path,
+) -> None:
     """Phase 9: Hardware-gated ESP32 TFLite INT8 export or clearly labeled host-only dynamic INT8 proxy."""
     import torch
 
+    from biocase_training.export.tflite_int8 import (
+        build_validated_feature_config,
+        derive_single_window_shape,
+        verify_calibration_provenance,
+    )
+
     assert_output_outside_release(output_dir, release_root)
+    if emit_c_dir is not None:
+        assert_output_outside_release(emit_c_dir, release_root)
+    if mode == "host-proxy" and (calibration_npy is not None or calibration_manifest is not None):
+        raise click.ClickException(
+            "--calibration-npy and --calibration-manifest are only valid with --mode esp32."
+        )
     raw = yaml.safe_load(student_config.read_text(encoding="utf-8"))
     spec = HardwareDecisionSpec(**raw.get("hardware_decision", {}))
     spec.validate()
     state_dict, ck_prov = _extract_checkpoint_state_and_provenance(checkpoint)
-    info = DatasetV1Reader(release_root).preflight(verify_all_audio_checksums=False)
+    reader = DatasetV1Reader(release_root)
+    info = reader.preflight(verify_all_audio_checksums=False)
     if (
         ck_prov["dataset_release_id"] != info.run_id
         or ck_prov["dataset_manifest_sha256"] != info.manifest_sha256
@@ -3087,19 +3117,208 @@ def export_student_cmd(student_config: Path, checkpoint: Path, release_root: Pat
         "student_config": sha256_file(student_config),
         "source_checkpoint": sha256_file(checkpoint),
     }
+    if calibration_npy is not None:
+        export_inputs["calibration_npy"] = sha256_file(calibration_npy)
+    if calibration_manifest is not None:
+        export_inputs["calibration_manifest"] = sha256_file(calibration_manifest)
+
+    # Derive exact single-window [n_mels, n_frames] from frozen checkpoint preprocessing_config
+    # (or student YAML config when absent) rather than hardcoding 64 frames.
+    pp_src = ck_prov.get("preprocessing_config") if isinstance(ck_prov.get("preprocessing_config"), dict) and ck_prov.get("preprocessing_config") else raw
+    pp_dict = dict(pp_src)
+    pp_dict.setdefault("sample_rate_hz", int(raw.get("sample_rate_hz", 16000)))
+    pp_dict.setdefault("window_length_s", float(raw.get("window_length_s", 1.5)))
+    pp_dict.setdefault("n_mels", int(raw.get("n_mels", 40)))
+    pp_dict.setdefault("feature_type", str(raw.get("feature_type", "ei_mfe")))
+    fcfg, _ = build_validated_feature_config(pp_dict)
+    n_mels, n_frames = derive_single_window_shape(pp_dict)
 
     model = build_dscnn_student(
-        n_mels=int(raw.get("n_mels", 40)),
+        n_mels=n_mels,
         width=int(raw.get("width", 48)),
         num_blocks=int(raw.get("num_blocks", 3)),
         pooling_mode=str(raw.get("pooling_mode", "mean")),
         dropout=float(raw.get("dropout", 0.15)),
     )
     model.load_state_dict(state_dict)
-    sample_x = torch.randn(1, 1, int(raw.get("n_mels", 40)), 64)
+    src_ckpt_sha = sha256_file(checkpoint)
+    sample_x = torch.randn(1, 1, n_mels, n_frames)
     if mode == "esp32":
-        rep = export_esp32_tflite_int8(model, sample_x, spec, output_dir)
-        click.echo(f"Phase 9 ESP32 export complete: {rep}")
+        cal_arr = None
+        cal_prov = None
+        ck_ov_ver = ck_prov.get("grouping_overlay_version")
+        ck_ov_sha = ck_prov.get("overlay_manifest_sha256")
+        ck_fold_col = ck_prov.get("fold_col")
+        expects_overlay = bool(ck_ov_ver or ck_ov_sha or ck_fold_col == "overlay_development_fold")
+        if expects_overlay and overlay_dir is None:
+            raise click.ClickException(
+                "Student checkpoint records grouping-overlay provenance "
+                f"(version={ck_ov_ver!r}, sha256={ck_ov_sha!r}, fold_col={ck_fold_col!r}); "
+                "--overlay-dir is required and cannot be omitted."
+            )
+        if not expects_overlay and overlay_dir is not None:
+            raise click.ClickException(
+                "Student checkpoint has no grouping-overlay provenance, but --overlay-dir was supplied."
+            )
+        if calibration_npy is not None:
+            if calibration_manifest is None:
+                raise click.ClickException(
+                    "--calibration-npy requires --calibration-manifest verified against policy/split_assignments.parquet "
+                    "to prevent validation/locked-test calibration leakage."
+                )
+            sa_df = reader.read_table("policy/split_assignments.parquet")
+            eff_fold_col = "development_fold"
+            ov_ver_verified: str | None = None
+            ov_sha_verified: str | None = None
+            if overlay_dir is not None:
+                from biocase_training.data.grouping_overlay import load_grouping_overlay
+
+                ov_df, ov_meta = load_grouping_overlay(
+                    overlay_dir,
+                    expected_parent_manifest_sha256=info.manifest_sha256,
+                    require_parent_match=True,
+                    development_only=True,
+                )
+                ov_ver_verified = str(ov_meta.get("grouping_overlay_version") or "")
+                ov_sha_verified = str(ov_meta.get("overlay_manifest_sha256") or "")
+                if ck_ov_ver and str(ck_ov_ver) != ov_ver_verified:
+                    raise click.ClickException(
+                        f"Grouping overlay version mismatch: checkpoint={ck_ov_ver!r} vs overlay={ov_ver_verified!r}."
+                    )
+                if ck_ov_sha and str(ck_ov_sha) != ov_sha_verified:
+                    raise click.ClickException(
+                        f"Grouping overlay manifest SHA-256 mismatch: checkpoint={ck_ov_sha!r} vs overlay={ov_sha_verified!r}."
+                    )
+                export_inputs["grouping_overlay/overlay_manifest.json"] = ov_sha_verified
+                sa_df = sa_df.drop(columns=["overlay_development_fold"], errors="ignore").merge(
+                    ov_df[["instance_id", "overlay_development_fold"]],
+                    on="instance_id",
+                    how="left",
+                )
+                dev_missing_ov = sa_df.loc[
+                    sa_df["split_role"].isin(["train", "validation"]) & sa_df["overlay_development_fold"].isna(),
+                    "instance_id",
+                ].tolist()
+                if dev_missing_ov:
+                    raise click.ClickException(
+                        f"Grouping overlay missing fold assignment for {len(dev_missing_ov)} development row(s): "
+                        f"{dev_missing_ov[:5]}"
+                    )
+                eff_fold_col = "overlay_development_fold"
+            can_df = reader.read_table(
+                "facts/canonical_audio_manifest.parquet",
+                columns=["instance_id", "target_sample_rate_hz", "relative_path", "file_sha256", "status"],
+            )
+            expected_pp_fp = (
+                str(ck_prov["preprocessing_config"].get("fingerprint"))
+                if isinstance(ck_prov.get("preprocessing_config"), dict) and ck_prov["preprocessing_config"].get("fingerprint")
+                else fcfg.fingerprint()
+            )
+            raw_ho_fold = ck_prov.get("held_out_fold")
+            ho_fold = int(raw_ho_fold) if isinstance(raw_ho_fold, (int, np.integer)) and not isinstance(raw_ho_fold, bool) else None
+            try:
+                cal_arr, cal_prov = verify_calibration_provenance(
+                    calibration_npy,
+                    calibration_manifest,
+                    split_assignments_df=sa_df,
+                    canonical_audio_df=can_df,
+                    expected_dataset_release_id=info.run_id,
+                    expected_dataset_manifest_sha256=info.manifest_sha256,
+                    expected_dataset_schema_version=info.schema_version,
+                    expected_preprocessing_fingerprint=expected_pp_fp,
+                    expected_sample_rate_hz=fcfg.sample_rate_hz,
+                    expected_shape_hw=(n_mels, n_frames),
+                    held_out_fold=ho_fold,
+                    fold_col=eff_fold_col,
+                    expected_grouping_overlay_version=ov_ver_verified,
+                    expected_overlay_manifest_sha256=ov_sha_verified,
+                    allowed_roles=frozenset({"train"}),
+                    reverify_from_release_root=release_root,
+                    reverify_pp_cfg=pp_dict,
+                )
+            except ValueError as exc:
+                raise click.ClickException(f"Calibration provenance check failed: {exc}") from exc
+
+        c_out_dir = emit_c_dir if emit_c_dir is not None else (output_dir / "firmware")
+        rep = export_esp32_tflite_int8(
+            model,
+            sample_x,
+            spec,
+            output_dir,
+            calibration_data=cal_arr,
+            emit_c_dir=c_out_dir,
+            num_targets=len(DEFAULT_TARGETS),
+            source_checkpoint_sha256=src_ckpt_sha,
+            dataset_provenance=ck_prov,
+            calibration_provenance=cal_prov,
+        )
+        out_hashes = _collect_artifact_hashes(
+            output_dir,
+            [
+                "esp32_tflite_export_report.json",
+                Path(rep["fp32_tflite"]["path"]).name,
+                Path(rep["int8_tflite"]["path"]).name,
+            ],
+        )
+        if rep.get("c_model_files"):
+            hdr_p = Path(rep["c_model_files"]["header_path"])
+            src_p = Path(rep["c_model_files"]["source_path"])
+            try:
+                hdr_key = hdr_p.resolve().relative_to(output_dir.resolve()).as_posix()
+                src_key = src_p.resolve().relative_to(output_dir.resolve()).as_posix()
+            except ValueError:
+                hdr_key = str(hdr_p)
+                src_key = str(src_p)
+            out_hashes[hdr_key] = str(rep["c_model_files"]["header_sha256"])
+            out_hashes[src_key] = str(rep["c_model_files"]["source_sha256"])
+        register_run_manifest(
+            RunManifest(
+                run_id=_run_id("export_esp32"),
+                experiment_id="phase_9_esp32_tflite_int8",
+                phase="9",
+                status="completed_host_export_pending_on_device_validation",
+                dataset_release_id=ck_prov["dataset_release_id"],
+                dataset_manifest_sha256=ck_prov["dataset_manifest_sha256"],
+                dataset_schema_version=ck_prov["dataset_schema_version"],
+                input_manifest_hashes=export_inputs,
+                policy_versions_and_hashes=ck_prov["policy_versions_and_hashes"],
+                split_fold_protocol=ck_prov["split_fold_protocol"],
+                target_order=list(DEFAULT_TARGETS),
+                model_family="dscnn_student",
+                architecture="dscnn_student",
+                preprocessing_config=ck_prov["preprocessing_config"],
+                training_hyperparameters={
+                    "export_mode": mode,
+                    "board_variant": spec.board_variant,
+                    "derived_input_shape_nhwc": rep["derived_single_window_shape_nhwc"],
+                    "calibration_samples": rep["calibration_samples"],
+                    "calibration_provenance_verified": bool(rep["calibration_provenance"].get("verified")),
+                    "calibration_schema_version": rep["calibration_provenance"].get("schema_version"),
+                    "calibration_row_hashes_verified": bool(rep["calibration_provenance"].get("row_hashes_verified")),
+                    "parity_eval_source": rep["parity"].get("eval_source"),
+                    "parity_eval_is_independent": rep["parity"].get("eval_is_independent"),
+                    "source_held_out_fold": ck_prov["held_out_fold"],
+                    "source_training_code_fingerprint": ck_prov["training_code_fingerprint"],
+                },
+                runtime_environment=inspect_runtime(output_dir),
+                checkpoint_hashes={
+                    "source_fp32": src_ckpt_sha,
+                    "exported_fp32_tflite": str(rep["fp32_tflite"]["sha256"]),
+                    "exported_full_int8_tflite": str(rep["int8_tflite"]["sha256"]),
+                },
+                output_artifact_hashes=out_hashes,
+                metrics={
+                    "int8_size_bytes": rep["int8_tflite"]["size_bytes"],
+                    "within_flash_budget_model_only": rep["within_flash_budget_model_only"],
+                    "fp32_vs_int8_max_abs_diff": rep["parity"]["tflite_fp32_vs_tflite_int8"]["max_abs_diff"],
+                },
+            ),
+            registry_dir=output_dir / "registry",
+        )
+        click.echo(
+            f"Phase 9 ESP32 full-INT8 export complete (on_device_measurement_required=True): "
+            f"int8_size_bytes={rep['int8_tflite']['size_bytes']}"
+        )
         return
     src_ckpt_sha = sha256_file(checkpoint)
     rep = export_host_dynamic_int8_proxy(
