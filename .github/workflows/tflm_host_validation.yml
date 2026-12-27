@@ -1,0 +1,27 @@
+name: TFLite Micro host validation
+on:
+  push:
+  pull_request:
+jobs:
+  tflm-host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install numpy tensorflow
+      - run: chmod +x tools/tflm_host_validator/build_and_run.sh
+      - name: Build pinned tflite-micro and run host validation
+        shell: bash
+        run: |
+          set -o pipefail
+          ./tools/tflm_host_validator/build_and_run.sh \
+            reports/hardware_spike/esp32s3_dscnn_int8/dscnn_single_window_random_full_int8.tflite \
+            262144 | tee /tmp/tflm_validator_out.log
+      - name: Verify TFLite vs TFLite Micro numerical parity and error handling
+        run: |
+          python tools/tflm_host_validator/verify_parity.py \
+            --validator /tmp/biocase_tflm_build/tflm_host_validator \
+            --model reports/hardware_spike/esp32s3_dscnn_int8/dscnn_single_window_random_full_int8.tflite \
+            --arena-bytes 262144
