@@ -1,0 +1,61 @@
+metadata:
+  version: "2.3.0"
+  owner_approved: true
+  approved_by: "Estifanos Kebede"
+  approval_date: "2026-12-27"
+  supersedes_note: "Preserves v2.1.0 and v2.2.0 authorization history untouched."
+
+training_authorized: true
+authorized_phases:
+  - phase_6_teacher_selection
+  - phase_7_nested_oof_generation
+  - phase_8_distillation
+
+execution_environment:
+  compute_platform: kaggle_notebooks
+  dataset_access: private_owner_controlled_kaggle_dataset
+  source_audio_transfer_authorized: true
+  source_audio_public_redistribution_authorized: false
+  output_storage: private_kaggle_working_and_output_artifacts
+  locked_test_access_authorized: false
+
+authorized_teacher:
+  experiment_id: "EXP-05b_convnext_small_fp32_esc50_hn"
+  precision: "FP32"
+  selection_basis: "development_cv_only"
+  within_xc_macro_ap_dev: 0.96853
+  within_xc_macro_f1_dev: 0.91545
+  oof_predictions_sha256: "af8bb459ea96e24c2e27986fae3b157e379a39ddba21a4daaab5b114e45c5757"
+  checkpoint_hashes:
+    model_s202604_f0.pt: "3b1546125ce21ead696f96b897436eadbb5d7a7fbf9d166f3090db237f3f5699"
+    model_s202604_f1.pt: "d46b469a62fea241a6ceabdae5329105b80a573eaafcf8b37f6ee3f8ecbec286"
+    model_s202604_f2.pt: "191140105a138ff36ccfc8c802e6240d6424c76bbd932e56571de0695475db43"
+    model_s202604_f3.pt: "02e135f09a539d6b50169cb545dc60c761febffc82906321b741b6775ca4144f"
+    model_s202604_f4.pt: "3596739f0150baf8795da18694ca80f36dec9a75325e6be1e18bbd580550a44e"
+
+authorized_student_experiments:
+  - EXP-S1_dscnn_16k_direct
+  - EXP-S2_dscnn_16k_distilled
+  - EXP-S3_dscnn_32k_direct
+  - EXP-S4_dscnn_32k_distilled
+
+dataset_release_id: "run_20261220T071549Z"
+dataset_manifest_sha256: "bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f"
+overlay_manifest_sha256: "add8588d1142503e429c7b22db07e481b9da0a711c5596b10eaede42e7f0c7d8"
+grouping_overlay_version: "2.1.0"
+
+esc50_hard_negative_policy:
+  train_folds: [1, 2, 3]
+  held_out_eval_folds: [4, 5]
+  group_disjoint_key: esc50_freesound_id
+  require_zero_group_overlap: true
+
+unauthorized_activities:
+  - locked_test_evaluation
+  - rwandan_eval_cohort_training
+  - target_label_changes
+  - quantization_or_pruning
+  - phase_9_export
+  - hardware_decision_approval
+  - v2_2_0_champion_modification
+  - public_source_audio_redistribution
