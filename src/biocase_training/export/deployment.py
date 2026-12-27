@@ -169,11 +169,13 @@ def export_esp32_tflite_int8(
     output_dir: Path,
     *,
     calibration_data: np.ndarray | None = None,
+    eval_data: np.ndarray | None = None,
     emit_c_dir: Path | None = None,
     num_targets: int = 3,
     tolerances: dict[str, float] | None = None,
     source_checkpoint_sha256: str | None = None,
     dataset_provenance: dict[str, Any] | None = None,
+    calibration_provenance: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Gate real ESP32-compatible TFLite Micro / ESP-NN full-INT8 export behind hardware & toolchain checks.
 
@@ -181,6 +183,9 @@ def export_esp32_tflite_int8(
     backend when `tensorflow` is installed. Never substitutes synthetic calibration data for a
     trained model: callers must pass representative `calibration_data` (NHWC float32
     `[N, n_mels, n_frames, 1]`) from approved training folds.
+
+    When `eval_data` is omitted, parity checks use an in-distribution deterministic subset of
+    `calibration_data` (up to 32 samples) instead of out-of-distribution random `torch.randn`.
     """
     spec.validate()
     has_tf = importlib.util.find_spec("tensorflow") is not None
@@ -196,7 +201,8 @@ def export_esp32_tflite_int8(
     if calibration_data is None:
         raise HardwareGateBlockedError(
             "ESP32 TFLite Micro full-INT8 export requires representative calibration data from approved training folds "
-            "(pass calibration_data / --calibration-npy) and on-board latency/arena profiling on the target board before Phase 9 sign-off."
+            "(pass calibration_data / --calibration-npy with --calibration-manifest) and on-board latency/arena profiling "
+            "on the target board before Phase 9 sign-off."
         )
     if not has_tf:
         raise HardwareGateBlockedError(
@@ -211,19 +217,31 @@ def export_esp32_tflite_int8(
     if x_np.ndim != 4:
         raise ValueError(f"Expected 4D sample_input [B, N, n_mels, n_frames], got shape {x_np.shape}.")
     n_mels, n_frames = int(x_np.shape[2]), int(x_np.shape[3])
-    eval_nhwc = np.transpose(x_np.reshape(-1, 1, n_mels, n_frames).astype(np.float32), (0, 2, 3, 1))
 
+    cal_arr = np.asarray(calibration_data, dtype=np.float32)
+    if eval_data is not None:
+        eval_nhwc = np.asarray(eval_data, dtype=np.float32)
+        parity_eval_source = "explicit_eval_data"
+    else:
+        n_eval = min(32, int(cal_arr.shape[0]))
+        eval_nhwc = cal_arr[:n_eval]
+        parity_eval_source = "calibration_subset_in_distribution"
+
+    target_c_dir = emit_c_dir if emit_c_dir is not None else (output_dir / "firmware")
     res = export_dscnn_full_int8_tflite(
         model,
         n_mels=n_mels,
         n_frames=n_frames,
-        calibration_data_nhwc=calibration_data,
+        calibration_data_nhwc=cal_arr,
         eval_data_nhwc=eval_nhwc,
         output_dir=output_dir,
         num_targets=num_targets,
         tolerances=tolerances,
-        emit_c_dir=emit_c_dir,
+        emit_c_dir=target_c_dir,
     )
+    res["parity"]["eval_source"] = parity_eval_source
+    res["parity"]["n_eval_samples"] = int(eval_nhwc.shape[0])
+
     int8_bytes = int(res["int8_tflite"]["size_bytes"])
     flash_budget_bytes = int(spec.flash_budget_kb) * 1024 if spec.flash_budget_kb is not None else None
     report = {
@@ -242,7 +260,8 @@ def export_esp32_tflite_int8(
         "within_flash_budget_model_only": (
             bool(int8_bytes <= flash_budget_bytes) if flash_budget_bytes is not None else None
         ),
-        "calibration_samples": int(np.asarray(calibration_data).shape[0]),
+        "calibration_samples": int(cal_arr.shape[0]),
+        "calibration_provenance": dict(calibration_provenance) if calibration_provenance else {"verified": False},
         "source_checkpoint_sha256": str(source_checkpoint_sha256) if source_checkpoint_sha256 else None,
         "dataset_provenance": dict(dataset_provenance) if dataset_provenance else {},
         **res,

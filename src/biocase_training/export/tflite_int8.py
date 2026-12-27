@@ -8,6 +8,8 @@ tensor, QUANTIZE/DEQUANTIZE boundary op, or non-TFLM/ESP-NN op remains in the gr
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,8 @@ import numpy as np
 
 from biocase_training.audio.features import FeatureConfig, extract_features
 from biocase_training.registry.run_registry import sha256_file
+
+_C_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 # Strictly allowed TFLite Micro / ESP-NN full-INT8 operators for DS-CNN.
 ALLOWED_TFLM_INT8_OPS = frozenset({
@@ -297,12 +301,118 @@ def parity_metrics(a: np.ndarray, b: np.ndarray) -> dict[str, float]:
     }
 
 
+def verify_calibration_provenance(
+    calibration_npy: Path,
+    calibration_manifest_path: Path,
+    *,
+    split_assignments_df: Any,
+    expected_dataset_release_id: str,
+    expected_dataset_manifest_sha256: str,
+    expected_dataset_schema_version: str,
+    expected_preprocessing_fingerprint: str | None = None,
+    held_out_fold: int | None = None,
+    allowed_roles: frozenset[str] = frozenset({"train", "validation"}),
+) -> dict[str, Any]:
+    """Fail-closed provenance and anti-leakage verification for INT8 calibration spectrograms.
+
+    Cross-checks every listed `instance_id` against the authoritative `policy/split_assignments.parquet`
+    table so a forged manifest cannot claim `train` for a `locked_test`, `excluded`, or held-out-fold row.
+    """
+    forbidden_roles = {"locked_test", "excluded"}
+    if set(allowed_roles) & forbidden_roles:
+        raise ValueError(f"allowed_roles must never include locked_test/excluded: {sorted(allowed_roles)}")
+
+    manifest = json.loads(calibration_manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise ValueError("Calibration manifest must be a JSON object.")
+
+    actual_npy_sha = sha256_file(calibration_npy)
+    rec_npy_sha = str(manifest.get("calibration_npy_sha256") or "").strip()
+    if rec_npy_sha != actual_npy_sha:
+        raise ValueError(
+            f"Calibration .npy SHA-256 mismatch: manifest={rec_npy_sha!r} vs actual={actual_npy_sha!r}."
+        )
+
+    for key, expected in (
+        ("dataset_release_id", expected_dataset_release_id),
+        ("dataset_manifest_sha256", expected_dataset_manifest_sha256),
+        ("dataset_schema_version", expected_dataset_schema_version),
+    ):
+        actual = str(manifest.get(key) or "").strip()
+        if actual != str(expected):
+            raise ValueError(
+                f"Calibration manifest {key} mismatch: manifest={actual!r} vs expected={expected!r}."
+            )
+
+    if expected_preprocessing_fingerprint:
+        rec_fp = str(manifest.get("preprocessing_fingerprint") or "").strip()
+        if rec_fp != str(expected_preprocessing_fingerprint):
+            raise ValueError(
+                f"Calibration manifest preprocessing_fingerprint mismatch: "
+                f"manifest={rec_fp!r} vs checkpoint={expected_preprocessing_fingerprint!r}."
+            )
+
+    raw_ids = manifest.get("instance_ids")
+    if not isinstance(raw_ids, list) or len(raw_ids) == 0:
+        raise ValueError("Calibration manifest must list a non-empty 'instance_ids' array.")
+    instance_ids = [str(x).strip() for x in raw_ids]
+    if any(not x for x in instance_ids):
+        raise ValueError("Calibration manifest contains empty instance_id entries.")
+    if len(set(instance_ids)) != len(instance_ids):
+        raise ValueError("Calibration manifest contains duplicate instance_ids.")
+
+    # Cross-check authoritative split_assignments.parquet (never trust manifest roles alone).
+    sa_lookup: dict[str, tuple[str, int | None]] = {}
+    for row in split_assignments_df[["instance_id", "split_role", "development_fold"]].itertuples(index=False):
+        iid = str(row.instance_id)
+        role = str(row.split_role)
+        fold_val = None if row.development_fold is None or (isinstance(row.development_fold, float) and np.isnan(row.development_fold)) else int(row.development_fold)
+        sa_lookup[iid] = (role, fold_val)
+
+    missing_ids = [iid for iid in instance_ids if iid not in sa_lookup]
+    if missing_ids:
+        raise ValueError(f"Calibration instance_id(s) not found in split_assignments.parquet: {missing_ids[:5]}")
+
+    seen_roles: set[str] = set()
+    seen_folds: set[int] = set()
+    for iid in instance_ids:
+        role, fold_val = sa_lookup[iid]
+        if role in forbidden_roles:
+            raise ValueError(
+                f"Calibration contamination BLOCKED: instance_id={iid!r} has forbidden split_role={role!r}."
+            )
+        if role not in allowed_roles:
+            raise ValueError(
+                f"Calibration instance_id={iid!r} has disallowed split_role={role!r} (allowed={sorted(allowed_roles)})."
+            )
+        if held_out_fold is not None and fold_val is not None and int(fold_val) == int(held_out_fold):
+            raise ValueError(
+                f"Calibration leakage BLOCKED: instance_id={iid!r} belongs to held_out_fold={held_out_fold}."
+            )
+        seen_roles.add(role)
+        if fold_val is not None:
+            seen_folds.add(fold_val)
+
+    return {
+        "verified": True,
+        "calibration_npy_sha256": actual_npy_sha,
+        "calibration_manifest_sha256": sha256_file(calibration_manifest_path),
+        "n_instance_ids": len(instance_ids),
+        "roles_verified": sorted(seen_roles),
+        "folds_verified": sorted(seen_folds),
+        "held_out_fold_excluded": held_out_fold,
+        "locked_test_instances": 0,
+    }
+
+
 def emit_c_model_files(
     tflite_path: Path,
     fw_main_dir: Path,
     symbol_prefix: str = "g_dscnn_int8_model",
     header_comment: str = "Auto-generated full-INT8 DS-CNN flatbuffer for TFLite Micro.",
-) -> None:
+) -> dict[str, Any]:
+    if not _C_IDENT_RE.match(symbol_prefix):
+        raise ValueError(f"Invalid C symbol_prefix={symbol_prefix!r}; must match {_C_IDENT_RE.pattern}.")
     fw_main_dir.mkdir(parents=True, exist_ok=True)
     data = tflite_path.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
@@ -326,8 +436,19 @@ alignas(16) const unsigned char {symbol_prefix}_data[] = {{
 }};
 const std::size_t {symbol_prefix}_data_len = {len(data)};
 """
-    (fw_main_dir / "model_data.h").write_text(hdr, encoding="utf8")
-    (fw_main_dir / "model_data.cc").write_text(src, encoding="utf8")
+    hdr_path = fw_main_dir / "model_data.h"
+    src_path = fw_main_dir / "model_data.cc"
+    hdr_path.write_text(hdr, encoding="utf8")
+    src_path.write_text(src, encoding="utf8")
+    return {
+        "dir": str(fw_main_dir),
+        "header_path": str(hdr_path),
+        "header_sha256": sha256_file(hdr_path),
+        "source_path": str(src_path),
+        "source_sha256": sha256_file(src_path),
+        "symbol_prefix": symbol_prefix,
+        "byte_len": len(data),
+    }
 
 
 def export_dscnn_full_int8_tflite(
@@ -407,12 +528,14 @@ def export_dscnn_full_int8_tflite(
     if p_fp32_vs_int8["corr"] < float(tol["tflite_fp32_vs_tflite_int8_min_corr"]):
         raise ValueError(f"TFLite FP32 vs TFLite INT8 corr failed: {p_fp32_vs_int8}")
 
+    c_files: dict[str, Any] | None = None
     if emit_c_dir is not None:
-        emit_c_model_files(int8_path, emit_c_dir, header_comment=c_header_comment)
+        c_files = emit_c_model_files(int8_path, emit_c_dir, header_comment=c_header_comment)
 
     return {
         "fp32_tflite": fp32_audit,
         "int8_tflite": int8_audit,
+        "c_model_files": c_files,
         "parity": {
             "tolerances": tol,
             "pytorch_fp32_vs_tflite_fp32": p_pt_vs_fp32,

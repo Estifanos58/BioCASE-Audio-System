@@ -3062,6 +3062,8 @@ def train_student_cmd(
 @click.option("--release-root", type=click.Path(path_type=Path), required=True, help="Dataset v1 release root required to verify checkpoint provenance.")
 @click.option("--mode", type=click.Choice(["esp32", "host-proxy"]), default="esp32", help="'esp32' gates real TFLite Micro INT8 export; 'host-proxy' runs non-ESP32 PyTorch dynamic INT8 Linear check.")
 @click.option("--calibration-npy", type=click.Path(exists=True, path_type=Path), default=None, help="Approved representative NHWC float32 calibration spectrograms [N, n_mels, n_frames, 1] required for --mode esp32.")
+@click.option("--calibration-manifest", type=click.Path(exists=True, path_type=Path), default=None, help="JSON provenance manifest verified against policy/split_assignments.parquet (required with --calibration-npy).")
+@click.option("--emit-c-dir", type=click.Path(path_type=Path), default=None, help="Optional directory for generated model_data.{h,cc} (defaults to <output-dir>/firmware).")
 @click.option("--output-dir", type=click.Path(path_type=Path), default=Path("reports/model_training/deployment"))
 def export_student_cmd(
     student_config: Path,
@@ -3069,19 +3071,24 @@ def export_student_cmd(
     release_root: Path,
     mode: str,
     calibration_npy: Path | None,
+    calibration_manifest: Path | None,
+    emit_c_dir: Path | None,
     output_dir: Path,
 ) -> None:
     """Phase 9: Hardware-gated ESP32 TFLite INT8 export or clearly labeled host-only dynamic INT8 proxy."""
     import torch
 
-    from biocase_training.export.tflite_int8 import derive_single_window_shape
+    from biocase_training.export.tflite_int8 import derive_single_window_shape, verify_calibration_provenance
 
     assert_output_outside_release(output_dir, release_root)
+    if emit_c_dir is not None:
+        assert_output_outside_release(emit_c_dir, release_root)
     raw = yaml.safe_load(student_config.read_text(encoding="utf-8"))
     spec = HardwareDecisionSpec(**raw.get("hardware_decision", {}))
     spec.validate()
     state_dict, ck_prov = _extract_checkpoint_state_and_provenance(checkpoint)
-    info = DatasetV1Reader(release_root).preflight(verify_all_audio_checksums=False)
+    reader = DatasetV1Reader(release_root)
+    info = reader.preflight(verify_all_audio_checksums=False)
     if (
         ck_prov["dataset_release_id"] != info.run_id
         or ck_prov["dataset_manifest_sha256"] != info.manifest_sha256
@@ -3099,6 +3106,8 @@ def export_student_cmd(
     }
     if calibration_npy is not None:
         export_inputs["calibration_npy"] = sha256_file(calibration_npy)
+    if calibration_manifest is not None:
+        export_inputs["calibration_manifest"] = sha256_file(calibration_manifest)
 
     # Derive exact single-window [n_mels, n_frames] from frozen checkpoint preprocessing_config
     # (or student YAML config when absent) rather than hardcoding 64 frames.
@@ -3121,17 +3130,69 @@ def export_student_cmd(
     src_ckpt_sha = sha256_file(checkpoint)
     sample_x = torch.randn(1, 1, n_mels, n_frames)
     if mode == "esp32":
-        cal_arr = np.load(calibration_npy, allow_pickle=False) if calibration_npy is not None else None
+        cal_arr = None
+        cal_prov = None
+        if calibration_npy is not None:
+            if calibration_manifest is None:
+                raise click.ClickException(
+                    "--calibration-npy requires --calibration-manifest verified against policy/split_assignments.parquet "
+                    "to prevent validation/locked-test calibration leakage."
+                )
+            sa_df = reader.read_table("policy/split_assignments.parquet")
+            expected_pp_fp = (
+                str(ck_prov["preprocessing_config"].get("fingerprint"))
+                if isinstance(ck_prov.get("preprocessing_config"), dict) and ck_prov["preprocessing_config"].get("fingerprint")
+                else None
+            )
+            raw_ho_fold = ck_prov.get("held_out_fold")
+            ho_fold = int(raw_ho_fold) if isinstance(raw_ho_fold, (int, np.integer)) and not isinstance(raw_ho_fold, bool) else None
+            try:
+                cal_prov = verify_calibration_provenance(
+                    calibration_npy,
+                    calibration_manifest,
+                    split_assignments_df=sa_df,
+                    expected_dataset_release_id=info.run_id,
+                    expected_dataset_manifest_sha256=info.manifest_sha256,
+                    expected_dataset_schema_version=info.schema_version,
+                    expected_preprocessing_fingerprint=expected_pp_fp,
+                    held_out_fold=ho_fold,
+                )
+            except ValueError as exc:
+                raise click.ClickException(f"Calibration provenance check failed: {exc}") from exc
+            cal_arr = np.load(calibration_npy, allow_pickle=False)
+
+        c_out_dir = emit_c_dir if emit_c_dir is not None else (output_dir / "firmware")
         rep = export_esp32_tflite_int8(
             model,
             sample_x,
             spec,
             output_dir,
             calibration_data=cal_arr,
+            emit_c_dir=c_out_dir,
             num_targets=len(DEFAULT_TARGETS),
             source_checkpoint_sha256=src_ckpt_sha,
             dataset_provenance=ck_prov,
+            calibration_provenance=cal_prov,
         )
+        out_hashes = _collect_artifact_hashes(
+            output_dir,
+            [
+                "esp32_tflite_export_report.json",
+                Path(rep["fp32_tflite"]["path"]).name,
+                Path(rep["int8_tflite"]["path"]).name,
+            ],
+        )
+        if rep.get("c_model_files"):
+            hdr_p = Path(rep["c_model_files"]["header_path"])
+            src_p = Path(rep["c_model_files"]["source_path"])
+            try:
+                hdr_key = hdr_p.resolve().relative_to(output_dir.resolve()).as_posix()
+                src_key = src_p.resolve().relative_to(output_dir.resolve()).as_posix()
+            except ValueError:
+                hdr_key = str(hdr_p)
+                src_key = str(src_p)
+            out_hashes[hdr_key] = str(rep["c_model_files"]["header_sha256"])
+            out_hashes[src_key] = str(rep["c_model_files"]["source_sha256"])
         register_run_manifest(
             RunManifest(
                 run_id=_run_id("export_esp32"),
@@ -3153,6 +3214,8 @@ def export_student_cmd(
                     "board_variant": spec.board_variant,
                     "derived_input_shape_nhwc": rep["derived_single_window_shape_nhwc"],
                     "calibration_samples": rep["calibration_samples"],
+                    "calibration_provenance_verified": bool(rep["calibration_provenance"].get("verified")),
+                    "parity_eval_source": rep["parity"].get("eval_source"),
                     "source_held_out_fold": ck_prov["held_out_fold"],
                     "source_training_code_fingerprint": ck_prov["training_code_fingerprint"],
                 },
@@ -3162,14 +3225,7 @@ def export_student_cmd(
                     "exported_fp32_tflite": str(rep["fp32_tflite"]["sha256"]),
                     "exported_full_int8_tflite": str(rep["int8_tflite"]["sha256"]),
                 },
-                output_artifact_hashes=_collect_artifact_hashes(
-                    output_dir,
-                    [
-                        "esp32_tflite_export_report.json",
-                        Path(rep["fp32_tflite"]["path"]).name,
-                        Path(rep["int8_tflite"]["path"]).name,
-                    ],
-                ),
+                output_artifact_hashes=out_hashes,
                 metrics={
                     "int8_size_bytes": rep["int8_tflite"]["size_bytes"],
                     "within_flash_budget_model_only": rep["within_flash_budget_model_only"],

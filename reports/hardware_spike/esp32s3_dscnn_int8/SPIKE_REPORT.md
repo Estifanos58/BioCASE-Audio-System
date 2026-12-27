@@ -91,7 +91,15 @@ idf.py build
 idf.py -p <PORT> flash monitor
 ```
 
-## 7. Remaining Blockers & Next Steps
+## 7. Independent Technical Audit Findings & Resolutions
+
+| Finding | Verdict | Action Taken |
+|---|---|---|
+| `--calibration-npy` lacked provenance & anti-leakage verification | **GENUINE (High)** | Added `verify_calibration_provenance()` cross-checking every `instance_id` against authoritative `policy/split_assignments.parquet` (blocks `locked_test`, `excluded`, unknown/duplicate IDs, held-out fold, SHA-256 mismatch, and `preprocessing_fingerprint` mismatch). `export-student --mode esp32` now requires `--calibration-manifest` whenever `--calibration-npy` is supplied. |
+| FP32 vs INT8 parity used synthetic random inputs instead of representative audio features | **MIXED (Spike = false positive; CLI = genuine)** | For the **random-weight spike**, synthetic `[0, 1]` inputs are explicitly mandated (zero dataset audio). In **`export_esp32_tflite_int8()`**, passing a single `torch.randn` (`[-3, +3]`, `N=1`) tensor against a `[0, 1]`-calibrated model caused OOD clipping; fixed to use up to 32 deterministic in-distribution samples from `calibration_data` (or explicit `eval_data`), recording `eval_source`. |
+| `export-student --mode esp32` did not emit or hash firmware C model files | **GENUINE (Medium)** | Added `--emit-c-dir` (defaulting safely to `<output-dir>/firmware/`, never overwriting checked-in spike firmware files), emitted `model_data.{h,cc}`, validated C `symbol_prefix`, and recorded SHA-256 hashes in both `esp32_tflite_export_report.json` and `RunManifest.output_artifact_hashes`. |
+
+## 8. Remaining Blockers & Next Steps
 
 1. **Missing ESP-IDF toolchain on host:** Compile `firmware/esp32s3_dscnn_spike` in ESP-IDF `>= 5.1` (or Docker `espressif/idf:release-v5.3`) to verify `esp-tflite-micro` + `ESP-NN` build & link.
 2. **Missing host TFLite Micro binary:** Run the flatbuffer through host TFLM to verify host TFLite vs TFLM numerical parity.

@@ -121,10 +121,95 @@ def test_export_esp32_tflite_int8_blocks_without_calibration_and_exports_with_it
     )
     assert rep["export_target"] == "esp32_tflite_micro_full_int8"
     assert rep["on_device_measurement_required"] is True
+    assert rep["parity"]["eval_source"] == "calibration_subset_in_distribution"
+    assert rep["parity"]["n_eval_samples"] == 16
+    assert rep["c_model_files"] is not None
+    assert (tmp_path / "exported" / "firmware" / "model_data.h").exists()
+    assert (tmp_path / "exported" / "firmware" / "model_data.cc").exists()
     assert rep["int8_tflite"]["input_dtype"] == "int8"
     assert rep["int8_tflite"]["output_dtype"] == "int8"
     assert rep["int8_tflite"]["tensor_dtypes"] == ["int32", "int8"]
     assert (tmp_path / "exported" / "esp32_tflite_export_report.json").exists()
+
+
+def test_calibration_provenance_verification_blocks_leakage_and_locked_test(tmp_path: Path) -> None:
+    import hashlib
+    import pandas as pd
+    from biocase_training.export.tflite_int8 import emit_c_model_files, verify_calibration_provenance
+
+    cal_npy = tmp_path / "cal.npy"
+    np.save(cal_npy, np.zeros((2, 40, 72, 1), dtype=np.float32), allow_pickle=False)
+    cal_sha = hashlib.sha256(cal_npy.read_bytes()).hexdigest()
+
+    sa_df = pd.DataFrame([
+        {"instance_id": "tr_0", "split_role": "train", "development_fold": 0},
+        {"instance_id": "tr_1", "split_role": "train", "development_fold": 1},
+        {"instance_id": "ho_2", "split_role": "validation", "development_fold": 2},
+        {"instance_id": "lt_0", "split_role": "locked_test", "development_fold": None},
+        {"instance_id": "ex_0", "split_role": "excluded", "development_fold": None},
+    ])
+
+    def _write_manifest(name: str, overrides: dict) -> Path:
+        base = {
+            "calibration_npy_sha256": cal_sha,
+            "dataset_release_id": "run_test",
+            "dataset_manifest_sha256": "a" * 64,
+            "dataset_schema_version": "1.0",
+            "preprocessing_fingerprint": "deadbeef12345678",
+            "instance_ids": ["tr_0", "tr_1"],
+        }
+        base.update(overrides)
+        p = tmp_path / name
+        p.write_text(json.dumps(base), encoding="utf-8")
+        return p
+
+    ok_res = verify_calibration_provenance(
+        cal_npy,
+        _write_manifest("ok.json", {}),
+        split_assignments_df=sa_df,
+        expected_dataset_release_id="run_test",
+        expected_dataset_manifest_sha256="a" * 64,
+        expected_dataset_schema_version="1.0",
+        expected_preprocessing_fingerprint="deadbeef12345678",
+        held_out_fold=2,
+    )
+    assert ok_res["verified"] is True
+    assert ok_res["locked_test_instances"] == 0
+    assert ok_res["roles_verified"] == ["train"]
+    assert ok_res["folds_verified"] == [0, 1]
+
+    for case, overrides, pattern in (
+        ("locked_test", {"instance_ids": ["tr_0", "lt_0"]}, "forbidden split_role='locked_test'"),
+        ("excluded", {"instance_ids": ["tr_0", "ex_0"]}, "forbidden split_role='excluded'"),
+        ("held_out_fold", {"instance_ids": ["tr_0", "ho_2"]}, "held_out_fold=2"),
+        ("unknown_id", {"instance_ids": ["tr_0", "ghost_99"]}, "not found"),
+        ("dup_id", {"instance_ids": ["tr_0", "tr_0"]}, "duplicate"),
+        ("bad_sha", {"calibration_npy_sha256": "0" * 64}, "SHA-256 mismatch"),
+        ("bad_pp_fp", {"preprocessing_fingerprint": "0000000000000000"}, "preprocessing_fingerprint mismatch"),
+    ):
+        with pytest.raises(ValueError, match=pattern):
+            verify_calibration_provenance(
+                cal_npy,
+                _write_manifest(f"{case}.json", overrides),
+                split_assignments_df=sa_df,
+                expected_dataset_release_id="run_test",
+                expected_dataset_manifest_sha256="a" * 64,
+                expected_dataset_schema_version="1.0",
+                expected_preprocessing_fingerprint="deadbeef12345678",
+                held_out_fold=2,
+            )
+
+    dummy_tflite = tmp_path / "dummy.tflite"
+    dummy_tflite.write_bytes(b"\x01\x02\x03")
+    with pytest.raises(ValueError, match="symbol_prefix"):
+        emit_c_model_files(dummy_tflite, tmp_path / "c_bad", symbol_prefix="bad-name;int x")
+
+
+def test_cli_export_student_wires_calibration_manifest_and_c_dir() -> None:
+    text = CLI_PATH.read_text(encoding="utf8")
+    assert "--calibration-manifest" in text
+    assert "--emit-c-dir" in text
+    assert "verify_calibration_provenance" in text
 
 
 def test_spike_report_enforces_full_int8_and_parity() -> None:
