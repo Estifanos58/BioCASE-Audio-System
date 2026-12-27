@@ -1,0 +1,41 @@
+metadata:
+  version: 2.2.0
+  phase: phase_g_one_shot_locked_test
+  owner_approved: true
+  approved_by: Estifanos Kebede
+  approval_date: "2026-12-27"
+  rationale: "Explicit owner authorization for one-time, irreversible locked-test evaluation of the frozen EXP-05b ConvNeXt-Small FP32 5-model ensemble. No retraining or threshold modification permitted after viewing test results."
+
+locked_test_evaluation_authorized: true
+one_shot_only: true
+no_retraining_or_threshold_tuning_permitted: true
+frozen_experiment_id: EXP-05b_convnext_small_fp32_esc50_hn
+backbone: convnext_small.fb_in22k_ft_in1k
+precision: FP32
+dataset_release_id: run_20261220T071549Z
+dataset_manifest_sha256: bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f
+overlay_manifest_sha256: add8588d1142503e429c7b22db07e481b9da0a711c5596b10eaede42e7f0c7d8
+
+preprocessing:
+  sample_rate_hz: 32000
+  window_length_s: 3.0
+  n_mels: 128
+  n_fft: 1024
+  hop_length: 320
+  f_min_hz: 100.0
+  f_max_hz: 14000.0
+  channels: 3
+  channel_names: ["log_mel_z", "delta", "delta2"]
+  max_windows_per_recording: 6
+
+frozen_thresholds_xc_oof_only:
+  red_billed_quelea: 0.48
+  village_weaver: 0.545
+  common_bulbul: 0.58
+
+approved_checkpoints_sha256:
+  model_s202604_f0_fp32.pt: 3b1546125ce21ead696f96b897436eadbb5d7a7fbf9d166f3090db237f3f5699
+  model_s202604_f1_fp32.pt: d46b469a62fea241a6ceabdae5329105b80a573eaafcf8b37f6ee3f8ecbec286
+  model_s202604_f2_fp32.pt: 191140105a138ff36ccfc8c802e6240d6424c76bbd932e56571de0695475db43
+  model_s202604_f3_fp32.pt: 02e135f09a539d6b50169cb545dc60c761febffc82906321b741b6775ca4144f
+  model_s202604_f4_fp32.pt: 3596739f0150baf8795da18694ca80f36dec9a75325e6be1e18bbd580550a44e
