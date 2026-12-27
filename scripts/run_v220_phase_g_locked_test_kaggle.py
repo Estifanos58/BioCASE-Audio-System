@@ -245,7 +245,10 @@ def main() -> None:
     reader = DatasetV1Reader(release_root)
     from biocase_training.data.manifests import build_recording_target_manifest
 
-    full_df = build_recording_target_manifest(reader)
+    full_df = build_recording_target_manifest(
+        reader,
+        allowed_roles={"train", "validation", "locked_test"},
+    )
     dev_ids = set(full_df.loc[full_df["split_role"].isin(["train", "validation"]), "instance_id"].astype(str))
     lt_df = full_df[full_df["split_role"].astype(str) == "locked_test"].copy()
     lt_ids = set(lt_df["instance_id"].astype(str))
