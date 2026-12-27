@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 import yaml
 
@@ -16,10 +17,12 @@ if str(SCRIPTS_DIR) not in sys.path:
 CONFIG_PATH = REPO_ROOT / "configs/hardware/esp32s3_dscnn_spike_provisional.yaml"
 REPORT_PATH = REPO_ROOT / "reports/hardware_spike/esp32s3_dscnn_int8/spike_report.json"
 INT8_MODEL_PATH = REPO_ROOT / "reports/hardware_spike/esp32s3_dscnn_int8/dscnn_single_window_random_full_int8.tflite"
+FW_CMAKE = REPO_ROOT / "firmware/esp32s3_dscnn_spike/main/CMakeLists.txt"
 FW_MAIN_CC = REPO_ROOT / "firmware/esp32s3_dscnn_spike/main/main.cc"
 FW_MODEL_H = REPO_ROOT / "firmware/esp32s3_dscnn_spike/main/model_data.h"
 FW_MODEL_CC = REPO_ROOT / "firmware/esp32s3_dscnn_spike/main/model_data.cc"
 STUDENT_CFG_PATH = REPO_ROOT / "configs/training/student.yaml"
+CLI_PATH = REPO_ROOT / "src/biocase_training/cli.py"
 
 
 def test_provisional_config_does_not_use_dataset_audio() -> None:
@@ -28,6 +31,12 @@ def test_provisional_config_does_not_use_dataset_audio() -> None:
     assert cfg["dataset_audio_used"] is False
     assert cfg["calibration_source"] == "synthetic_uniform_0_1_only"
     assert cfg["weights_source"].startswith("random_init")
+    pp = cfg["preprocessing_provisional"]
+    assert pp["sample_rate_hz"] == 16000
+    assert pp["f_max_hz"] == 7500.0
+    assert pp["f_max_hz"] <= pp["sample_rate_hz"] / 2.0
+    assert pp["pre_emphasis"] == 0.97
+    assert pp["ei_noise_floor_db"] == -52.0
 
 
 def test_student_hardware_gate_remains_unapproved() -> None:
@@ -35,13 +44,87 @@ def test_student_hardware_gate_remains_unapproved() -> None:
     assert student_cfg["hardware_decision"]["owner_approved"] is False
 
 
+def test_frequency_bounds_validation_rejects_above_nyquist() -> None:
+    from biocase_training.export.tflite_int8 import build_validated_feature_config
+
+    with pytest.raises(ValueError, match="exceeds Nyquist"):
+        build_validated_feature_config({
+            "feature_type": "ei_mfe",
+            "sample_rate_hz": 16000,
+            "window_length_s": 1.5,
+            "n_mels": 40,
+            "f_min_hz": 100.0,
+            "f_max_hz": 14000.0,
+        })
+
+    fcfg, win_s = build_validated_feature_config({
+        "feature_type": "ei_mfe",
+        "sample_rate_hz": 16000,
+        "window_length_s": 1.5,
+        "n_mels": 40,
+    })
+    assert win_s == 1.5
+    assert fcfg.f_max_hz == 7500.0
+    assert fcfg.pre_emphasis == 0.97
+
+
 def test_derived_single_window_shape_confirms_64_vs_72_mismatch() -> None:
-    import run_esp32s3_dscnn_int8_spike as spike
+    from biocase_training.export.tflite_int8 import derive_single_window_shape
 
     cfg = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf8"))
-    n_mels, n_frames = spike.derive_single_window_shape(cfg["preprocessing_provisional"])
+    n_mels, n_frames = derive_single_window_shape(cfg["preprocessing_provisional"])
     assert (n_mels, n_frames) == (40, 72)
     assert n_frames != 64
+
+
+def test_cli_export_student_no_longer_hardcodes_64_frames() -> None:
+    text = CLI_PATH.read_text(encoding="utf8")
+    assert 'torch.randn(1, 1, int(raw.get("n_mels", 40)), 64)' not in text
+    assert "derive_single_window_shape" in text
+    assert "--calibration-npy" in text
+
+
+def test_export_esp32_tflite_int8_blocks_without_calibration_and_exports_with_it(tmp_path: Path) -> None:
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("tensorflow")
+    from biocase_training.export.deployment import (
+        HardwareDecisionSpec,
+        HardwareGateBlockedError,
+        export_esp32_tflite_int8,
+    )
+    from biocase_training.models.student.models import build_dscnn_student
+
+    spec = HardwareDecisionSpec(
+        board_variant="ESP32-S3-PROVISIONAL-TEST",
+        flash_budget_kb=1024,
+        tensor_arena_ram_kb=256,
+        microphone_model="TEST_ONLY",
+        inference_runtime="tflite_micro",
+        max_window_latency_ms=500.0,
+        owner_approved=True,
+    )
+    torch.manual_seed(0)
+    stu = build_dscnn_student(n_mels=40, width=16, num_blocks=1).eval()
+    sample_x = torch.rand(1, 1, 40, 72)
+
+    with pytest.raises(HardwareGateBlockedError, match="calibration"):
+        export_esp32_tflite_int8(stu, sample_x, spec, tmp_path / "blocked")
+
+    rng = np.random.default_rng(0)
+    cal = rng.uniform(0.0, 1.0, size=(16, 40, 72, 1)).astype(np.float32)
+    rep = export_esp32_tflite_int8(
+        stu,
+        sample_x,
+        spec,
+        tmp_path / "exported",
+        calibration_data=cal,
+    )
+    assert rep["export_target"] == "esp32_tflite_micro_full_int8"
+    assert rep["on_device_measurement_required"] is True
+    assert rep["int8_tflite"]["input_dtype"] == "int8"
+    assert rep["int8_tflite"]["output_dtype"] == "int8"
+    assert rep["int8_tflite"]["tensor_dtypes"] == ["int32", "int8"]
+    assert (tmp_path / "exported" / "esp32_tflite_export_report.json").exists()
 
 
 def test_spike_report_enforces_full_int8_and_parity() -> None:
@@ -50,6 +133,8 @@ def test_spike_report_enforces_full_int8_and_parity() -> None:
 
     assert report["provisional"] is True
     assert report["dataset_audio_used"] is False
+    assert report["preprocessing_validated"]["f_max_hz"] == 7500.0
+    assert report["preprocessing_validated"]["pre_emphasis"] == 0.97
     assert report["derived_input_shape_nhwc"] == [1, 40, 72, 1]
     assert report["derived_input_shape_nchw"] == [1, 1, 40, 72]
     assert report["cli_hardcoded_frame_mismatch_confirmed"] is True
@@ -79,7 +164,6 @@ def test_spike_report_enforces_full_int8_and_parity() -> None:
     assert fp_i8["mean_abs_diff"] <= tol["tflite_fp32_vs_tflite_int8_mean_abs_diff"]
     assert fp_i8["corr"] >= tol["tflite_fp32_vs_tflite_int8_min_corr"]
 
-    # Honest reporting of unmeasured/unverified items without board/toolchain.
     assert report["parity"]["host_tflite_vs_host_tflm"].startswith("UNVERIFIED")
     ob = report["on_board_measurements"]
     for key in (
@@ -95,19 +179,26 @@ def test_spike_report_enforces_full_int8_and_parity() -> None:
 
 def test_live_flatbuffer_audit_passes_strict_int8() -> None:
     pytest.importorskip("tensorflow")
-    import run_esp32s3_dscnn_int8_spike as spike
+    from biocase_training.export.tflite_int8 import audit_tflite_model
 
     assert INT8_MODEL_PATH.exists(), f"Missing {INT8_MODEL_PATH}"
-    audit = spike.audit_tflite_model(INT8_MODEL_PATH, require_full_int8=True)
+    audit = audit_tflite_model(INT8_MODEL_PATH, require_full_int8=True)
     assert audit["input_dtype"] == "int8"
     assert audit["output_dtype"] == "int8"
     assert audit["tensor_dtypes"] == ["int32", "int8"]
 
 
-def test_firmware_registers_only_exact_audited_ops() -> None:
+def test_firmware_registers_only_exact_audited_ops_and_hardened_checks() -> None:
+    cmake = FW_CMAKE.read_text(encoding="utf8")
+    assert "REQUIRES esp_timer log" in cmake
+
     text = FW_MAIN_CC.read_text(encoding="utf8")
     assert "AllOpsResolver" not in text
     assert "MicroMutableOpResolver<5>" in text
+    assert 'tensorflow/lite/core/c/common.h' in text
+    assert "esp_heap_caps.h" in text
+    assert "kExpectedFrames = 72" in text
+    assert "kExpectedInputBytes" in text
     for call in (
         "resolver.AddConv2D()",
         "resolver.AddDepthwiseConv2D()",

@@ -167,22 +167,88 @@ def export_esp32_tflite_int8(
     sample_input: Any,
     spec: HardwareDecisionSpec,
     output_dir: Path,
+    *,
+    calibration_data: np.ndarray | None = None,
+    emit_c_dir: Path | None = None,
+    num_targets: int = 3,
+    tolerances: dict[str, float] | None = None,
+    source_checkpoint_sha256: str | None = None,
+    dataset_provenance: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Gate real ESP32-compatible TFLite Micro / ESP-NN full-INT8 export behind hardware & toolchain checks."""
+    """Gate real ESP32-compatible TFLite Micro / ESP-NN full-INT8 export behind hardware & toolchain checks.
+
+    Supports the direct BatchNorm-folded PyTorch -> NHWC Keras/TF -> `TFLITE_BUILTINS_INT8`
+    backend when `tensorflow` is installed. Never substitutes synthetic calibration data for a
+    trained model: callers must pass representative `calibration_data` (NHWC float32
+    `[N, n_mels, n_frames, 1]`) from approved training folds.
+    """
     spec.validate()
+    has_tf = importlib.util.find_spec("tensorflow") is not None
     has_onnx = importlib.util.find_spec("onnx") is not None
     has_onnx2tf = importlib.util.find_spec("onnx2tf") is not None
     has_ai_edge_torch = importlib.util.find_spec("ai_edge_torch") is not None
-    if not (has_ai_edge_torch or (has_onnx and has_onnx2tf)):
+    if not (has_tf or has_ai_edge_torch or (has_onnx and has_onnx2tf)):
         raise HardwareGateBlockedError(
             "ESP32-compatible TFLite INT8 export blocked: missing conversion toolchain "
-            f"(ai_edge_torch={has_ai_edge_torch}, onnx={has_onnx}, onnx2tf={has_onnx2tf}). "
+            f"(tensorflow={has_tf}, ai_edge_torch={has_ai_edge_torch}, onnx={has_onnx}, onnx2tf={has_onnx2tf}). "
             "Host-side PyTorch dynamic INT8 is NOT ESP32-compatible; run with `--mode host-proxy` only for host drift checks."
         )
-    raise HardwareGateBlockedError(
-        "ESP32 TFLite Micro export requires representative calibration audio from approved training folds "
-        "and on-board latency/arena profiling on the target board before Phase 9 sign-off."
+    if calibration_data is None:
+        raise HardwareGateBlockedError(
+            "ESP32 TFLite Micro full-INT8 export requires representative calibration data from approved training folds "
+            "(pass calibration_data / --calibration-npy) and on-board latency/arena profiling on the target board before Phase 9 sign-off."
+        )
+    if not has_tf:
+        raise HardwareGateBlockedError(
+            "ESP32-compatible TFLite INT8 export backend currently requires TensorFlow (`tensorflow`) "
+            f"(tensorflow={has_tf}, ai_edge_torch={has_ai_edge_torch}, onnx={has_onnx}, onnx2tf={has_onnx2tf})."
+        )
+
+    from biocase_training.export.tflite_int8 import export_dscnn_full_int8_tflite
+
+    # Derive [n_mels, n_frames] from sample_input [B, N, n_mels, n_frames].
+    x_np = sample_input.detach().cpu().numpy() if hasattr(sample_input, "detach") else np.asarray(sample_input)
+    if x_np.ndim != 4:
+        raise ValueError(f"Expected 4D sample_input [B, N, n_mels, n_frames], got shape {x_np.shape}.")
+    n_mels, n_frames = int(x_np.shape[2]), int(x_np.shape[3])
+    eval_nhwc = np.transpose(x_np.reshape(-1, 1, n_mels, n_frames).astype(np.float32), (0, 2, 3, 1))
+
+    res = export_dscnn_full_int8_tflite(
+        model,
+        n_mels=n_mels,
+        n_frames=n_frames,
+        calibration_data_nhwc=calibration_data,
+        eval_data_nhwc=eval_nhwc,
+        output_dir=output_dir,
+        num_targets=num_targets,
+        tolerances=tolerances,
+        emit_c_dir=emit_c_dir,
     )
+    int8_bytes = int(res["int8_tflite"]["size_bytes"])
+    flash_budget_bytes = int(spec.flash_budget_kb) * 1024 if spec.flash_budget_kb is not None else None
+    report = {
+        "export_target": "esp32_tflite_micro_full_int8",
+        "backend": "direct_pytorch_bn_fold_tf_lite_builtins_int8",
+        "esp32_deployable_candidate": True,
+        "on_device_measurement_required": True,
+        "board_variant": spec.board_variant,
+        "microphone_model": spec.microphone_model,
+        "target_inference_runtime": spec.inference_runtime,
+        "flash_budget_kb": spec.flash_budget_kb,
+        "tensor_arena_ram_kb": spec.tensor_arena_ram_kb,
+        "max_window_latency_ms": spec.max_window_latency_ms,
+        "derived_single_window_shape_nhwc": [1, n_mels, n_frames, 1],
+        "derived_single_window_shape_nchw": [1, 1, n_mels, n_frames],
+        "within_flash_budget_model_only": (
+            bool(int8_bytes <= flash_budget_bytes) if flash_budget_bytes is not None else None
+        ),
+        "calibration_samples": int(np.asarray(calibration_data).shape[0]),
+        "source_checkpoint_sha256": str(source_checkpoint_sha256) if source_checkpoint_sha256 else None,
+        "dataset_provenance": dict(dataset_provenance) if dataset_provenance else {},
+        **res,
+    }
+    atomic_write_json(output_dir / "esp32_tflite_export_report.json", report)
+    return report
 
 
 # Backward-compatible alias explicitly delegating to the host proxy report.

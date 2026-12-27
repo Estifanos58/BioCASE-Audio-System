@@ -3061,10 +3061,20 @@ def train_student_cmd(
 @click.option("--checkpoint", type=click.Path(path_type=Path), required=True)
 @click.option("--release-root", type=click.Path(path_type=Path), required=True, help="Dataset v1 release root required to verify checkpoint provenance.")
 @click.option("--mode", type=click.Choice(["esp32", "host-proxy"]), default="esp32", help="'esp32' gates real TFLite Micro INT8 export; 'host-proxy' runs non-ESP32 PyTorch dynamic INT8 Linear check.")
+@click.option("--calibration-npy", type=click.Path(exists=True, path_type=Path), default=None, help="Approved representative NHWC float32 calibration spectrograms [N, n_mels, n_frames, 1] required for --mode esp32.")
 @click.option("--output-dir", type=click.Path(path_type=Path), default=Path("reports/model_training/deployment"))
-def export_student_cmd(student_config: Path, checkpoint: Path, release_root: Path, mode: str, output_dir: Path) -> None:
+def export_student_cmd(
+    student_config: Path,
+    checkpoint: Path,
+    release_root: Path,
+    mode: str,
+    calibration_npy: Path | None,
+    output_dir: Path,
+) -> None:
     """Phase 9: Hardware-gated ESP32 TFLite INT8 export or clearly labeled host-only dynamic INT8 proxy."""
     import torch
+
+    from biocase_training.export.tflite_int8 import derive_single_window_shape
 
     assert_output_outside_release(output_dir, release_root)
     raw = yaml.safe_load(student_config.read_text(encoding="utf-8"))
@@ -3087,19 +3097,91 @@ def export_student_cmd(student_config: Path, checkpoint: Path, release_root: Pat
         "student_config": sha256_file(student_config),
         "source_checkpoint": sha256_file(checkpoint),
     }
+    if calibration_npy is not None:
+        export_inputs["calibration_npy"] = sha256_file(calibration_npy)
+
+    # Derive exact single-window [n_mels, n_frames] from frozen checkpoint preprocessing_config
+    # (or student YAML config when absent) rather than hardcoding 64 frames.
+    pp_src = ck_prov.get("preprocessing_config") if isinstance(ck_prov.get("preprocessing_config"), dict) and ck_prov.get("preprocessing_config") else raw
+    pp_dict = dict(pp_src)
+    pp_dict.setdefault("sample_rate_hz", int(raw.get("sample_rate_hz", 16000)))
+    pp_dict.setdefault("window_length_s", float(raw.get("window_length_s", 1.5)))
+    pp_dict.setdefault("n_mels", int(raw.get("n_mels", 40)))
+    pp_dict.setdefault("feature_type", str(raw.get("feature_type", "ei_mfe")))
+    n_mels, n_frames = derive_single_window_shape(pp_dict)
 
     model = build_dscnn_student(
-        n_mels=int(raw.get("n_mels", 40)),
+        n_mels=n_mels,
         width=int(raw.get("width", 48)),
         num_blocks=int(raw.get("num_blocks", 3)),
         pooling_mode=str(raw.get("pooling_mode", "mean")),
         dropout=float(raw.get("dropout", 0.15)),
     )
     model.load_state_dict(state_dict)
-    sample_x = torch.randn(1, 1, int(raw.get("n_mels", 40)), 64)
+    src_ckpt_sha = sha256_file(checkpoint)
+    sample_x = torch.randn(1, 1, n_mels, n_frames)
     if mode == "esp32":
-        rep = export_esp32_tflite_int8(model, sample_x, spec, output_dir)
-        click.echo(f"Phase 9 ESP32 export complete: {rep}")
+        cal_arr = np.load(calibration_npy, allow_pickle=False) if calibration_npy is not None else None
+        rep = export_esp32_tflite_int8(
+            model,
+            sample_x,
+            spec,
+            output_dir,
+            calibration_data=cal_arr,
+            num_targets=len(DEFAULT_TARGETS),
+            source_checkpoint_sha256=src_ckpt_sha,
+            dataset_provenance=ck_prov,
+        )
+        register_run_manifest(
+            RunManifest(
+                run_id=_run_id("export_esp32"),
+                experiment_id="phase_9_esp32_tflite_int8",
+                phase="9",
+                status="completed_host_export_pending_on_device_validation",
+                dataset_release_id=ck_prov["dataset_release_id"],
+                dataset_manifest_sha256=ck_prov["dataset_manifest_sha256"],
+                dataset_schema_version=ck_prov["dataset_schema_version"],
+                input_manifest_hashes=export_inputs,
+                policy_versions_and_hashes=ck_prov["policy_versions_and_hashes"],
+                split_fold_protocol=ck_prov["split_fold_protocol"],
+                target_order=list(DEFAULT_TARGETS),
+                model_family="dscnn_student",
+                architecture="dscnn_student",
+                preprocessing_config=ck_prov["preprocessing_config"],
+                training_hyperparameters={
+                    "export_mode": mode,
+                    "board_variant": spec.board_variant,
+                    "derived_input_shape_nhwc": rep["derived_single_window_shape_nhwc"],
+                    "calibration_samples": rep["calibration_samples"],
+                    "source_held_out_fold": ck_prov["held_out_fold"],
+                    "source_training_code_fingerprint": ck_prov["training_code_fingerprint"],
+                },
+                runtime_environment=inspect_runtime(output_dir),
+                checkpoint_hashes={
+                    "source_fp32": src_ckpt_sha,
+                    "exported_fp32_tflite": str(rep["fp32_tflite"]["sha256"]),
+                    "exported_full_int8_tflite": str(rep["int8_tflite"]["sha256"]),
+                },
+                output_artifact_hashes=_collect_artifact_hashes(
+                    output_dir,
+                    [
+                        "esp32_tflite_export_report.json",
+                        Path(rep["fp32_tflite"]["path"]).name,
+                        Path(rep["int8_tflite"]["path"]).name,
+                    ],
+                ),
+                metrics={
+                    "int8_size_bytes": rep["int8_tflite"]["size_bytes"],
+                    "within_flash_budget_model_only": rep["within_flash_budget_model_only"],
+                    "fp32_vs_int8_max_abs_diff": rep["parity"]["tflite_fp32_vs_tflite_int8"]["max_abs_diff"],
+                },
+            ),
+            registry_dir=output_dir / "registry",
+        )
+        click.echo(
+            f"Phase 9 ESP32 full-INT8 export complete (on_device_measurement_required=True): "
+            f"int8_size_bytes={rep['int8_tflite']['size_bytes']}"
+        )
         return
     src_ckpt_sha = sha256_file(checkpoint)
     rep = export_host_dynamic_int8_proxy(

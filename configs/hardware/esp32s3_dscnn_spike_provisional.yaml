@@ -22,7 +22,10 @@ preprocessing_provisional:
   win_length: 1024
   hop_length: 320
   f_min_hz: 100.0
-  f_max_hz: 14000.0
+  # Canonical student ei_mfe bound at 16 kHz: min(7500.0, sr/2 - 200.0) = 7500.0 Hz (Nyquist = 8000 Hz).
+  f_max_hz: 7500.0
+  pre_emphasis: 0.97
+  ei_noise_floor_db: -52.0
 student_architecture:
   architecture: dscnn_student
   width: 48

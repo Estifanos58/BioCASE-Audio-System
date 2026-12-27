@@ -4,6 +4,20 @@
   "dataset_audio_used": false,
   "weights_source": "random_init_seed_20261227",
   "accuracy_claim": "NONE (toolchain feasibility spike only)",
+  "preprocessing_fingerprint": "8d09c70974e8917f",
+  "preprocessing_validated": {
+    "feature_type": "ei_mfe",
+    "sample_rate_hz": 16000,
+    "window_length_s": 1.5,
+    "n_mels": 40,
+    "n_fft": 1024,
+    "win_length": 1024,
+    "hop_length": 320,
+    "f_min_hz": 100.0,
+    "f_max_hz": 7500.0,
+    "pre_emphasis": 0.97,
+    "ei_noise_floor_db": -52.0
+  },
   "derived_input_shape_nchw": [
     1,
     1,
@@ -65,7 +79,7 @@
   "int8_tflite": {
     "path": "D:\\Thesis\\BioCASE-Audio-System\\reports\\hardware_spike\\esp32s3_dscnn_int8\\dscnn_single_window_random_full_int8.tflite",
     "size_bytes": 36576,
-    "sha256": "a268eb5d6a90fcb763624a3631b3caf38b706e6645a958721507b8306551d542",
+    "sha256": "db7305cde0801dd1089506ebffe68d2601a313d25e3f1787abf4897e147d19ff",
     "input_shape": [
       1,
       40,
@@ -121,10 +135,10 @@
       "corr": 1.0
     },
     "tflite_fp32_vs_tflite_int8": {
-      "max_abs_diff": 0.0002161,
-      "mean_abs_diff": 0.0001624,
-      "p95_abs_diff": 0.0002097,
-      "corr": 0.9999972
+      "max_abs_diff": 0.0002139,
+      "mean_abs_diff": 0.0001639,
+      "p95_abs_diff": 0.0002126,
+      "corr": 0.9999968
     },
     "host_tflite_vs_host_tflm": "UNVERIFIED (host tflite-micro binary not installed)"
   },

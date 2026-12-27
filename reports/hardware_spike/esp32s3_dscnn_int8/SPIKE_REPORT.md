@@ -1,6 +1,6 @@
 # BioCASE ESP32-S3 Full-INT8 Feasibility Spike Report
 
-> **Scope:** Toolchain feasibility spike ONLY. Uses randomly initialized DS-CNN weights (`seed=20261227`) and synthetic uniform `[0, 1]` calibration data. **Zero dataset audio used** (no dev audio, no locked-test audio). Makes **no accuracy claim**. Does **not** modify `configs/training/student.yaml`, `hardware_decision.owner_approved` (remains `false`), or any v2.2.0 / ConvNeXt artifact.
+> **Scope:** Toolchain feasibility spike ONLY. Uses randomly initialized DS-CNN weights (`seed=20261227`) and synthetic uniform `[0, 1]` calibration data. **Zero dataset audio used** (no dev audio, no locked-test audio). Makes **no accuracy claim**. Does **not** modify `configs/training/student.yaml`, `hardware_decision.owner_approved` (remains `false`), or any frozen v2.2.0 / ConvNeXt artifact.
 
 ## 1. Environment & Pinned Tool Versions
 
@@ -17,86 +17,83 @@
 | Host `tflite-micro` binary | **Not installed** on host |
 | Physical ESP32-S3 board | **No board available** |
 
-## 2. Converter Choice & Graph Export
+## 2. Review & Hardening Changes Applied
 
-- **Chosen converter:** Direct exact BatchNorm-folded PyTorch → NHWC Keras/TF → `tf.lite.TFLiteConverter` (`TFLITE_BUILTINS_INT8`, `inference_input_type=tf.int8`, `inference_output_type=tf.int8`).
-- **Rationale:** `torch` and `tensorflow` are installed locally while `onnx`, `onnx2tf`, and `ai_edge_torch` are not. Direct NHWC folding avoids ONNX layout/transpose artifacts and yields a minimal pure-INT8 flatbuffer with zero `QUANTIZE`/`DEQUANTIZE` boundary ops.
-- **Exported graph:** Fixed-shape, batch-1, single-window DS-CNN (`backbone` + `mil_head.classifier`, **no bag pooling**).
+1. **Preprocessing consistency (`f_max_hz=14000.0` → `7500.0`):**
+   - At `sample_rate_hz=16000`, Nyquist is `8000 Hz`. The repository's canonical `ei_mfe` student config (`cli.py:2516, 2596, 2843`, `interfaces.py:221`) uses `f_max_hz = min(7500.0, sr / 2.0 - 200.0) = 7500.0 Hz`.
+   - Updated `configs/hardware/esp32s3_dscnn_spike_provisional.yaml` to `f_max_hz: 7500.0`, and explicitly recorded `pre_emphasis: 0.97` and `ei_noise_floor_db: -52.0`.
+   - Added `validate_preprocessing_frequency_bounds()` in `src/biocase_training/export/tflite_int8.py` to fail closed if `f_max_hz > sample_rate_hz / 2.0`.
+2. **Hardcoded `64` vs derived `72` frames fixed in CLI:**
+   - Replaced hardcoded `torch.randn(1, 1, int(raw.get("n_mels", 40)), 64)` in `src/biocase_training/cli.py` (`export-student`) with `derive_single_window_shape(pp_dict)` driven by frozen checkpoint `preprocessing_config` (or student YAML config).
+3. **Reusable exporter integrated into `export-student --mode esp32`:**
+   - Extracted direct BatchNorm-folded PyTorch → NHWC Keras/TF → `TFLITE_BUILTINS_INT8` exporter, strict flatbuffer auditor, and C-array emitter into `src/biocase_training/export/tflite_int8.py`.
+   - Integrated into `export_esp32_tflite_int8()` in `src/biocase_training/export/deployment.py`, preserving the hardware decision gate and refusing to substitute synthetic calibration data for trained models (`--calibration-npy` required).
+   - Refactored `scripts/run_esp32s3_dscnn_int8_spike.py` to reuse the shared module with zero duplication.
+   - Added `RunManifest` registration for `--mode esp32` in `cli.py`.
+4. **ESP-IDF firmware hardening:**
+   - Added `REQUIRES esp_timer log` in `firmware/esp32s3_dscnn_spike/main/CMakeLists.txt` (required on ESP-IDF v5.x).
+   - Added explicit `#include "tensorflow/lite/core/c/common.h"` and `esp_heap_caps.h`, null-pointer checks, exact `[1, 40, 72, 1]` shape / byte-size validation, and internal SRAM logging in `firmware/esp32s3_dscnn_spike/main/main.cc`.
+5. **Reproducibility & audit hardening:**
+   - Added nonzero INT8 quantization-scale checks in `audit_tflite_model()`.
+   - Recorded `preprocessing_fingerprint` and validated preprocessing dict in `spike_report.json`.
+   - Synchronized branch with latest `origin/main` (`a8f7e2d`, including PR #25 docs).
 
 ## 3. Input Shape Derivation (64 vs 72 Frame Mismatch)
 
-Running `extract_features()` on 1.5 s (`24,000` samples) of synthetic silence at 16 kHz with `FeatureConfig` defaults (`feature_type="ei_mfe"`, `n_fft=1024`, `win_length=1024`, `hop_length=320`, `n_mels=40`, `f_min_hz=100.0`, `f_max_hz=14000.0`):
+Running `extract_features()` on 1.5 s (`24,000` samples) of synthetic silence at 16 kHz with validated `ei_mfe` parameters (`n_fft=1024`, `win_length=1024`, `hop_length=320`, `n_mels=40`, `f_min_hz=100.0`, `f_max_hz=7500.0`, `pre_emphasis=0.97`, `ei_noise_floor_db=-52.0`):
 
 - **Actual extracted shape:** `(40, 72)` (`floor((24000 - 1024) / 320) + 1 = 72`)
 - **Model input shapes:** NCHW `[1, 1, 40, 72]` / NHWC `[1, 40, 72, 1]`
-- **Mismatch confirmed:** `src/biocase_training/cli.py:3099` hardcodes `64` frames instead of `72`.
+- **Mismatch confirmed & fixed in `export-student`:** `src/biocase_training/cli.py` no longer hardcodes `64`.
 
 ## 4. Model Artifacts & Operator Audit
 
-| Artifact | Size (bytes) | SHA-256 | I/O dtype | Tensor dtypes |
-|---|---:|---|---|---|
-| `dscnn_single_window_random_fp32.tflite` | `79,532` | `3413c83246af52765cd7b5912a2c3c38d292cfe1e8350ea27b2928bc23a9d57d` | `float32` / `float32` | `float32`, `int32` |
-| `dscnn_single_window_random_full_int8.tflite` | **`36,576`** | `a268eb5d6a90fcb763624a3631b3caf38b706e6645a958721507b8306551d542` | **`int8` / `int8`** | **`int32`, `int8`** |
+- **Artifact directory:** `reports/hardware_spike/esp32s3_dscnn_int8/`
+- **FP32 TFLite:** `dscnn_single_window_random_fp32.tflite` (`79,532` B, `float32` I/O, `float32`/`int32` tensors).
+- **Full-INT8 TFLite:** `dscnn_single_window_random_full_int8.tflite` (`36,576` B, `int8` I/O, `int32`/`int8` tensors ONLY, `3.49%` of provisional 1 MB model-only flash budget; SHA-256 recorded in `spike_report.json`).
+- **Audited flatbuffer operators** (`BUILTIN_WITHOUT_DEFAULT_DELEGATES`): `CONV_2D` (4), `DEPTHWISE_CONV_2D` (3), `FULLY_CONNECTED` (1), `MEAN` (1), `PAD` (2). Zero float tensors, zero `QUANTIZE`/`DEQUANTIZE`, zero `FLEX`/`SELECT_TF`/`CUSTOM` ops.
 
-- **Provisional flash budget (model-only):** `36,576 / 1,048,576` bytes (**3.49%**) — within budget on host (total firmware flash including ESP-IDF/TFLM/ESP-NN is `UNMEASURED`).
-- **Estimated compute (flatbuffer exporter):** `7.163 M` arithmetic ops (`3.582 M` MACs).
-- **Quantization parameters (INT8):**
-  - Input: `scale = 0.003921561408787966`, `zero_point = -128`
-  - Output: `scale = 0.0004313020617701113`, `zero_point = -87`
-- **Audited flatbuffer operators** (with default XNNPACK delegates disabled via `BUILTIN_WITHOUT_DEFAULT_DELEGATES`):
-  - `CONV_2D`: 4
-  - `DEPTHWISE_CONV_2D`: 3
-  - `FULLY_CONNECTED`: 1
-  - `MEAN`: 1
-  - `PAD`: 2
-  - Zero float tensors, zero `QUANTIZE`/`DEQUANTIZE`, zero `FLEX`/`SELECT_TF`/`CUSTOM` ops.
-
-## 5. Numerical Parity Results (Host, 32 Synthetic Samples)
-
-| Comparison | `max_abs_diff` | `mean_abs_diff` | `p95_abs_diff` | `corr` | Tolerance | Status |
-|---|---:|---:|---:|---:|---|---|
-| PyTorch FP32 vs TFLite FP32 | `0.0` | `0.0` | `0.0` | `1.0` | `max <= 1e-4`, `corr >= 0.99999` | PASS (host) |
-| TFLite FP32 vs TFLite INT8 | `0.0002161` | `0.0001624` | `0.0002097` | `0.9999972` | `max <= 0.15`, `mean <= 0.05`, `corr >= 0.99` | PASS (host) |
-| Host TFLite vs Host TFLite Micro | — | — | — | — | — | **UNVERIFIED** |
-
-## 6. Verification Status Table
+## 5. Verification Status Table
 
 | Claim | Status | Notes |
 |---|---|---|
-| Input shape is `[1, 40, 72, 1]` (NHWC) / `[1, 1, 40, 72]` (NCHW) | **VERIFIED ON HOST** | Derived by executing `extract_features()` |
-| `cli.py:3099` hardcoded `64` frames mismatches actual `72` | **VERIFIED ON HOST** | Confirmed against live feature extractor output |
-| Batch-1 single-window graph exported without bag pooling | **VERIFIED ON HOST** | `forward_window_logits()` matched by Keras graph |
-| Full-INT8 TFLite (INT8 weights, activations, I/O; zero float fallback) | **VERIFIED ON HOST** | Audited with `BUILTIN_WITHOUT_DEFAULT_DELEGATES` |
-| Model-only INT8 size (`36,576` B) < provisional 1 MB flash budget | **VERIFIED ON HOST** | Host artifact size; full firmware flash unmeasured |
-| PyTorch FP32 vs TFLite FP32 parity | **VERIFIED ON HOST** | `max_abs_diff=0.0`, `corr=1.0` |
-| TFLite FP32 vs TFLite INT8 parity | **VERIFIED ON HOST** | `max_abs_diff=0.0002161`, `corr=0.9999972` |
+| Branch synced with latest `origin/main` (`a8f7e2d`) | **VERIFIED ON HOST** | Clean merge commit; zero v2.2.0 artifacts modified |
+| Preprocessing `f_max_hz=7500.0` (<= 8 kHz Nyquist) & explicit `pre_emphasis=0.97` | **VERIFIED ON HOST** | Enforced by `build_validated_feature_config()` |
+| Input shape `[1, 40, 72, 1]` NHWC / `[1, 1, 40, 72]` NCHW | **VERIFIED ON HOST** | Derived by executing `extract_features()` |
+| Hardcoded `64` frame count removed from `cli.py` `export-student` | **VERIFIED ON HOST** | Covered by regression test |
+| `export-student --mode esp32` integrated with real INT8 backend & calibration gate | **VERIFIED ON HOST** | Blocks without `--calibration-npy`; exports & audits with it |
+| Full-INT8 TFLite (weights, activations, I/O all INT8; zero float fallback) | **VERIFIED ON HOST** | Audited with `BUILTIN_WITHOUT_DEFAULT_DELEGATES` |
+| Model-only INT8 size (`36,576` B) < provisional 1 MB flash budget | **VERIFIED ON HOST** | Full firmware flash is `UNMEASURED` |
+| PyTorch FP32 vs TFLite FP32 & FP32 vs INT8 parity within tolerances | **VERIFIED ON HOST** | Exact metrics recorded in `spike_report.json` |
 | Host TFLite vs host TFLite Micro parity | **UNVERIFIED** | Host `tflite-micro` binary not installed |
 | ESP-IDF test app compiles with `esp-tflite-micro` + `ESP-NN` | **UNVERIFIED** | `idf.py` / `xtensa-esp32s3-elf-gcc` not installed |
-| Tensor arena used bytes (< 256 KB internal SRAM budget) | **UNVERIFIED** (`UNMEASURED`) | No board / no host TFLM runner |
+| Tensor arena used bytes (< 256 KB SRAM budget) | **UNVERIFIED** (`UNMEASURED`) | No board / no host TFLM runner |
 | Inference latency median & worst (< 500 ms budget) | **UNVERIFIED** (`UNMEASURED`) | No board available |
-| Firmware flash & SRAM usage | **UNVERIFIED** (`UNMEASURED`) | No board / no ESP-IDF toolchain |
+| Total firmware flash & RAM usage | **UNVERIFIED** (`UNMEASURED`) | No board / no ESP-IDF toolchain |
 | On-board vs host output parity | **UNVERIFIED** (`UNMEASURED`) | No board available |
 
-## 7. Reproduction Commands
+## 6. Reproduction Commands
 
 ```powershell
 # 1. Run full-INT8 conversion, operator audit, parity checks, and C array emission
 python scripts/run_esp32s3_dscnn_int8_spike.py
 
-# 2. Run automated spike tests
+# 2. Run spike regression tests
 python -m pytest tests/test_esp32s3_dscnn_int8_spike.py -v
 
-# 3. Compile & flash on an ESP32-S3 host with ESP-IDF >= 5.1 installed:
+# 3. Run existing export/pipeline tests
+python -m pytest tests/training/test_end_to_end_pipeline.py -k "deployment or export_student" -v
+
+# 4. Compile & flash on a host with ESP-IDF >= 5.1 installed:
 cd firmware/esp32s3_dscnn_spike
 idf.py set-target esp32s3
 idf.py build
 idf.py -p <PORT> flash monitor
 ```
 
-## 8. Blockers & Next Steps
+## 7. Remaining Blockers & Next Steps
 
-1. **Blocker — Missing ESP-IDF toolchain on host:** Install ESP-IDF `>= 5.1` (e.g., via Espressif installer or Docker `espressif/idf:release-v5.3`) to compile `firmware/esp32s3_dscnn_spike` and verify `esp-tflite-micro` + `ESP-NN` linkage.
-2. **Blocker — Missing host TFLite Micro binary:** Build TFLM host runner (or run on ESP32-S3) to verify host TFLite vs TFLM numerical parity.
-3. **Blocker — No physical ESP32-S3 board:** Acquire target board (module/flash/PSRAM specified) to measure `arena_used_bytes`, median/worst latency, flash/RAM usage, and on-board vs host parity.
-4. **Separate follow-up:** Fix `src/biocase_training/cli.py:3099` hardcoded `64` frame count once authorized (out of scope for this spike).
-5. **Authorization gate:** Do **not** train, distill, or quantize any trained student model or set `hardware_decision.owner_approved: true` until the board measurements pass and owner explicitly approves.
+1. **Missing ESP-IDF toolchain on host:** Compile `firmware/esp32s3_dscnn_spike` in ESP-IDF `>= 5.1` (or Docker `espressif/idf:release-v5.3`) to verify `esp-tflite-micro` + `ESP-NN` build & link.
+2. **Missing host TFLite Micro binary:** Run the flatbuffer through host TFLM to verify host TFLite vs TFLM numerical parity.
+3. **No physical ESP32-S3 board:** Measure `arena_used_bytes`, median/worst latency, flash/RAM usage, and on-board vs host parity before any hardware decision approval.
+4. **Authorization gate:** Keep `hardware_decision.owner_approved: false` until board measurements pass and owner explicitly approves student training/quantization.
