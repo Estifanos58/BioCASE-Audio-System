@@ -1,0 +1,141 @@
+{
+  "spike_id": "esp32s3_dscnn_int8_feasibility_spike",
+  "provisional": true,
+  "dataset_audio_used": false,
+  "weights_source": "random_init_seed_20261227",
+  "accuracy_claim": "NONE (toolchain feasibility spike only)",
+  "derived_input_shape_nchw": [
+    1,
+    1,
+    40,
+    72
+  ],
+  "derived_input_shape_nhwc": [
+    1,
+    40,
+    72,
+    1
+  ],
+  "cli_hardcoded_frame_mismatch_confirmed": true,
+  "cli_hardcoded_frames": 64,
+  "actual_extracted_frames": 72,
+  "fp32_tflite": {
+    "path": "D:\\Thesis\\BioCASE-Audio-System\\reports\\hardware_spike\\esp32s3_dscnn_int8\\dscnn_single_window_random_fp32.tflite",
+    "size_bytes": 79532,
+    "sha256": "3413c83246af52765cd7b5912a2c3c38d292cfe1e8350ea27b2928bc23a9d57d",
+    "input_shape": [
+      1,
+      40,
+      72,
+      1
+    ],
+    "input_dtype": "float32",
+    "output_shape": [
+      1,
+      3
+    ],
+    "output_dtype": "float32",
+    "input_quant": {
+      "scale": 0.0,
+      "zero_point": 0
+    },
+    "output_quant": {
+      "scale": 0.0,
+      "zero_point": 0
+    },
+    "op_names": [
+      "CONV_2D",
+      "DEPTHWISE_CONV_2D",
+      "FULLY_CONNECTED",
+      "MEAN",
+      "PAD"
+    ],
+    "op_counts": {
+      "PAD": 2,
+      "CONV_2D": 4,
+      "DEPTHWISE_CONV_2D": 3,
+      "MEAN": 1,
+      "FULLY_CONNECTED": 1
+    },
+    "tensor_dtypes": [
+      "float32",
+      "int32"
+    ]
+  },
+  "int8_tflite": {
+    "path": "D:\\Thesis\\BioCASE-Audio-System\\reports\\hardware_spike\\esp32s3_dscnn_int8\\dscnn_single_window_random_full_int8.tflite",
+    "size_bytes": 36576,
+    "sha256": "a268eb5d6a90fcb763624a3631b3caf38b706e6645a958721507b8306551d542",
+    "input_shape": [
+      1,
+      40,
+      72,
+      1
+    ],
+    "input_dtype": "int8",
+    "output_shape": [
+      1,
+      3
+    ],
+    "output_dtype": "int8",
+    "input_quant": {
+      "scale": 0.003921561408787966,
+      "zero_point": -128
+    },
+    "output_quant": {
+      "scale": 0.0004313020617701113,
+      "zero_point": -87
+    },
+    "op_names": [
+      "CONV_2D",
+      "DEPTHWISE_CONV_2D",
+      "FULLY_CONNECTED",
+      "MEAN",
+      "PAD"
+    ],
+    "op_counts": {
+      "PAD": 2,
+      "CONV_2D": 4,
+      "DEPTHWISE_CONV_2D": 3,
+      "MEAN": 1,
+      "FULLY_CONNECTED": 1
+    },
+    "tensor_dtypes": [
+      "int32",
+      "int8"
+    ]
+  },
+  "int8_within_provisional_flash_budget_model_only": true,
+  "parity": {
+    "tolerances": {
+      "pytorch_fp32_vs_tflite_fp32_max_abs_diff": 0.0001,
+      "pytorch_fp32_vs_tflite_fp32_min_corr": 0.99999,
+      "tflite_fp32_vs_tflite_int8_max_abs_diff": 0.15,
+      "tflite_fp32_vs_tflite_int8_mean_abs_diff": 0.05,
+      "tflite_fp32_vs_tflite_int8_min_corr": 0.99
+    },
+    "pytorch_fp32_vs_tflite_fp32": {
+      "max_abs_diff": 0.0,
+      "mean_abs_diff": 0.0,
+      "p95_abs_diff": 0.0,
+      "corr": 1.0
+    },
+    "tflite_fp32_vs_tflite_int8": {
+      "max_abs_diff": 0.0002161,
+      "mean_abs_diff": 0.0001624,
+      "p95_abs_diff": 0.0002097,
+      "corr": 0.9999972
+    },
+    "host_tflite_vs_host_tflm": "UNVERIFIED (host tflite-micro binary not installed)"
+  },
+  "on_board_measurements": {
+    "board": "no board available",
+    "esp_idf_compile": "UNVERIFIED (idf.py / xtensa-esp32s3-elf-gcc not installed on host)",
+    "tensor_arena_used_bytes": "UNMEASURED",
+    "latency_median_ms": "UNMEASURED",
+    "latency_worst_ms": "UNMEASURED",
+    "flash_used_bytes": "UNMEASURED",
+    "ram_used_bytes": "UNMEASURED",
+    "on_board_vs_host_parity": "UNMEASURED"
+  }
+}
