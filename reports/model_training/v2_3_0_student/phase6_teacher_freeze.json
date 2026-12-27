@@ -1,0 +1,16 @@
+{
+  "phase": "phase_6_teacher_selection",
+  "teacher_experiment_id": "EXP-05b_convnext_small_fp32_esc50_hn",
+  "precision": "FP32",
+  "selection_basis": "development_cv_only",
+  "within_xc_macro_ap_dev": 0.96853,
+  "within_xc_macro_f1_dev": 0.91545,
+  "checkpoint_hashes": {
+    "model_s202604_f0_fp32.pt": "3b1546125ce21ead696f96b897436eadbb5d7a7fbf9d166f3090db237f3f5699",
+    "model_s202604_f1_fp32.pt": "d46b469a62fea241a6ceabdae5329105b80a573eaafcf8b37f6ee3f8ecbec286",
+    "model_s202604_f2_fp32.pt": "191140105a138ff36ccfc8c802e6240d6424c76bbd932e56571de0695475db43",
+    "model_s202604_f3_fp32.pt": "02e135f09a539d6b50169cb545dc60c761febffc82906321b741b6775ca4144f",
+    "model_s202604_f4_fp32.pt": "3596739f0150baf8795da18694ca80f36dec9a75325e6be1e18bbd580550a44e"
+  },
+  "locked_test_used": false
+}
