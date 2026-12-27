@@ -3195,6 +3195,15 @@ def export_student_cmd(
                     on="instance_id",
                     how="left",
                 )
+                dev_missing_ov = sa_df.loc[
+                    sa_df["split_role"].isin(["train", "validation"]) & sa_df["overlay_development_fold"].isna(),
+                    "instance_id",
+                ].tolist()
+                if dev_missing_ov:
+                    raise click.ClickException(
+                        f"Grouping overlay missing fold assignment for {len(dev_missing_ov)} development row(s): "
+                        f"{dev_missing_ov[:5]}"
+                    )
                 eff_fold_col = "overlay_development_fold"
             can_df = reader.read_table(
                 "facts/canonical_audio_manifest.parquet",

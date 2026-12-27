@@ -374,6 +374,13 @@ def build_calibration_artifact_from_release(
             on="instance_id",
             how="left",
         )
+        # Fail closed if any authorized dev row lacks an overlay fold assignment.
+        dev_mask = sa_df["split_role"].isin(allowed_roles) & (sa_df["formal_use_status"] == "permitted")
+        missing_ov = sa_df.loc[dev_mask & sa_df["overlay_development_fold"].isna(), "instance_id"].tolist()
+        if missing_ov:
+            raise ValueError(
+                f"Grouping overlay missing fold assignment for {len(missing_ov)} eligible row(s): {missing_ov[:5]}"
+            )
     eff_fold_col = fold_col or ("overlay_development_fold" if "overlay_development_fold" in sa_df.columns else "development_fold")
     if eff_fold_col not in sa_df.columns:
         raise ValueError(f"Requested fold_col={eff_fold_col!r} not present in split_assignments.")
@@ -393,6 +400,11 @@ def build_calibration_artifact_from_release(
         if str(row.formal_use_status) != "permitted":
             continue
         fold_val = _normalize_optional_fold(getattr(row, eff_fold_col))
+        if (held_out_fold is not None or eff_fold_col == "overlay_development_fold") and fold_val is None:
+            raise ValueError(
+                f"Calibration row {row.instance_id!r} has null {eff_fold_col!r}; "
+                "cannot verify held-out-fold exclusion or overlay coverage."
+            )
         if held_out_fold is not None and fold_val is not None and int(fold_val) == int(held_out_fold):
             continue
         rel_path = str(row.relative_path or "").strip()
@@ -689,6 +701,10 @@ def verify_calibration_provenance(
     if eff_fold_col not in split_assignments_df.columns:
         raise ValueError(f"Requested fold_col={eff_fold_col!r} not in split_assignments_df.")
     decl_fold_col = manifest.get("fold_col")
+    if expected_grouping_overlay_version is not None and decl_fold_col is None:
+        raise ValueError(
+            f"Calibration manifest missing required fold_col={eff_fold_col!r} for grouping overlay."
+        )
     if decl_fold_col is not None and str(decl_fold_col) != eff_fold_col:
         raise ValueError(
             f"Calibration manifest fold_col={decl_fold_col!r} != expected {eff_fold_col!r}."
@@ -799,6 +815,11 @@ def verify_calibration_provenance(
             raise ValueError(
                 f"Calibration manifest fold mismatch for {iid!r}: "
                 f"manifest={decl_fold!r} vs split_assignments={auth_fold!r}."
+            )
+        if (held_out_fold is not None or eff_fold_col == "overlay_development_fold") and auth_fold is None:
+            raise ValueError(
+                f"Calibration instance_id={iid!r} has null {eff_fold_col!r}; "
+                "cannot verify held-out-fold exclusion or overlay coverage."
             )
         if held_out_fold is not None and auth_fold is not None and int(auth_fold) == int(held_out_fold):
             raise ValueError(

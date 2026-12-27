@@ -365,6 +365,27 @@ def test_calibration_provenance_v2_enforces_train_only_and_row_hashes(tmp_path: 
             expected_sample_rate_hz=16000, expected_shape_hw=(40, 72), held_out_fold=2,
         )
 
+    # Null fold in split_assignments_df / overlay_development_fold must fail closed (cannot bypass held_out_fold)
+    null_fold_sa = ov_sa_ok.copy()
+    null_fold_sa.loc[null_fold_sa["instance_id"] == "tr_1", "overlay_development_fold"] = None
+    with pytest.raises(ValueError, match="null 'overlay_development_fold'"):
+        verify_calibration_provenance(
+            cal_npy,
+            _write_manifest("ok_null_ov_fold.json", {
+                "fold_col": "overlay_development_fold",
+                "grouping_overlay_version": ov_ver,
+                "overlay_manifest_sha256": ov_sha,
+                "rows": _rows(["tr_0", "tr_1"], ["train", "train"], [0, None], ["1" * 64, "2" * 64], row_shas),
+            }),
+            split_assignments_df=null_fold_sa, canonical_audio_df=can_df,
+            expected_dataset_release_id="run_test", expected_dataset_manifest_sha256="a" * 64,
+            expected_dataset_schema_version="1.0", expected_preprocessing_fingerprint="deadbeef12345678",
+            expected_sample_rate_hz=16000, expected_shape_hw=(40, 72), held_out_fold=2,
+            fold_col="overlay_development_fold",
+            expected_grouping_overlay_version=ov_ver,
+            expected_overlay_manifest_sha256=ov_sha,
+        )
+
     dummy_tflite = tmp_path / "dummy.tflite"
     dummy_tflite.write_bytes(b"\x01\x02\x03")
     with pytest.raises(ValueError, match="symbol_prefix"):
@@ -442,6 +463,32 @@ def test_build_and_reverify_calibration_artifact_end_to_end(tmp_path: Path, monk
     # Must refuse to write inside release_root
     with pytest.raises((PermissionError, ValueError), match="inside|release"):
         build_calibration_artifact_from_release(rel_root, pp_cfg, rel_root / "cal_inside")
+
+    # Incomplete overlay (missing eligible train+permitted row ok_1) must fail closed
+    incomplete_ov = pd.DataFrame([{"instance_id": "ok_0", "overlay_development_fold": 0}])
+    with pytest.raises(ValueError, match="missing fold assignment"):
+        build_calibration_artifact_from_release(
+            rel_root, pp_cfg, tmp_path / "cal_inc_ov",
+            overlay_df=incomplete_ov,
+            grouping_overlay_version="2.1.0",
+            overlay_manifest_sha256="e" * 64,
+            held_out_fold=1,
+        )
+
+    # Duplicate/conflicting overlay instance_id must fail closed
+    dup_ov = pd.DataFrame([
+        {"instance_id": "ok_0", "overlay_development_fold": 0},
+        {"instance_id": "ok_0", "overlay_development_fold": 1},
+        {"instance_id": "ok_1", "overlay_development_fold": 1},
+    ])
+    with pytest.raises(ValueError, match="duplicate/conflicting"):
+        build_calibration_artifact_from_release(
+            rel_root, pp_cfg, tmp_path / "cal_dup_ov",
+            overlay_df=dup_ov,
+            grouping_overlay_version="2.1.0",
+            overlay_manifest_sha256="e" * 64,
+            held_out_fold=1,
+        )
 
     cal_out = tmp_path / "cal_outside"
     built = build_calibration_artifact_from_release(
