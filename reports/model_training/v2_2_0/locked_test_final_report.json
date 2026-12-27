@@ -1,0 +1,387 @@
+{
+  "phase": "phase_g_one_shot_locked_test",
+  "experiment_id": "EXP-05b_convnext_small_fp32_esc50_hn",
+  "backbone": "convnext_small.fb_in22k_ft_in1k",
+  "precision": "FP32",
+  "n_ensemble_models": 5,
+  "fp32_info": {
+    "precision": "FP32",
+    "total_parameters": 49555556,
+    "fp32_bytes": 198222224
+  },
+  "dataset_release_id": "run_20261220T071549Z",
+  "dataset_manifest_sha256": "bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f",
+  "frozen_thresholds_xc_oof_only": {
+    "red_billed_quelea": 0.48,
+    "village_weaver": 0.545,
+    "common_bulbul": 0.58
+  },
+  "checkpoints_sha256": {
+    "model_s202604_f0_fp32.pt": "3b1546125ce21ead696f96b897436eadbb5d7a7fbf9d166f3090db237f3f5699",
+    "model_s202604_f1_fp32.pt": "d46b469a62fea241a6ceabdae5329105b80a573eaafcf8b37f6ee3f8ecbec286",
+    "model_s202604_f2_fp32.pt": "191140105a138ff36ccfc8c802e6240d6424c76bbd932e56571de0695475db43",
+    "model_s202604_f3_fp32.pt": "02e135f09a539d6b50169cb545dc60c761febffc82906321b741b6775ca4144f",
+    "model_s202604_f4_fp32.pt": "3596739f0150baf8795da18694ca80f36dec9a75325e6be1e18bbd580550a44e"
+  },
+  "locked_test_recordings_evaluated": 757,
+  "locked_test_target_rows_evaluated": 1199,
+  "skipped_missing_audio": 6,
+  "cohort_row_counts": {
+    "esc50": 414,
+    "rwtest": 81,
+    "rwtrain": 373,
+    "xeno-canto": 331
+  },
+  "elapsed_seconds": 198.94,
+  "predictions_sha256": "3ef6c73c76399a21dd8e5515f8e8f1421feb37974069aeb54e7229f5fe373cf9",
+  "overall": {
+    "cohort_label": "locked_test_all_cohorts",
+    "rows": 1199,
+    "per_species": {
+      "red_billed_quelea": {
+        "threshold": 0.48,
+        "n": 413,
+        "n_groups": 413,
+        "pos": 192,
+        "neg": 221,
+        "decoded_hours": 1.250309,
+        "confusion_matrix": {
+          "tn": 221,
+          "fp": 0,
+          "fn": 8,
+          "tp": 184
+        },
+        "precision": 1.0,
+        "recall": 0.95833,
+        "specificity": 1.0,
+        "fpr": 0.0,
+        "fp_per_hour": 0.0,
+        "f1": 0.97872,
+        "balanced_accuracy": 0.97917,
+        "average_precision": 0.99899,
+        "roc_auc": 0.99908,
+        "brier": 0.02544,
+        "ece_10": 0.0861
+      },
+      "village_weaver": {
+        "threshold": 0.545,
+        "n": 406,
+        "n_groups": 406,
+        "pos": 185,
+        "neg": 221,
+        "decoded_hours": 1.530886,
+        "confusion_matrix": {
+          "tn": 219,
+          "fp": 2,
+          "fn": 3,
+          "tp": 182
+        },
+        "precision": 0.98913,
+        "recall": 0.98378,
+        "specificity": 0.99095,
+        "fpr": 0.00905,
+        "fp_per_hour": 1.3064,
+        "f1": 0.98645,
+        "balanced_accuracy": 0.98737,
+        "average_precision": 0.99912,
+        "roc_auc": 0.99919,
+        "brier": 0.02137,
+        "ece_10": 0.0878
+      },
+      "common_bulbul": {
+        "threshold": 0.58,
+        "n": 380,
+        "n_groups": 380,
+        "pos": 159,
+        "neg": 221,
+        "decoded_hours": 1.784595,
+        "confusion_matrix": {
+          "tn": 220,
+          "fp": 1,
+          "fn": 4,
+          "tp": 155
+        },
+        "precision": 0.99359,
+        "recall": 0.97484,
+        "specificity": 0.99548,
+        "fpr": 0.00452,
+        "fp_per_hour": 0.5604,
+        "f1": 0.98413,
+        "balanced_accuracy": 0.98516,
+        "average_precision": 0.99795,
+        "roc_auc": 0.99832,
+        "brier": 0.02864,
+        "ece_10": 0.10588
+      }
+    },
+    "macro_f1": 0.9831,
+    "micro_f1_binary_rows": 0.98499,
+    "pos_weighted_f1": 0.98299,
+    "macro_ap": 0.99868,
+    "macro_roc_auc": 0.99886
+  },
+  "within_xc": {
+    "cohort_label": "locked_test_xeno_canto",
+    "rows": 331,
+    "per_species": {
+      "red_billed_quelea": {
+        "threshold": 0.48,
+        "n": 90,
+        "n_groups": 90,
+        "pos": 7,
+        "neg": 83,
+        "decoded_hours": 0.904472,
+        "confusion_matrix": {
+          "tn": 83,
+          "fp": 0,
+          "fn": 2,
+          "tp": 5
+        },
+        "precision": 1.0,
+        "recall": 0.71429,
+        "specificity": 1.0,
+        "fpr": 0.0,
+        "fp_per_hour": 0.0,
+        "f1": 0.83333,
+        "balanced_accuracy": 0.85714,
+        "average_precision": 0.94805,
+        "roc_auc": 0.99312,
+        "brier": 0.02717,
+        "ece_10": 0.10937
+      },
+      "village_weaver": {
+        "threshold": 0.545,
+        "n": 108,
+        "n_groups": 108,
+        "pos": 25,
+        "neg": 83,
+        "decoded_hours": 1.205883,
+        "confusion_matrix": {
+          "tn": 83,
+          "fp": 0,
+          "fn": 2,
+          "tp": 23
+        },
+        "precision": 1.0,
+        "recall": 0.92,
+        "specificity": 1.0,
+        "fpr": 0.0,
+        "fp_per_hour": 0.0,
+        "f1": 0.95833,
+        "balanced_accuracy": 0.96,
+        "average_precision": 0.977,
+        "roc_auc": 0.98988,
+        "brier": 0.04223,
+        "ece_10": 0.13639
+      },
+      "common_bulbul": {
+        "threshold": 0.58,
+        "n": 133,
+        "n_groups": 133,
+        "pos": 50,
+        "neg": 83,
+        "decoded_hours": 1.502161,
+        "confusion_matrix": {
+          "tn": 82,
+          "fp": 1,
+          "fn": 1,
+          "tp": 49
+        },
+        "precision": 0.98,
+        "recall": 0.98,
+        "specificity": 0.98795,
+        "fpr": 0.01205,
+        "fp_per_hour": 0.6657,
+        "f1": 0.98,
+        "balanced_accuracy": 0.98398,
+        "average_precision": 0.99276,
+        "roc_auc": 0.99349,
+        "brier": 0.04648,
+        "ece_10": 0.15707
+      }
+    },
+    "macro_f1": 0.92389,
+    "micro_f1_binary_rows": 0.98187,
+    "pos_weighted_f1": 0.96087,
+    "macro_ap": 0.9726,
+    "macro_roc_auc": 0.99216
+  },
+  "within_xc_bootstrap_ci": {
+    "status": "ok",
+    "cluster_key": "split_group_id",
+    "confidence_level": 0.95,
+    "replicates_requested": 1000,
+    "replicates_valid": 1000,
+    "macro_f1_ci_low": 0.80362,
+    "macro_f1_ci_high": 0.98831,
+    "macro_ap_ci_low": 0.91573,
+    "macro_ap_ci_high": 0.99868
+  },
+  "esc50_background": {
+    "cohort_label": "locked_test_esc50",
+    "rows": 414,
+    "per_species": {
+      "red_billed_quelea": {
+        "threshold": 0.48,
+        "n": 138,
+        "n_groups": 138,
+        "pos": 0,
+        "neg": 138,
+        "decoded_hours": 0.191667,
+        "confusion_matrix": {
+          "tn": 138,
+          "fp": 0,
+          "fn": 0,
+          "tp": 0
+        },
+        "precision": null,
+        "recall": null,
+        "specificity": 1.0,
+        "fpr": 0.0,
+        "fp_per_hour": 0.0,
+        "f1": null,
+        "balanced_accuracy": null,
+        "average_precision": null,
+        "roc_auc": null,
+        "brier": 0.00508,
+        "ece_10": 0.04339
+      },
+      "village_weaver": {
+        "threshold": 0.545,
+        "n": 138,
+        "n_groups": 138,
+        "pos": 0,
+        "neg": 138,
+        "decoded_hours": 0.191667,
+        "confusion_matrix": {
+          "tn": 136,
+          "fp": 2,
+          "fn": 0,
+          "tp": 0
+        },
+        "precision": 0.0,
+        "recall": null,
+        "specificity": 0.98551,
+        "fpr": 0.01449,
+        "fp_per_hour": 10.4348,
+        "f1": null,
+        "balanced_accuracy": null,
+        "average_precision": null,
+        "roc_auc": null,
+        "brier": 0.01381,
+        "ece_10": 0.0702
+      },
+      "common_bulbul": {
+        "threshold": 0.58,
+        "n": 138,
+        "n_groups": 138,
+        "pos": 0,
+        "neg": 138,
+        "decoded_hours": 0.191667,
+        "confusion_matrix": {
+          "tn": 138,
+          "fp": 0,
+          "fn": 0,
+          "tp": 0
+        },
+        "precision": null,
+        "recall": null,
+        "specificity": 1.0,
+        "fpr": 0.0,
+        "fp_per_hour": 0.0,
+        "f1": null,
+        "balanced_accuracy": null,
+        "average_precision": null,
+        "roc_auc": null,
+        "brier": 0.01773,
+        "ece_10": 0.09808
+      }
+    }
+  },
+  "rwandan_cross_source": {
+    "cohort_label": "locked_test_rwandan",
+    "rows": 454,
+    "per_species": {
+      "red_billed_quelea": {
+        "threshold": 0.48,
+        "n": 185,
+        "n_groups": 185,
+        "pos": 185,
+        "neg": 0,
+        "decoded_hours": 0.154171,
+        "confusion_matrix": {
+          "tn": 0,
+          "fp": 0,
+          "fn": 6,
+          "tp": 179
+        },
+        "precision": 1.0,
+        "recall": 0.96757,
+        "specificity": null,
+        "fpr": null,
+        "fp_per_hour": 0.0,
+        "f1": null,
+        "balanced_accuracy": null,
+        "average_precision": null,
+        "roc_auc": null,
+        "brier": 0.03978,
+        "ece_10": 0.14303
+      },
+      "village_weaver": {
+        "threshold": 0.545,
+        "n": 160,
+        "n_groups": 160,
+        "pos": 160,
+        "neg": 0,
+        "decoded_hours": 0.133337,
+        "confusion_matrix": {
+          "tn": 0,
+          "fp": 0,
+          "fn": 1,
+          "tp": 159
+        },
+        "precision": 1.0,
+        "recall": 0.99375,
+        "specificity": null,
+        "fpr": null,
+        "fp_per_hour": 0.0,
+        "f1": null,
+        "balanced_accuracy": null,
+        "average_precision": null,
+        "roc_auc": null,
+        "brier": 0.01381,
+        "ece_10": 0.08544
+      },
+      "common_bulbul": {
+        "threshold": 0.58,
+        "n": 109,
+        "n_groups": 109,
+        "pos": 109,
+        "neg": 0,
+        "decoded_hours": 0.090767,
+        "confusion_matrix": {
+          "tn": 0,
+          "fp": 0,
+          "fn": 3,
+          "tp": 106
+        },
+        "precision": 1.0,
+        "recall": 0.97248,
+        "specificity": null,
+        "fpr": null,
+        "fp_per_hour": 0.0,
+        "f1": null,
+        "balanced_accuracy": null,
+        "average_precision": null,
+        "roc_auc": null,
+        "brier": 0.02068,
+        "ece_10": 0.09582
+      }
+    }
+  },
+  "phase_4_baseline_reference": {
+    "within_xc_macro_f1": 0.69057,
+    "within_xc_macro_ap": 0.70364
+  },
+  "retraining_or_threshold_tuning_performed": false
+}
