@@ -1,0 +1,89 @@
+metadata:
+  version: "2.5.0"
+  owner_approved: true
+  approved_by: "Estifanos Kebede"
+  approval_date: "2026-12-28"
+  supersedes_note: >-
+    Software-side Phase 9 full-INT8 quantization, TFLite conversion, TFLite Micro host
+    validation, and development-only OOF degradation audit for frozen V240-08_mobilenetv3_large_wkd.
+    Preserves v2.1.0, v2.2.0, v2.3.0, and v2.4.0 authorization history and results untouched.
+
+phase9_software_export_authorized: true
+authorized_activities:
+  - full_int8_tflite_conversion
+  - calibration_from_eligible_training_only
+  - flatbuffer_operator_and_quantization_audit
+  - tflite_micro_host_validation_and_parity
+  - development_only_int8_oof_degradation_audit
+
+execution_environment:
+  compute_platform: kaggle_notebooks_and_local_host_ci
+  dataset_access: private_owner_controlled_kaggle_dataset
+  source_audio_public_redistribution_authorized: false
+  locked_test_access_authorized: false
+
+frozen_candidate:
+  experiment_id: "V240-08_mobilenetv3_large_wkd"
+  source_version: "2.4.0"
+  source_commit: "3c76bbc80c2ce1f757989a581c0d7f11ea9008cb"
+  archive_sha256: "071dd24cda47083bf539269646f6a66f1ab745131bc43a5d8411f3b26ba227e9"
+  architecture: "mobilenetv3_large_100.ra_in1k_plus_gated_attention_mil"
+  param_count: 4369972
+  sample_rate_hz: 32000
+  window_length_s: 3.0
+  n_mels: 128
+  n_fft: 1024
+  hop_length: 320
+  f_min_hz: 100.0
+  f_max_hz: 14000.0
+  channels: 3
+  channel_names: ["log_mel_zscore", "delta_1", "delta_2"]
+  fp32_within_xc_macro_ap: 0.96563
+  fp32_within_xc_macro_f1_nested: 0.91762
+  fp32_within_xc_macro_roc_auc: 0.99044
+  fp32_oof_sha256: "8223efde0609f64c4fde353039f9f8f54e5c3d3b3dc7d0d8f2d1c2af030fd8c7"
+  checkpoint_hashes:
+    model_s202604_f0_fp32.pt: "0aebf410992f34e6cc6405892bdc1b966f97c8443227417706aec12aeec5a0b5"
+    model_s202604_f1_fp32.pt: "f7d97fadf22a77bd535fa7e2a154b5f2ff93ab014a9399e7738e5e315742e65f"
+    model_s202604_f2_fp32.pt: "812f5b71cdd2e12dc9a4ab791769b9208bd3222f2fede569264e690cb0056513"
+    model_s202604_f3_fp32.pt: "18126b3418fcaebf4da4f42f2232544340e6af48f777fbfac27e31eb14b38c7d"
+    model_s202604_f4_fp32.pt: "0614938fa527dc3fdf0d6e8b237839a9a4ea954d46196dc2e0b0875786797408"
+
+quantization_policy:
+  target_precision: "full_int8"
+  weights_dtype: "int8"
+  activations_dtype: "int8"
+  input_dtype: "int8"
+  output_dtype: "int8"
+  bias_dtype: "int32"
+  allow_float_fallback: false
+  calibration_role_policy: "training_eligible_only_excluding_held_out_fold_val_and_locked_test"
+  mil_deployment_strategy: "exact_two_subgraph_decomposition_encoder_per_window_plus_gated_attention_mil_head"
+
+acceptance_criteria:
+  within_xc_macro_ap_min: 0.90
+  within_xc_macro_f1_nested_min: 0.90
+  max_tflite_vs_tflm_int8_lsb_diff: 1
+  require_zero_float_fallback: true
+  require_untouched_esc50_eval: true
+
+dataset_release_id: "run_20261220T071549Z"
+dataset_manifest_sha256: "bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f"
+overlay_manifest_sha256: "add8588d1142503e429c7b22db07e481b9da0a711c5596b10eaede42e7f0c7d8"
+grouping_overlay_version: "2.1.0"
+
+provisional_hardware_reference:
+  config_path: "configs/training/v2_3_0_student/hardware_target_provisional.yaml"
+  owner_approved: false
+  purchased: false
+  physically_validated: false
+
+unauthorized_activities:
+  - locked_test_evaluation
+  - calibration_from_validation_or_locked_test
+  - retraining_or_altering_v2_4_0_fp32
+  - hardware_decision_approval
+  - physical_esp32_claims_without_board
+  - v2_2_0_champion_modification
+  - public_source_audio_redistribution
+  - committing_private_checkpoints_or_oofs
