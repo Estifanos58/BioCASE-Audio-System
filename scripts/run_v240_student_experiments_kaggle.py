@@ -291,7 +291,7 @@ def generate_phase7b_window_teacher_oof(
 def _find_best_f1_thr(y_true: np.ndarray, y_prob: np.ndarray) -> float:
     from sklearn.metrics import f1_score
 
-    grid = np.linspace(0.05, 0.90, 86)
+    grid = np.linspace(0.05, 0.99, 189)
     scores = [float(f1_score(y_true, (y_prob >= thr).astype(int), zero_division=0)) for thr in grid]
     best = max(scores)
     tied = [float(t) for t, s in zip(grid, scores) if s >= best - 1e-12]
@@ -388,7 +388,16 @@ def _build_timm_edge_mil(backbone: str, pretrained: bool = True, dropout: float 
         def __init__(self) -> None:
             super().__init__()
             self.encoder = timm.create_model(backbone, pretrained=pretrained, in_chans=3, num_classes=0, global_pool="avg")
-            dim = int(self.encoder.num_features)
+            # Probe actual output dim rather than trusting encoder.num_features
+            # (MobileNetV3 in timm can emit conv_head dim 1024 while reporting num_features=576).
+            was_training = self.encoder.training
+            self.encoder.eval()
+            with torch.no_grad():
+                probe = self.encoder(torch.zeros(1, 3, 128, 301))
+                dim = int(probe.reshape(1, -1).shape[-1])
+            if was_training:
+                self.encoder.train()
+            self.emb_dim = dim
             self.attn = nn.Sequential(nn.Linear(dim, 128), nn.Tanh(), nn.Linear(128, 1))
             self.drop = nn.Dropout(dropout)
             self.head = nn.Linear(dim, len(TARGETS))
@@ -462,6 +471,35 @@ def _build_experiment_specs() -> list[dict[str, Any]]:
             "kd_weight": 0.5,
             "kd_temp": 2.0,
             "focal_gamma": 1.5,
+            "pos_weight_cap": 8.0,
+            "epochs": 45,
+            "lr": 8e-4,
+            "batch_size": 24,
+        },
+        {
+            "exp_id": "V240-03b_bcresnet_t6_3ch64_wkd",
+            "arch": "bcresnet",
+            "tau": 6,
+            "spec_mode": "3ch_64",
+            "use_kd": True,
+            "kd_weight": 0.6,
+            "kd_temp": 2.0,
+            "focal_gamma": 1.0,
+            "pos_weight_cap": 2.0,
+            "epochs": 45,
+            "lr": 7e-4,
+            "batch_size": 24,
+        },
+        {
+            "exp_id": "V240-03c_bcresnet_t4_cal_kd",
+            "arch": "bcresnet",
+            "tau": 4,
+            "spec_mode": "3ch_64",
+            "use_kd": True,
+            "kd_weight": 0.7,
+            "kd_temp": 2.0,
+            "focal_gamma": 1.0,
+            "pos_weight_cap": 1.0,
             "epochs": 45,
             "lr": 8e-4,
             "batch_size": 24,
@@ -475,6 +513,7 @@ def _build_experiment_specs() -> list[dict[str, Any]]:
             "kd_weight": 0.0,
             "kd_temp": 1.0,
             "focal_gamma": 1.5,
+            "pos_weight_cap": 2.0,
             "epochs": 25,
             "lr": 4e-4,
             "batch_size": 16,
@@ -488,6 +527,7 @@ def _build_experiment_specs() -> list[dict[str, Any]]:
             "kd_weight": 0.5,
             "kd_temp": 2.0,
             "focal_gamma": 1.5,
+            "pos_weight_cap": 2.0,
             "epochs": 25,
             "lr": 4e-4,
             "batch_size": 16,
@@ -501,6 +541,7 @@ def _build_experiment_specs() -> list[dict[str, Any]]:
             "kd_weight": 0.5,
             "kd_temp": 2.0,
             "focal_gamma": 1.5,
+            "pos_weight_cap": 2.0,
             "epochs": 25,
             "lr": 3e-4,
             "batch_size": 16,
@@ -514,6 +555,7 @@ def _build_experiment_specs() -> list[dict[str, Any]]:
             "kd_weight": 0.5,
             "kd_temp": 2.0,
             "focal_gamma": 1.5,
+            "pos_weight_cap": 2.0,
             "epochs": 25,
             "lr": 3e-4,
             "batch_size": 16,
@@ -527,6 +569,7 @@ def _build_experiment_specs() -> list[dict[str, Any]]:
             "kd_weight": 0.5,
             "kd_temp": 2.0,
             "focal_gamma": 1.5,
+            "pos_weight_cap": 2.0,
             "epochs": 25,
             "lr": 3e-4,
             "batch_size": 16,
@@ -615,10 +658,11 @@ def run_experiment_cv(
             va_m = np.stack([r["eval_mask"] for r in va_recs], axis=0)
 
             # Per-fold pos_weight strictly from masked training set only.
+            pw_cap = float(cfg.get("pos_weight_cap", 8.0))
             ys_tr = np.stack([r["y"] for r in tr_recs], axis=0)
             ms_tr = np.stack([r["eval_mask"] for r in tr_recs], axis=0)
             pw_vals = [
-                min(8.0, max(1.0, float(((1.0 - ys_tr[:, c]) * ms_tr[:, c]).sum()) / max(1.0, float((ys_tr[:, c] * ms_tr[:, c]).sum()))))
+                min(pw_cap, max(1.0, float(((1.0 - ys_tr[:, c]) * ms_tr[:, c]).sum()) / max(1.0, float((ys_tr[:, c] * ms_tr[:, c]).sum()))))
                 for c in range(len(TARGETS))
             ]
             pw_t = torch.tensor(pw_vals, dtype=torch.float32, device=device)
@@ -669,9 +713,10 @@ def run_experiment_cv(
                     loss_sup = masked_bce_with_logits_torch(logits, yt, mt, pos_weight=pw_t, focal_gamma=focal_gamma)
                     if use_kd:
                         soft_t = torch.sigmoid(tlwt / kd_t)
-                        # Match class weighting between supervised and KD losses so Quelea isn't pulled opposite ways.
+                        # NEVER apply pos_weight > 1.0 to soft teacher targets: it shifts
+                        # clean negative probabilities up toward 0.5-0.96 (verified in v2.4.0 v1).
                         kd_el = F.binary_cross_entropy_with_logits(
-                            logits / kd_t, soft_t, pos_weight=pw_t, reduction="none"
+                            logits / kd_t, soft_t, reduction="none"
                         ) * (kd_t ** 2)
                         loss_kd = (kd_el * mt).sum() / mt.sum().clamp_min(1.0)
                         loss = (1.0 - kd_w) * loss_sup + kd_w * loss_kd
@@ -829,24 +874,32 @@ def main() -> None:
         all_cfgs = [c for c in all_cfgs if c["exp_id"] in wanted]
 
     summaries = []
-    for cfg in all_cfgs:
-        summaries.append(run_experiment_cv(cfg, records, specs, teacher_win_logits, args.output_dir, device))
-
-    leaderboard = sorted(summaries, key=lambda s: s["within_xc_macro_ap"], reverse=True)
-    (args.output_dir / "student_v240_leaderboard.json").write_text(json.dumps(leaderboard, indent=2) + "\n", encoding="utf8")
-
-    with tarfile.open(args.export_archive, "w:gz") as tf:
-        tf.add(args.output_dir, arcname="biocase_v240_student")
-    print(
-        f"Exported archive: {args.export_archive} ({args.export_archive.stat().st_size:,} bytes, sha256={sha256_file(args.export_archive)})",
-        flush=True,
-    )
-    print("=== v2.4.0 STUDENT PARETO LEADERBOARD (MASKED, NESTED F1) ===")
-    for s in leaderboard:
-        print(
-            f"{s['experiment_id']:36s} params={s['param_count']:>9,} "
-            f"AP={s['within_xc_macro_ap']:.5f} F1_nested={s['within_xc_macro_f1_nested']:.5f}"
-        )
+    status = "completed"
+    try:
+        for cfg in all_cfgs:
+            summaries.append(run_experiment_cv(cfg, records, specs, teacher_win_logits, args.output_dir, device))
+    except Exception:
+        status = "failed_with_recovery_export"
+        raise
+    finally:
+        if summaries:
+            leaderboard = sorted(summaries, key=lambda s: s["within_xc_macro_ap"], reverse=True)
+            (args.output_dir / "student_v240_leaderboard.json").write_text(
+                json.dumps(leaderboard, indent=2) + "\n", encoding="utf8"
+            )
+            with tarfile.open(args.export_archive, "w:gz") as tf:
+                tf.add(args.output_dir, arcname="biocase_v240_student")
+            print(
+                f"Exported archive ({status}): {args.export_archive} "
+                f"({args.export_archive.stat().st_size:,} bytes, sha256={sha256_file(args.export_archive)})",
+                flush=True,
+            )
+            print("=== v2.4.0 STUDENT PARETO LEADERBOARD (MASKED, NESTED F1) ===")
+            for s in leaderboard:
+                print(
+                    f"{s['experiment_id']:36s} params={s['param_count']:>9,} "
+                    f"AP={s['within_xc_macro_ap']:.5f} F1_nested={s['within_xc_macro_f1_nested']:.5f}"
+                )
 
 
 if __name__ == "__main__":

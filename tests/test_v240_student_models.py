@@ -85,3 +85,16 @@ def test_masked_nested_metrics_ignores_unmasked_rows() -> None:
     assert out["within_xc_macro_ap"] == pytest.approx(1.0, abs=1e-5)
     assert out["within_xc_macro_f1_nested"] == pytest.approx(1.0, abs=1e-5)
     assert np.all(np.isfinite(rng.normal(size=1)))
+
+
+def test_find_best_f1_thr_handles_high_probabilities() -> None:
+    import sys
+
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    from run_v240_student_experiments_kaggle import _find_best_f1_thr
+
+    yt = np.array([0] * 50 + [1] * 10, dtype=int)
+    yp = np.array([0.85] * 45 + [0.96] * 5 + [0.97] * 10, dtype=float)
+    thr = _find_best_f1_thr(yt, yp)
+    assert 0.90 < thr <= 0.98
+
