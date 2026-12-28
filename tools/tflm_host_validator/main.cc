@@ -1,6 +1,11 @@
-// Host-side TensorFlow Lite Micro validation harness for BioCASE full-INT8 DS-CNN models.
-// Registers ONLY the exact 5 required operators matching firmware/esp32s3_dscnn_spike/main/main.cc:
-// CONV_2D, DEPTHWISE_CONV_2D, FULLY_CONNECTED, MEAN, PAD.
+// Host-side TensorFlow Lite Micro validation harness for BioCASE full-INT8 models.
+// Modes:
+//   --mode dscnn (default): registers ONLY the exact 5 DS-CNN spike operators (CONV_2D, DEPTHWISE_CONV_2D,
+//                           FULLY_CONNECTED, MEAN, PAD).
+//   --mode mobilenetv3:     registers the extended integer operator set for MobileNetV3-Large encoder
+//                           and gated attention MIL head (no float fallback operators).
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -18,7 +23,7 @@
 namespace {
 
 constexpr int kDefaultArenaBytes = 256 * 1024;
-constexpr int kMaxArenaBytes = 4 * 1024 * 1024;
+constexpr int kMaxArenaBytes = 16 * 1024 * 1024;
 
 bool read_binary_file(const std::string& path, std::vector<uint8_t>& out) {
     std::ifstream ifs(path, std::ios::binary | std::ios::ate);
@@ -48,9 +53,12 @@ void print_int_array(const int* data, int n) {
 int main(int argc, char** argv) {
     std::string model_path;
     std::string input_bin_path;
+    std::string mode = "dscnn";
     int arena_bytes = kDefaultArenaBytes;
     int expected_mels = 40;
     int expected_frames = 72;
+    int expected_channels = 1;
+    int benchmark_runs = 1;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -58,12 +66,18 @@ int main(int argc, char** argv) {
             model_path = argv[++i];
         } else if (arg == "--input-bin" && i + 1 < argc) {
             input_bin_path = argv[++i];
+        } else if (arg == "--mode" && i + 1 < argc) {
+            mode = argv[++i];
         } else if (arg == "--arena-bytes" && i + 1 < argc) {
             arena_bytes = std::atoi(argv[++i]);
         } else if (arg == "--expected-mels" && i + 1 < argc) {
             expected_mels = std::atoi(argv[++i]);
         } else if (arg == "--expected-frames" && i + 1 < argc) {
             expected_frames = std::atoi(argv[++i]);
+        } else if (arg == "--expected-channels" && i + 1 < argc) {
+            expected_channels = std::atoi(argv[++i]);
+        } else if (arg == "--benchmark-runs" && i + 1 < argc) {
+            benchmark_runs = std::max(1, std::atoi(argv[++i]));
         } else {
             print_error_json("Unknown or incomplete CLI argument: " + arg);
             return 2;
@@ -97,13 +111,43 @@ int main(int argc, char** argv) {
         return 4;
     }
 
-    // Register ONLY the exact 5 operators emitted by BioCASE DS-CNN INT8 export.
-    static tflite::MicroMutableOpResolver<5> resolver;
-    if (resolver.AddConv2D() != kTfLiteOk) return 5;
-    if (resolver.AddDepthwiseConv2D() != kTfLiteOk) return 5;
-    if (resolver.AddFullyConnected() != kTfLiteOk) return 5;
-    if (resolver.AddMean() != kTfLiteOk) return 5;
-    if (resolver.AddPad() != kTfLiteOk) return 5;
+    // Select strict minimal operator resolver by mode.
+    tflite::MicroOpResolver* resolver_ptr = nullptr;
+    static tflite::MicroMutableOpResolver<5> dscnn_resolver;
+    static tflite::MicroMutableOpResolver<20> mbv3_resolver;
+    if (mode == "dscnn") {
+        if (dscnn_resolver.AddConv2D() != kTfLiteOk) return 5;
+        if (dscnn_resolver.AddDepthwiseConv2D() != kTfLiteOk) return 5;
+        if (dscnn_resolver.AddFullyConnected() != kTfLiteOk) return 5;
+        if (dscnn_resolver.AddMean() != kTfLiteOk) return 5;
+        if (dscnn_resolver.AddPad() != kTfLiteOk) return 5;
+        resolver_ptr = &dscnn_resolver;
+    } else if (mode == "mobilenetv3") {
+        if (mbv3_resolver.AddConv2D() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddDepthwiseConv2D() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddFullyConnected() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddMean() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddPad() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddAdd() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddMul() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddHardSwish() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddLogistic() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddTanh() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddSoftmax() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddReshape() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddStridedSlice() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddConcatenation() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddSub() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddRelu() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddRelu6() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddQuantize() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddDequantize() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddTranspose() != kTfLiteOk) return 5;
+        resolver_ptr = &mbv3_resolver;
+    } else {
+        print_error_json("Unsupported --mode: " + mode);
+        return 2;
+    }
 
     alignas(16) std::vector<uint8_t> tensor_arena(static_cast<std::size_t>(arena_bytes));
     // Ensure 16-byte alignment for arena pointer.
@@ -120,7 +164,7 @@ int main(int argc, char** argv) {
         aligned_size -= shift;
     }
 
-    tflite::MicroInterpreter interpreter(model, resolver, aligned_arena, aligned_size);
+    tflite::MicroInterpreter interpreter(model, *resolver_ptr, aligned_arena, aligned_size);
     if (interpreter.AllocateTensors() != kTfLiteOk) {
         print_error_json("AllocateTensors() failed within arena budget");
         return 6;
@@ -140,15 +184,17 @@ int main(int argc, char** argv) {
         print_error_json("Invalid non-positive quantization scale");
         return 7;
     }
-    const int expected_bytes = expected_mels * expected_frames;
-    if (input->dims->size != 4 ||
-        input->dims->data[0] != 1 ||
-        input->dims->data[1] != expected_mels ||
-        input->dims->data[2] != expected_frames ||
-        input->dims->data[3] != 1 ||
-        static_cast<int>(input->bytes) != expected_bytes) {
-        print_error_json("Unexpected input tensor shape or byte size");
-        return 7;
+    if (mode == "dscnn") {
+        const int expected_bytes = expected_mels * expected_frames * expected_channels;
+        if (input->dims->size != 4 ||
+            input->dims->data[0] != 1 ||
+            input->dims->data[1] != expected_mels ||
+            input->dims->data[2] != expected_frames ||
+            input->dims->data[3] != expected_channels ||
+            static_cast<int>(input->bytes) != expected_bytes) {
+            print_error_json("Unexpected input tensor shape or byte size");
+            return 7;
+        }
     }
 
     if (!input_bin_path.empty()) {
@@ -168,18 +214,26 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (interpreter.Invoke() != kTfLiteOk) {
-        print_error_json("interpreter.Invoke() failed");
-        return 9;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int r = 0; r < benchmark_runs; ++r) {
+        if (interpreter.Invoke() != kTfLiteOk) {
+            print_error_json("interpreter.Invoke() failed");
+            return 9;
+        }
     }
+    const auto t1 = std::chrono::steady_clock::now();
+    const double mean_latency_ms =
+        std::chrono::duration<double, std::milli>(t1 - t0).count() / static_cast<double>(benchmark_runs);
 
     const int n_out = output->dims->data[output->dims->size - 1];
     std::cout << "{";
     std::cout << "\"status\":\"ok\",";
+    std::cout << "\"mode\":\"" << mode << "\",";
     std::cout << "\"schema_version\":" << model->version() << ",";
     std::cout << "\"model_bytes\":" << model_buf.size() << ",";
     std::cout << "\"arena_budget_bytes\":" << aligned_size << ",";
     std::cout << "\"arena_used_bytes\":" << interpreter.arena_used_bytes() << ",";
+    std::cout << "\"host_mean_latency_ms\":" << mean_latency_ms << ",";
     std::cout << "\"input_dtype\":\"int8\",";
     std::cout << "\"input_shape\":";
     print_int_array(input->dims->data, input->dims->size);
