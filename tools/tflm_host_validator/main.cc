@@ -201,6 +201,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    std::vector<uint8_t> saved_input(static_cast<std::size_t>(input->bytes));
     if (!input_bin_path.empty()) {
         std::vector<uint8_t> in_buf;
         if (!read_binary_file(input_bin_path, in_buf)) {
@@ -211,25 +212,36 @@ int main(int argc, char** argv) {
             print_error_json("Input binary byte size does not match tensor bytes");
             return 8;
         }
-        std::memcpy(input->data.int8, in_buf.data(), input->bytes);
+        saved_input = std::move(in_buf);
     } else {
         for (int i = 0; i < static_cast<int>(input->bytes); ++i) {
-            input->data.int8[i] = static_cast<int8_t>((i % 256) - 128);
+            saved_input[static_cast<std::size_t>(i)] = static_cast<uint8_t>(static_cast<int8_t>((i % 256) - 128));
         }
     }
+    std::memcpy(input->data.int8, saved_input.data(), input->bytes);
 
-    const auto t0 = std::chrono::steady_clock::now();
+    bool input_mutated_by_invoke = false;
+    double total_invoke_ms = 0.0;
     for (int r = 0; r < benchmark_runs; ++r) {
+        if (r > 0) {
+            // TFLM GreedyMemoryPlanner may alias the input tensor buffer with scratch memory.
+            // Always restore the original INT8 input bytes before every Invoke().
+            std::memcpy(input->data.int8, saved_input.data(), input->bytes);
+        }
+        const auto t0 = std::chrono::steady_clock::now();
         if (interpreter.Invoke() != kTfLiteOk) {
             print_error_json("interpreter.Invoke() failed");
             return 9;
         }
+        const auto t1 = std::chrono::steady_clock::now();
+        total_invoke_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
+        if (r == 0 && std::memcmp(input->data.int8, saved_input.data(), input->bytes) != 0) {
+            input_mutated_by_invoke = true;
+        }
     }
-    const auto t1 = std::chrono::steady_clock::now();
-    const double mean_latency_ms =
-        std::chrono::duration<double, std::milli>(t1 - t0).count() / static_cast<double>(benchmark_runs);
+    const double mean_latency_ms = total_invoke_ms / static_cast<double>(benchmark_runs);
 
-    const int n_out = output->dims->data[output->dims->size - 1];
+    const int n_out = static_cast<int>(output->bytes);
     std::cout << "{";
     std::cout << "\"status\":\"ok\",";
     std::cout << "\"mode\":\"" << mode << "\",";
@@ -238,6 +250,7 @@ int main(int argc, char** argv) {
     std::cout << "\"arena_budget_bytes\":" << aligned_size << ",";
     std::cout << "\"arena_used_bytes\":" << interpreter.arena_used_bytes() << ",";
     std::cout << "\"host_mean_latency_ms\":" << mean_latency_ms << ",";
+    std::cout << "\"input_mutated_by_invoke\":" << (input_mutated_by_invoke ? "true" : "false") << ",";
     std::cout << "\"input_dtype\":\"int8\",";
     std::cout << "\"input_shape\":";
     print_int_array(input->dims->data, input->dims->size);
