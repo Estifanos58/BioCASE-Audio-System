@@ -33,4 +33,4 @@ jobs:
             --encoder /tmp/biocase_mbv3_synth/synthetic_mbv3_encoder_int8.tflite \
             --mil-head /tmp/biocase_mbv3_synth/synthetic_mil_head_int8.tflite \
             --encoder-arena-bytes 524288 \
-            --head-arena-bytes 131072
+            --head-arena-bytes 262144
