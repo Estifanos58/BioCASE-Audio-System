@@ -28,7 +28,9 @@ def _run_tflm(validator: Path, model_path: Path, input_bin: Path | None, arena_b
         cmd.extend(["--input-bin", str(input_bin)])
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip().startswith("{")]
-    payload = json.loads(lines[-1]) if lines else {"status": "no_json", "stdout": proc.stdout, "stderr": proc.stderr}
+    payload = json.loads(lines[-1]) if lines else {"status": "no_json", "stdout": proc.stdout}
+    if proc.returncode != 0 and proc.stderr:
+        payload["stderr"] = proc.stderr[-800:]
     return proc.returncode, payload
 
 
