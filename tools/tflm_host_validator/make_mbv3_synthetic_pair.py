@@ -21,13 +21,13 @@ def build_synthetic_pair(out_dir: Path) -> tuple[Path, Path]:
     # 1. Encoder exercising ADD, CONV_2D, DEPTHWISE_CONV_2D, HARD_SWISH, MEAN, MUL, PAD, RESHAPE
     inp = tf.keras.Input(shape=(32, 32, 3), dtype=tf.float32)
     x = tf.keras.layers.Conv2D(16, 3, strides=2, padding="same")(inp)
-    x = tf.keras.activations.hard_swish(x)
+    x = tf.keras.layers.Lambda(lambda t: tf.keras.activations.hard_swish(t))(x)
     dw = tf.keras.layers.DepthwiseConv2D(3, padding="same")(x)
     se = tf.keras.layers.GlobalAveragePooling2D(keepdims=True)(dw)
     se = tf.keras.layers.Conv2D(8, 1, activation="relu")(se)
     se = tf.keras.layers.Conv2D(16, 1)(se)
     # TFLM-compatible Hardsigmoid: ReLU6(x + 3) / 6 (NO RELU_0_TO_1!)
-    se = tf.keras.activations.relu(se + 3.0, max_value=6.0) / 6.0
+    se = tf.keras.layers.Lambda(lambda t: tf.nn.relu6(t + 3.0) / 6.0)(se)
     x = tf.keras.layers.Add()([x, tf.keras.layers.Multiply()([dw, se])])
     emb = tf.keras.layers.GlobalAveragePooling2D()(x)
     enc_model = tf.keras.Model(inp, emb)
