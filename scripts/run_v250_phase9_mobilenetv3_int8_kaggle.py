@@ -252,7 +252,11 @@ def _convert_onnx_to_full_int8_tflite(
     """Convert ONNX -> TF SavedModel (onnx2tf) -> strict full-INT8 TFLite (zero float fallback)."""
     import tensorflow as tf
 
+    import shutil
+
     saved_dir = work_dir / f"{onnx_path.stem}_tf"
+    if saved_dir.exists():
+        shutil.rmtree(saved_dir)
     saved_dir.mkdir(parents=True, exist_ok=True)
     subprocess.check_call([
         sys.executable, "-m", "onnx2tf",
@@ -322,13 +326,30 @@ def main() -> None:
     work_dir = args.output_dir / "_onnx_tmp"
     work_dir.mkdir(parents=True, exist_ok=True)
 
+    def _export_onnx(mod: Any, dummy: Any, out_p: Path, in_name: str, out_name: str) -> None:
+        # PyTorch 2.9+ defaults to dynamo=True; prefer classic TorchScript ONNX for onnx2tf stability.
+        try:
+            torch.onnx.export(
+                mod, dummy, str(out_p),
+                input_names=[in_name], output_names=[out_name], opset_version=17, dynamo=False,
+            )
+        except TypeError:
+            torch.onnx.export(
+                mod, dummy, str(out_p),
+                input_names=[in_name], output_names=[out_name], opset_version=17,
+            )
+
     rel_root = discover_release(args.input_root, auth["dataset_manifest_sha256"])
     ckpt_hashes = auth["frozen_candidate"]["checkpoint_hashes"]
+    exp_dir_name = str(auth["frozen_candidate"]["experiment_id"])
     ckpts: dict[int, Path] = {}
     for fname, exp_sha in sorted(ckpt_hashes.items()):
-        matches = sorted(p for p in args.input_root.rglob(fname) if p.is_file())
+        # Scope to the exact experiment folder first (multiple experiments share model_s202604_f*_fp32.pt).
+        matches = sorted(p for p in args.input_root.rglob(fname) if p.is_file() and p.parent.name == exp_dir_name)
+        if not matches:
+            matches = sorted(p for p in args.input_root.rglob(fname) if p.is_file() and sha256_file(p) == exp_sha)
         if len(matches) != 1:
-            raise FileNotFoundError(f"Expected 1 copy of {fname} under {args.input_root}, found {len(matches)}.")
+            raise FileNotFoundError(f"Expected 1 copy of {exp_dir_name}/{fname} under {args.input_root}, found {len(matches)}.")
         act = sha256_file(matches[0])
         if act != exp_sha:
             raise ValueError(f"SHA mismatch for {fname}: expected={exp_sha}, actual={act}")
@@ -385,10 +406,7 @@ def main() -> None:
         enc_onnx = work_dir / f"encoder_f{fold}.onnx"
         enc_tflite = args.output_dir / f"encoder_f{fold}_int8.tflite"
         dummy_nhwc = torch.zeros(1, N_MELS, T_FRAMES, 3, dtype=torch.float32)
-        torch.onnx.export(
-            _EncWrap(model), dummy_nhwc, str(enc_onnx),
-            input_names=["spec_nhwc"], output_names=["emb"], opset_version=17,
-        )
+        _export_onnx(_EncWrap(model), dummy_nhwc, enc_onnx, "spec_nhwc", "emb")
         _convert_onnx_to_full_int8_tflite(enc_onnx, work_dir, enc_tflite, rep_enc)
         enc_audit = audit_tflite_flatbuffer(enc_tflite, require_full_int8=True)
 
@@ -405,10 +423,7 @@ def main() -> None:
         head_onnx = work_dir / f"mil_head_f{fold}.onnx"
         head_tflite = args.output_dir / f"mil_head_f{fold}_int8.tflite"
         dummy_emb = torch.zeros(1, MAX_WINDOWS, model.emb_dim, dtype=torch.float32)
-        torch.onnx.export(
-            _MilHeadWrap(model), dummy_emb, str(head_onnx),
-            input_names=["win_emb"], output_names=["logits"], opset_version=17,
-        )
+        _export_onnx(_MilHeadWrap(model), dummy_emb, head_onnx, "win_emb", "logits")
         _convert_onnx_to_full_int8_tflite(head_onnx, work_dir, head_tflite, rep_emb)
         head_audit = audit_tflite_flatbuffer(head_tflite, require_full_int8=True)
 
