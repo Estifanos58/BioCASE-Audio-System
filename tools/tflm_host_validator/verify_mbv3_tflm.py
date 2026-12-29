@@ -81,6 +81,7 @@ def verify_two_subgraph_pipeline(
 
     rng = np.random.default_rng(20261229)
     max_enc_lsb = 0
+    max_head_iso_lsb = 0
     max_head_lsb = 0
     max_final_deq = 0.0
     enc_arena_used = 0
@@ -115,7 +116,19 @@ def verify_two_subgraph_pipeline(
             bag_tfl = np.clip(np.round(np.stack(embs_tfl_f, axis=0) / head_in_s) + head_in_zp, -128, 127).astype(np.int8)[None, ...]
             bag_tflm = np.clip(np.round(np.stack(embs_tflm_f, axis=0) / head_in_s) + head_in_zp, -128, 127).astype(np.int8)[None, ...]
 
-            tfl_lq, tfl_lf = _run_tflite(head_it, bag_tfl)
+            # 1) Isolated MIL head parity (identical INT8 bytes fed to both TFLite and TFLM)
+            tfl_iso_lq, tfl_iso_lf = _run_tflite(head_it, bag_tfl)
+            h_iso_bin = Path(td) / f"head_iso_{bi}.bin"
+            h_iso_bin.write_bytes(bag_tfl.tobytes())
+            rc_iso, res_iso = _run_tflm(
+                validator, mil_head_path, h_iso_bin, head_arena_bytes, benchmark_runs=1,
+            )
+            assert rc_iso == 0 and res_iso.get("status") == "ok", f"TFLM isolated mil_head failed: rc={rc_iso} res={res_iso}"
+            tflm_iso_lq = np.asarray(res_iso["outputs_int8"], dtype=np.int32)
+            max_head_iso_lsb = max(max_head_iso_lsb, int(np.max(np.abs(tfl_iso_lq - tflm_iso_lq))))
+
+            # 2) End-to-end two-subgraph pipeline parity (TFLM encoder -> TFLM MIL head)
+            tfl_lq, tfl_lf = tfl_iso_lq, tfl_iso_lf
             h_bin = Path(td) / f"head_{bi}.bin"
             h_bin.write_bytes(bag_tflm.tobytes())
             rc_h, res_h = _run_tflm(
@@ -152,6 +165,7 @@ def verify_two_subgraph_pipeline(
         "encoder_host_mean_latency_ms": round(enc_host_ms, 2),
         "mil_head_host_mean_latency_ms": round(head_host_ms, 2),
         "encoder_max_abs_int8_lsb_diff": max_enc_lsb,
+        "mil_head_isolated_max_abs_int8_lsb_diff": max_head_iso_lsb,
         "mil_head_max_abs_int8_lsb_diff": max_head_lsb,
         "final_max_abs_dequant_diff": round(max_final_deq, 6),
         "error_handling_checks_passed": True,
