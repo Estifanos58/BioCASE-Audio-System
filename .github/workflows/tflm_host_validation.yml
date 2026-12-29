@@ -25,3 +25,12 @@ jobs:
             --validator /tmp/biocase_tflm_build/tflm_host_validator \
             --model reports/hardware_spike/esp32s3_dscnn_int8/dscnn_single_window_random_full_int8.tflite \
             --arena-bytes 262144
+      - name: Verify two-subgraph MobileNetV3 (ReLU6 SE) + gated attention MIL in pinned TFLM
+        run: |
+          python tools/tflm_host_validator/make_mbv3_synthetic_pair.py --out-dir /tmp/biocase_mbv3_synth
+          python tools/tflm_host_validator/verify_mbv3_tflm.py \
+            --validator /tmp/biocase_tflm_build/tflm_host_validator \
+            --encoder /tmp/biocase_mbv3_synth/synthetic_mbv3_encoder_int8.tflite \
+            --mil-head /tmp/biocase_mbv3_synth/synthetic_mil_head_int8.tflite \
+            --encoder-arena-bytes 524288 \
+            --head-arena-bytes 262144
