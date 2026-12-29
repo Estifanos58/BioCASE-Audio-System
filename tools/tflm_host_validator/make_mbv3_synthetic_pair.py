@@ -19,7 +19,7 @@ def build_synthetic_pair(out_dir: Path) -> tuple[Path, Path]:
     rng = np.random.default_rng(20261229)
 
     # 1. Encoder exercising ADD, CONV_2D, DEPTHWISE_CONV_2D, HARD_SWISH, MEAN, MUL, PAD, RESHAPE
-    inp = tf.keras.Input(shape=(32, 32, 3), dtype=tf.float32)
+    inp = tf.keras.Input(batch_shape=(1, 32, 32, 3), dtype=tf.float32)
     x = tf.keras.layers.Conv2D(16, 3, strides=2, padding="same")(inp)
     x = tf.keras.layers.Lambda(lambda t: tf.keras.activations.hard_swish(t))(x)
     dw = tf.keras.layers.DepthwiseConv2D(3, padding="same")(x)
@@ -42,7 +42,7 @@ def build_synthetic_pair(out_dir: Path) -> tuple[Path, Path]:
     enc_p.write_bytes(enc_conv.convert())
 
     # 2. Gated attention MIL head exercising FULLY_CONNECTED, MUL, RESHAPE, SOFTMAX, SUM, TANH
-    h_in = tf.keras.Input(shape=(6, 16), dtype=tf.float32)
+    h_in = tf.keras.Input(batch_shape=(1, 6, 16), dtype=tf.float32)
     a = tf.keras.layers.Dense(8, activation="tanh")(h_in)
     a = tf.keras.layers.Dense(1)(a)
     a = tf.keras.layers.Reshape((6,))(a)
