@@ -54,6 +54,8 @@ def verify_two_subgraph_pipeline(
     head_arena_bytes: int = 256 * 1024,
     n_bags: int = 2,
     benchmark_runs: int = 3,
+    max_lsb_diff: int = 1,
+    fail_on_parity: bool = True,
 ) -> dict[str, Any]:
     import tensorflow as tf
 
@@ -88,6 +90,8 @@ def verify_two_subgraph_pipeline(
     head_arena_used = 0
     enc_host_ms = 0.0
     head_host_ms = 0.0
+    enc_input_mutated = False
+    head_input_mutated = False
 
     with tempfile.TemporaryDirectory() as td:
         for bi in range(n_bags):
@@ -128,6 +132,7 @@ def verify_two_subgraph_pipeline(
                     )
                 max_enc_lsb = max(max_enc_lsb, enc_diff)
                 enc_arena_used = int(res["arena_used_bytes"])
+                enc_input_mutated = enc_input_mutated or bool(res.get("input_mutated_by_invoke", False))
                 if bi == 0 and wi == 0:
                     enc_host_ms = float(res["host_mean_latency_ms"])
                 embs_tfl_f.append(tfl_ef)
@@ -157,6 +162,12 @@ def verify_two_subgraph_pipeline(
                 benchmark_runs=(benchmark_runs if bi == 0 else 1),
             )
             assert rc_h == 0 and res_h.get("status") == "ok", f"TFLM mil_head failed: rc={rc_h} res={res_h}"
+            head_out_s, head_out_zp = float(head_out["quantization"][0]), int(head_out["quantization"][1])
+            if abs(float(res_h["input_quant"]["scale"]) - head_in_s) > 1e-7 or int(res_h["input_quant"]["zero_point"]) != head_in_zp:
+                raise AssertionError(f"MIL head input quant mismatch: tfl=({head_in_s},{head_in_zp}) tflm={res_h['input_quant']}")
+            if abs(float(res_h["output_quant"]["scale"]) - head_out_s) > 1e-7 or int(res_h["output_quant"]["zero_point"]) != head_out_zp:
+                raise AssertionError(f"MIL head output quant mismatch: tfl=({head_out_s},{head_out_zp}) tflm={res_h['output_quant']}")
+            head_input_mutated = head_input_mutated or bool(res_h.get("input_mutated_by_invoke", False))
             tflm_lq = np.asarray(res_h["outputs_int8"], dtype=np.int32)
             tflm_lf = np.asarray(res_h["outputs_dequant"], dtype=np.float64)
             max_head_lsb = max(max_head_lsb, int(np.max(np.abs(tfl_lq - tflm_lq))))
@@ -173,25 +184,42 @@ def verify_two_subgraph_pipeline(
         rc_bad, _ = _run_tflm(validator, mil_head_path, bad_p, head_arena_bytes)
         assert rc_bad != 0, "Expected failure on malformed MIL head input"
 
+    parity_passed = (
+        max_enc_lsb <= max_lsb_diff
+        and max_head_iso_lsb <= max_lsb_diff
+        and max_head_lsb <= max_lsb_diff
+    )
     summary = {
-        "status": "ok",
+        "status": "ok" if parity_passed else "parity_failed",
         "runtime": "host_linux_x86_64_tflite_micro_reference_kernels",
         "physical_esp32_measured": False,
         "encoder_file": encoder_path.name,
         "mil_head_file": mil_head_path.name,
         "n_bags": n_bags,
         "windows_per_bag": n_w,
+        "encoder_input_shape": enc_shape,
+        "mil_head_input_shape": head_shape,
         "encoder_arena_used_bytes": enc_arena_used,
         "mil_head_arena_used_bytes": head_arena_used,
         "encoder_host_mean_latency_ms": round(enc_host_ms, 2),
         "mil_head_host_mean_latency_ms": round(head_host_ms, 2),
+        "encoder_input_mutated_by_invoke": enc_input_mutated,
+        "mil_head_input_mutated_by_invoke": head_input_mutated,
+        "max_lsb_diff_tolerance": max_lsb_diff,
         "encoder_max_abs_int8_lsb_diff": max_enc_lsb,
         "mil_head_isolated_max_abs_int8_lsb_diff": max_head_iso_lsb,
         "mil_head_max_abs_int8_lsb_diff": max_head_lsb,
         "final_max_abs_dequant_diff": round(max_final_deq, 6),
+        "parity_passed": parity_passed,
         "error_handling_checks_passed": True,
     }
     print(json.dumps(summary, indent=2))
+    if fail_on_parity and not parity_passed:
+        raise AssertionError(
+            f"TFLite vs TFLM parity failed (tol={max_lsb_diff} LSB): "
+            f"encoder={max_enc_lsb}, mil_head_isolated={max_head_iso_lsb}, "
+            f"mil_head_e2e={max_head_lsb}, final_deq={max_final_deq:.6f}"
+        )
     return summary
 
 
@@ -202,9 +230,13 @@ if __name__ == "__main__":
     p.add_argument("--mil-head", type=Path, required=True)
     p.add_argument("--encoder-arena-bytes", type=int, default=8 * 1024 * 1024)
     p.add_argument("--head-arena-bytes", type=int, default=256 * 1024)
+    p.add_argument("--max-lsb-diff", type=int, default=1)
+    p.add_argument("--no-fail-on-parity", action="store_true")
     args = p.parse_args()
     verify_two_subgraph_pipeline(
         args.validator, args.encoder, args.mil_head,
         encoder_arena_bytes=args.encoder_arena_bytes,
         head_arena_bytes=args.head_arena_bytes,
+        max_lsb_diff=args.max_lsb_diff,
+        fail_on_parity=(not args.no_fail_on_parity),
     )

@@ -33,7 +33,8 @@ jobs:
             --encoder /tmp/biocase_mbv3_synth/synthetic_mbv3_encoder_int8.tflite \
             --mil-head /tmp/biocase_mbv3_synth/synthetic_mil_head_int8.tflite \
             --encoder-arena-bytes 524288 \
-            --head-arena-bytes 262144
+            --head-arena-bytes 262144 \
+            --max-lsb-diff 1
       - name: Diagnose per-op TFLite vs TFLite Micro INT8 parity
         run: |
           python tools/tflm_host_validator/diagnose_op_parity.py \

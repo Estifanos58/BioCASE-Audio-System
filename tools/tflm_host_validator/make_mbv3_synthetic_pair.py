@@ -16,6 +16,7 @@ def build_synthetic_pair(out_dir: Path) -> tuple[Path, Path]:
     import tensorflow as tf
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    tf.keras.utils.set_random_seed(20261229)
     rng = np.random.default_rng(20261229)
 
     # 1. Encoder exercising ADD, CONV_2D, DEPTHWISE_CONV_2D, HARD_SWISH, MEAN, MUL, PAD, RESHAPE

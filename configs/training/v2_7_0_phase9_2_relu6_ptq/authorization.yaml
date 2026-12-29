@@ -1,0 +1,103 @@
+metadata:
+  version: "2.7.0"
+  owner_approved: true
+  approved_by: "Estifanos Kebede"
+  approval_date: "2026-12-29"
+  supersedes_note: >-
+    Authorizes Phase 9.2 zero-epoch Hardsigmoid -> ReLU6(x+3)/6 full-INT8 PTQ
+    (preserving exact frozen v2.4.0 V240-08_mobilenetv3_large_wkd weights with
+    zero gradient updates or retraining), FP32 Hardsigmoid-vs-ReLU6 equivalence
+    verification on deterministic and real development windows, and actual-model
+    host TFLite Micro execution & parity validation on eligible development data
+    only. Does NOT authorize QAT, retraining, locked-test access, or hardware
+    approval. Preserves v2.1.0-v2.6.0 authorization history and results untouched.
+
+phase9_2_relu6_ptq_authorized: true
+authorized_activities:
+  - hardsigmoid_to_relu6_zero_epoch_ptq
+  - fp32_hardsigmoid_vs_relu6_equivalence_check
+  - actual_model_tflite_micro_host_validation
+  - leak_free_nested_oof_int8_evaluation
+
+execution_environment:
+  compute_platform: kaggle_notebooks_and_local_host_ci
+  dataset_access: private_owner_controlled_kaggle_dataset
+  source_audio_public_redistribution_authorized: false
+  locked_test_access_authorized: false
+
+frozen_candidate:
+  experiment_id: "V240-08_mobilenetv3_large_wkd"
+  backbone: "mobilenetv3_large_100.ra_in1k"
+  input_shape_nhwc: [1, 128, 301, 3]
+  mil_head_input_shape: [1, 6, 1280]
+  max_windows: 6
+  fp32_within_xc_macro_ap: 0.96563
+  fp32_within_xc_macro_f1_nested: 0.91762
+  checkpoint_hashes:
+    model_s202604_f0_fp32.pt: "0aebf410992f34e6cc6405892bdc1b966f97c8443227417706aec12aeec5a0b5"
+    model_s202604_f1_fp32.pt: "f7d97fadf22a77bd535fa7e2a154b5f2ff93ab014a9399e7738e5e315742e65f"
+    model_s202604_f2_fp32.pt: "812f5b71cdd2e12dc9a4ab791769b9208bd3222f2fede569264e690cb0056513"
+    model_s202604_f3_fp32.pt: "18126b3418fcaebf4da4f42f2232544340e6af48f777fbfac27e31eb14b38c7d"
+    model_s202604_f4_fp32.pt: "0614938fa527dc3fdf0d6e8b237839a9a4ea954d46196dc2e0b0875786797408"
+
+quantization_policy:
+  gradient_updates_allowed: false
+  qat_authorized: false
+  calibration_source: "train_fold_only_xc_plus_esc50_train_folds_1_3"
+  allow_float_fallback: false
+  require_int8_io: true
+  max_calibration_records: 220
+
+tflm_supported_ops_mobilenetv3:
+  - ADD
+  - CONV_2D
+  - DEPTHWISE_CONV_2D
+  - DEQUANTIZE
+  - FULLY_CONNECTED
+  - HARD_SWISH
+  - LOGISTIC
+  - MEAN
+  - MUL
+  - PAD
+  - QUANTIZE
+  - RELU
+  - RELU6
+  - RESHAPE
+  - SHAPE
+  - SOFTMAX
+  - SUB
+  - SUM
+  - TANH
+  - TRANSPOSE
+
+acceptance_criteria:
+  within_xc_macro_ap_min: 0.90
+  within_xc_macro_f1_nested_min: 0.90
+  require_zero_float_fallback: true
+  require_zero_unsupported_tflm_ops: true
+  forbidden_tflm_ops: ["RELU_0_TO_1"]
+  max_single_deploy_total_bytes: 6291456 # 6 MB ceiling inside 8 MB flash
+  max_tflite_vs_tflm_int8_lsb_diff: 1
+
+dataset_release_id: "run_20261220T071549Z"
+dataset_manifest_sha256: "bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f"
+overlay_manifest_sha256: "add8588d1142503e429c7b22db07e481b9da0a711c5596b10eaede42e7f0c7d8"
+grouping_overlay_version: "2.1.0"
+
+provisional_hardware_reference:
+  config_path: "configs/training/v2_3_0_student/hardware_target_provisional.yaml"
+  owner_approved: false
+  purchased: false
+  physically_validated: false
+
+unauthorized_activities:
+  - kd_guided_qat_without_separate_owner_authorization
+  - retraining_or_gradient_updates_in_v2_7_0
+  - locked_test_evaluation
+  - calibration_from_validation_or_esc50_eval_or_locked_test
+  - altering_v2_4_0_fp32_checkpoints_or_results
+  - hardware_decision_approval
+  - physical_esp32_claims_without_board
+  - v2_2_0_champion_modification
+  - public_source_audio_redistribution
+  - committing_private_checkpoints_or_oofs
