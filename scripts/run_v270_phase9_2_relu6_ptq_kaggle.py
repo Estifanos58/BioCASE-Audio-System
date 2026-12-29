@@ -229,12 +229,24 @@ def _try_run_actual_tflm_validation(
         ],
         capture_output=True, text=True, check=False,
     )
-    lines = [ln.strip() for ln in proc_v.stdout.splitlines() if ln.strip().startswith("{")]
-    if lines:
+    if proc_v.stdout and "{" in proc_v.stdout:
         try:
-            payload = json.loads("\n".join(proc_v.stdout[proc_v.stdout.index("{"):].splitlines()))
-            payload["verify_rc"] = proc_v.returncode
-            return payload
+            # verify_mbv3_tflm.py may print single-line JSON diagnostics before the final indented summary object.
+            decoder = json.JSONDecoder()
+            idx = 0
+            last_obj: dict[str, Any] | None = None
+            text = proc_v.stdout
+            while idx < len(text):
+                pos = text.find("{", idx)
+                if pos == -1:
+                    break
+                obj, end = decoder.raw_decode(text, pos)
+                if isinstance(obj, dict):
+                    last_obj = obj
+                idx = end
+            if last_obj is not None:
+                last_obj["verify_rc"] = proc_v.returncode
+                return last_obj
         except json.JSONDecodeError:
             pass
     return {

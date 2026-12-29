@@ -71,25 +71,59 @@ Comparing `scripts/run_v240_student_experiments_kaggle.py` (lines 714–724) wit
 
 ---
 
-## 4. Zero-Epoch ReLU6 PTQ & Actual-Model TFLM Validation (In Progress)
+## 4. Zero-Epoch ReLU6 PTQ & Actual-Model TFLM Validation (COMPLETED ON KAGGLE)
 
-- **Authorization:** `configs/training/v2_7_0_phase9_2_relu6_ptq/authorization.yaml` (`gradient_updates_allowed: false`, `qat_authorized: false`, `locked_test_access_authorized: false`, `owner_approved: false` for hardware).
-- **Script:** `scripts/run_v270_phase9_2_relu6_ptq_kaggle.py` (verifies exact parameter SHA-256 before/after `Hardsigmoid → ReLU6(x+3)/6`, checks FP32 equivalence on deterministic inputs and real development windows, evaluates both variable-`N_w` NumPy MIL head and actual exported 6-window INT8 MIL head FlatBuffer, and executes fold-0 `[1, 128, 301, 3]` + `[1, 6, 1280]` through pinned `tflite-micro` `0afb6241` inside Kaggle).
-- **Private Kaggle Kernel:** https://www.kaggle.com/code/estifanoskebede/biocase-v2-7-0-phase-9-2-relu6-ptq (v1, commit `dd72fb4`, status **`QUEUED`** at PR creation time — metrics will be appended strictly after verified completion).
+- **Authorization:** `configs/training/v2_7_0_phase9_2_relu6_ptq/authorization.yaml` (`gradient_updates_allowed: false`, `qat_authorized: false`, `locked_test_access_authorized: false`, `hardware_decision.owner_approved: false`).
+- **Private Kaggle Kernel:** https://www.kaggle.com/code/estifanoskebede/biocase-v2-7-0-phase-9-2-relu6-ptq (v1, commit `dd72fb4`, `status: "completed"`, `elapsed: 1,741.3s` export/eval, total notebook `2,386s`).
+- **Output Archive (local, not committed):** `biocase_v270_phase9_2_ptq_results.tar.gz` (`20,714,370` B, SHA-256 `5844076fba5ecb3503b5de0a57bbf65ced39c1eb72db6198e966fd2774be368a`, verified match).
+- **OOF Parquet SHA-256:** `4eafaf06486f0e74991920ef7dfafa25cdc1690528fc10f9290a3beeb652d96d`.
+- **Zero-drift proof:** `gradient_updates_performed: 0`; `state_dict_digest_before_after_match: true` and `real_dev_windows_fp32_max_abs_logit_diff: 0.00e+00` on **all 5 folds (`f0`–`f4`)**; `FP32_orig == FP32_relu6` (`AP=0.96230`, `F1_n=0.90021`, `AUC=0.98956`).
+
+### 4.1 Full-INT8 Nested OOF Results vs Baselines
+
+| Model | Gradient Updates | Size (1 fold) | **Macro-AP** | **Macro-F1 (nested)** | **ROC-AUC** | RW Recall (Q / W / B) | ESC-50 FP/295 | Target (≥0.90 / ≥0.90) |
+|---|---:|---:|---:|---:|---:|---|---|---|
+| v2.4.0 `V240-08` FP32 (2-seed ref.) | — | `17.7 MB` | `0.96563` | `0.91762` | `0.99044` | `0.925 / 0.888 / 0.924` | `(0, 0, 0)` | Ref. PASS |
+| v2.7.0 `FP32_orig` / `FP32_relu6` (1-seed) | `0` | `17.7 MB` | `0.96230` | `0.90021` | `0.98956` | — | — | Ref. PASS |
+| v2.5.0 `V240-08` PTQ (has `RELU_0_TO_1`) | `0` | `4.69 MB` | `0.94499` | **`0.88455`** | `0.98125` | `0.958 / 0.933 / 0.919` | `(0, 0, 0)` | AP PASS, F1 `-0.01545` |
+| v2.6.0 `mbv3_large_relu6_qat` (no KD) | `8 ep` | `4.69 MB` | `0.93209` | `0.86927` | `0.97299` | `0.958 / 0.920 / 0.921` | `(0, 0, 0)` | AP PASS, F1 `-0.03073` |
+| **v2.7.0 `INT8_np_mil` (zero-ep ReLU6 PTQ)** | **`0`** | `4.69 MB` | `0.94825` | `0.87041` | `0.98225` | — | — | AP PASS, F1 `-0.02959` |
+| **v2.7.0 `INT8_2sub` (zero-ep ReLU6 PTQ, 2-subgraph)** | **`0`** | **`4.69 MB`** | **`0.94899`** | `0.87030` | `0.98222` | **`0.952 / 0.906 / 0.935`** | **`(0, 0, 0)`** | **AP PASS, F1 `-0.02970`** |
+
+### 4.2 Per-Species v2.7.0 `INT8_2sub` Breakdown (`thrs = Q:0.2875, W:0.3925, B:0.4400`)
+
+| Species | `n_eval` (`n_pos`) | **INT8 AP** | **INT8 F1_n** | P / R | ROC-AUC | Brier | Fold AP (mean ± std) | Fold F1 (mean ± std) | RW Recall | ESC-50 FP/295 |
+|---|---:|---:|---:|---|---:|---:|---|---|---:|---:|
+| **Red-billed Quelea** | 589 (41) | **`0.91034`** | `0.83544` | `0.868 / 0.805` | `0.97220` | `0.03066` | `0.88792 ± 0.10138` | `0.82512 ± 0.08576` | **`0.95152`** | `0` |
+| Village Weaver | 694 (146) | `0.95567` | `0.85517` | `0.861 / 0.849` | `0.98576` | `0.05563` | `0.97237 ± 0.02249` | `0.86405 ± 0.02955` | `0.90608` | `0` |
+| Common Bulbul | 823 (275) | `0.98095` | **`0.92029`** | `0.917 / 0.924` | `0.98871` | `0.07012` | `0.98634 ± 0.00991` | `0.92482 ± 0.03290` | `0.93548` | `0` |
+
+> **Key takeaway:** v2.7.0 zero-epoch ReLU6 PTQ achieved the **highest INT8 Macro-AP so far (`0.94899`)** and is the **first INT8 model to exceed `0.90` AP on every individual species** (Quelea `0.91034`), with **0 / 295 ESC-50 false positives**. However, strictly nested Macro-F1 (`0.87030`) remains `-0.02970` below `0.90`.
+
+### 4.3 Fold-0 Exported FlatBuffer Audit (Single-Model Candidate)
+
+- **Calibration:** `220` strictly train-only records (`xeno-canto: 159` from folds `[1, 2, 3, 4]`, `esc50: 61` from train folds 1–3; zero fold-0, ESC-50 eval, or locked-test overlap).
+- **`f0_encoder_int8.tflite`:** `4,743,648` B, SHA-256 `4bc85fd02dce12d10bf7a3f4da99a31838561716b5a2890ebe6e668d6e925c78`, input `[1,128,301,3]` (`int8`, `s=0.060213, zp=-10`), output `[1,1280]` (`int8`, `s=0.029243, zp=-115`), **8 TFLM ops** (`ADD`, `CONV_2D`, `DEPTHWISE_CONV_2D`, `HARD_SWISH`, `MEAN`, `MUL`, `PAD`, `RESHAPE`), **0 float tensors**, **0 `RELU_0_TO_1`**.
+- **`f0_mil_head_int8.tflite`:** `174,584` B, SHA-256 `eaa0d2032d1b4ced09b0b9c0682da2ff782d5bdbde7ad8ada0c97b9796d03da8`, input `[1,6,1280]` (`int8`, `s=0.029243, zp=-115`), output `[1,3]` (`int8`, `s=0.031139, zp=7`), **6 TFLM ops** (`FULLY_CONNECTED`, `MUL`, `RESHAPE`, `SOFTMAX`, `SUM`, `TANH`), **0 float tensors**.
+- **Combined 1-model size:** **`4,918,232` B (`4.69 MB`)**.
+- **Actual 6-window INT8 MIL head vs exact NumPy pooling (`head_diff_6w`):** `0.0410–0.0561` logits across folds `f0`–`f4`.
 
 ---
 
-## 5. Single-Model ESP32-S3-DevKitC-1 N8R8 Resource Assessment
+## 5. Actual-Model Host TFLite Micro Evidence & ESP32-S3 Resource Assessment
 
 | Evidence Layer | Status | Details |
 |---|---|---|
 | Synthetic-model CI (`[1,32,32,3]` + `[1,6,16]`) | **VERIFIED ON HOST** | `0` LSB diff, `0.0` dequant diff, `15,152` B encoder arena / `2,320` B head arena (CI run `52529221772`) |
-| Actual MobileNetV3-Large (`[1,128,301,3]` + `[1,6,1280]`) | **PENDING KAGGLE v2.7.0** | Prior v2.6.0 FlatBuffers: `4,743,648` B encoder (8 TFLM ops) + `174,584` B MIL head (6 TFLM ops) = **`4,918,232` B (`4.69 MB`)**, `0` float tensors, `0` `RELU_0_TO_1` |
+| **Actual trained `f0` (`[1,128,301,3]` + `[1,6,1280]`)** | **EXECUTED ON HOST (`parity_failed`)** | Pinned `tflite-micro` `0afb6241` inside Kaggle: **encoder arena `1,437,952` B (`1.37 MB`)**, **MIL head arena `18,528` B (`18.1 KB`)**, host mean latency `1483.77` ms (enc) / `0.84` ms (head), `input_mutated_by_invoke: true` (both subgraphs, safely restored), **`mil_head_isolated_max_abs_int8_lsb_diff: 0`**, `mil_head_e2e: 2` LSB, `final_max_abs_dequant_diff: 0.062276`, **`encoder_max_abs_int8_lsb_diff: 31` LSB** (strict `≤1` LSB gate honestly failed on deep real encoder stack!), `error_handling_checks_passed: true` |
 | Flash headroom on 8 MB N8R8 | **ESTIMATE ONLY** | `4.69 MB` model leaves `~3.31 MB` gross for bootloader, partition table, NVS, ESP-IDF + TFLM + audio frontend (tight without OTA; dual-OTA would NOT fit 8 MB) |
+| Arena vs internal SRAM / PSRAM | **HOST-MEASURED ARENA** | **`1.37 MB` encoder arena exceeds 256 KB internal SRAM** → **PSRAM (`8 MB` on N8R8) is mandatory** |
 | Six-window embedding buffer | **EXACT** | `6 × 1280 × 1 B` = `7,680` B (INT8) |
 | Physical ESP32-S3 arena, PSRAM, latency, power | **UNMEASURED** | No board purchased; `hardware_decision.owner_approved` remains `false` |
 
+*(Minor tooling note: `run_v270_phase9_2_relu6_ptq_kaggle.py` logged `status: "verify_failed"` only because its stdout JSON parser saw the `encoder_mismatch_bag0_win0` diagnostic line before the final summary JSON; `verify_mbv3_tflm.py` itself printed the complete JSON above with `parity_passed: false`.)*
+
 ### Remaining Blockers / Next Steps
-1. Collect and audit completed Kaggle v2.7.0 `phase9_2_relu6_ptq_report.json` (zero-epoch ReLU6 PTQ nested OOF metrics + actual fold-0 `[1, 128, 301, 3]` TFLM arena/parity).
-2. If zero-epoch ReLU6 PTQ still falls short of `Macro-F1_nested >= 0.90`, request separate owner authorization for **KD-guided QAT** (preserving `EXP-05b` per-window soft logits, zero uniform input noise, validation-AP checkpoint selection).
-3. Hardware purchase & on-device profiling on `ESP32-S3-DevKitC-1 N8R8` + `PUI Audio DMM-4026-B-I2S-R` before setting `hardware_decision.owner_approved: true`.
+1. **INT8 `Macro-F1_nested` gate (`0.87030` vs `≥ 0.90`):** Request separate owner authorization for **KD-guided QAT** (starting from frozen `V240-08` FP32, preserving aligned `EXP-05b` per-window soft logits, zero uniform input noise, validation-AP checkpoint selection) to push INT8 `Macro-F1_nested ≥ 0.90`.
+2. **Real-encoder TFLite vs TFLM `31`-LSB accumulation diff:** Diagnose which layer(s) in the ~170-op `f0_encoder_int8.tflite` accumulate `31` LSB drift vs TFLite (likely `CONV_2D`/`ADD`/`HARD_SWISH` rounding compounding over depth on `0afb6241` reference kernels) and check whether `final_max_abs_dequant_diff: 0.062` affects OOF metrics.
+3. **Physical hardware validation:** Purchase and bench-profile `ESP32-S3-DevKitC-1 N8R8` + `PUI Audio DMM-4026-B-I2S-R` before setting `hardware_decision.owner_approved: true`.
