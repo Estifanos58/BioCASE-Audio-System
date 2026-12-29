@@ -162,6 +162,61 @@ def run_diagnostics(validator: Path) -> list[dict[str, Any]]:
             res = _test_model(name, model, shape, validator, td_p, rng)
             results.append(res)
             print(json.dumps(res), flush=True)
+
+        # Isolate the exact synthetic_mbv3_encoder_int8.tflite wrap-around (255 LSB -> +127 vs -128)
+        rng_e = np.random.default_rng(20261229)
+        inp = tf.keras.Input(batch_shape=(1, 32, 32, 3), dtype=tf.float32)
+        x0 = tf.keras.layers.Conv2D(16, 3, strides=2, padding="same")(inp)
+        x1 = tf.keras.layers.Lambda(lambda t: tf.keras.activations.hard_swish(t))(x0)
+        dw = tf.keras.layers.DepthwiseConv2D(3, padding="same")(x1)
+        se0 = tf.keras.layers.GlobalAveragePooling2D(keepdims=True)(dw)
+        se1 = tf.keras.layers.Conv2D(8, 1, activation="relu")(se0)
+        se2 = tf.keras.layers.Conv2D(16, 1)(se1)
+        se3 = tf.keras.layers.Lambda(lambda t: tf.nn.relu6(t + 3.0) / 6.0)(se2)
+        mul_out = tf.keras.layers.Multiply()([dw, se3])
+        add_out = tf.keras.layers.Add()([x1, mul_out])
+        gap_out = tf.keras.layers.GlobalAveragePooling2D()(add_out)
+
+        # Use the exact same seed & representative dataset, probing add_out vs gap_out
+        for probe_name, out_t in [("exact_enc_add_out", add_out), ("exact_enc_mul_out", mul_out), ("exact_enc_gap_out", gap_out)]:
+            rng_p = np.random.default_rng(20261229)
+            m_probe = tf.keras.Model(inp, out_t)
+            # Re-test both full-range [-128,127] and in-distribution quantized normal inputs
+            p_path = td_p / f"{probe_name}.tflite"
+            _convert_int8(m_probe, (1, 32, 32, 3), rng_p, p_path)
+            it = tf.lite.Interpreter(
+                model_path=str(p_path),
+                experimental_op_resolver_type=tf.lite.experimental.OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES,
+            )
+            it.allocate_tensors()
+            in_d, out_d = it.get_input_details()[0], it.get_output_details()[0]
+            in_s, in_zp = float(in_d["quantization"][0]), int(in_d["quantization"][1])
+            for mode_lbl, x_q in [
+                ("uniform_full_int8", np.random.default_rng(20261229).integers(-128, 128, size=list(in_d["shape"]), dtype=np.int8)),
+                ("in_dist_gaussian", np.clip(np.round(np.random.default_rng(20261229).standard_normal(list(in_d["shape"])) / in_s) + in_zp, -128, 127).astype(np.int8)),
+            ]:
+                in_bin = td_p / f"{probe_name}_{mode_lbl}.bin"
+                in_bin.write_bytes(x_q.tobytes())
+                it.set_tensor(in_d["index"], x_q)
+                it.invoke()
+                tfl_q = it.get_tensor(out_d["index"]).reshape(-1).astype(np.int32)
+                rc, res = _run_tflm(validator, p_path, in_bin, arena_bytes=524288)
+                if rc == 0 and res.get("status") == "ok":
+                    tflm_q = np.asarray(res["outputs_int8"], dtype=np.int32).reshape(-1)
+                    d = np.abs(tfl_q - tflm_q)
+                    print(json.dumps({
+                        "probe": probe_name,
+                        "input_mode": mode_lbl,
+                        "out_quant": [float(out_d["quantization"][0]), int(out_d["quantization"][1])],
+                        "max_abs_lsb": int(np.max(d)),
+                        "n_gt1": int(np.sum(d > 1)),
+                        "n_total": int(d.size),
+                        "first_mismatch_idx": (int(np.argmax(d)) if int(np.max(d)) > 1 else -1),
+                        "tfl_at_max": int(tfl_q[int(np.argmax(d))]),
+                        "tflm_at_max": int(tflm_q[int(np.argmax(d))]),
+                    }), flush=True)
+                else:
+                    print(json.dumps({"probe": probe_name, "input_mode": mode_lbl, "error": res}), flush=True)
     return results
 
 
