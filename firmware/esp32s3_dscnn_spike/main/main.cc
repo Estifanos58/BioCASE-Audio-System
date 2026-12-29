@@ -106,11 +106,15 @@ extern "C" void app_main(void) {
     }
 
     // Fill with deterministic synthetic INT8 pattern (no dataset audio).
-    for (int i = 0; i < kExpectedInputBytes; ++i) {
-        input->data.int8[i] = static_cast<int8_t>((i % 256) - 128);
-    }
+    auto fill_input = [&]() {
+        for (int i = 0; i < kExpectedInputBytes; ++i) {
+            input->data.int8[i] = static_cast<int8_t>((i % 256) - 128);
+        }
+    };
 
     for (int i = 0; i < kWarmupRuns; ++i) {
+        // TFLM GreedyMemoryPlanner may alias input tensor memory with scratch buffers.
+        fill_input();
         if (interpreter.Invoke() != kTfLiteOk) {
             ESP_LOGE(kTag, "Warmup Invoke() failed at iter %d", i);
             return;
@@ -119,6 +123,7 @@ extern "C" void app_main(void) {
 
     int64_t times_us[kTimedRuns];
     for (int i = 0; i < kTimedRuns; ++i) {
+        fill_input();
         const int64_t t0 = esp_timer_get_time();
         if (interpreter.Invoke() != kTfLiteOk) {
             ESP_LOGE(kTag, "Timed Invoke() failed at iter %d", i);
