@@ -89,3 +89,62 @@ def test_exact_mil_pool_np_matches_pytorch_attention_mil() -> None:
     }
     np_logits = _exact_mil_pool_np(emb[0].numpy(), hw)
     assert np.allclose(pt_logits, np_logits, atol=1e-5)
+
+
+def test_discover_frozen_checkpoints_scopes_to_experiment_dir(tmp_path: Path) -> None:
+    import hashlib
+    from run_v250_phase9_mobilenetv3_int8_kaggle import discover_frozen_checkpoints
+
+    other = tmp_path / "V240-04_other"
+    target = tmp_path / "V240-08_mobilenetv3_large_wkd"
+    other.mkdir()
+    target.mkdir()
+    (other / "model_s202604_f0_fp32.pt").write_bytes(b"wrong-model")
+    good_bytes = b"verified-v240-08-f0"
+    (target / "model_s202604_f0_fp32.pt").write_bytes(good_bytes)
+    good_sha = hashlib.sha256(good_bytes).hexdigest()
+
+    found = discover_frozen_checkpoints(
+        tmp_path,
+        "V240-08_mobilenetv3_large_wkd",
+        {"model_s202604_f0_fp32.pt": good_sha},
+    )
+    assert found[0] == target / "model_s202604_f0_fp32.pt"
+
+
+def test_audit_tflite_flatbuffer_rejects_float_and_passes_full_int8(tmp_path: Path) -> None:
+    tf = pytest.importorskip("tensorflow")
+    from run_v250_phase9_mobilenetv3_int8_kaggle import audit_tflite_flatbuffer, _run_tflite_int8
+
+    model = tf.keras.Sequential([
+        tf.keras.layers.Input(shape=(8, 8, 3)),
+        tf.keras.layers.Conv2D(4, 3, padding="same", activation="relu"),
+        tf.keras.layers.GlobalAveragePooling2D(),
+        tf.keras.layers.Dense(3),
+    ])
+    # 1. Float32 model must be rejected when require_full_int8=True.
+    f32_p = tmp_path / "m_f32.tflite"
+    f32_p.write_bytes(tf.lite.TFLiteConverter.from_keras_model(model).convert())
+    with pytest.raises(ValueError, match="Float fallback tensors"):
+        audit_tflite_flatbuffer(f32_p, require_full_int8=True)
+
+    # 2. Full-INT8 model must pass and auto-align NCHW -> NHWC in _run_tflite_int8.
+    rng = np.random.default_rng(1)
+    conv = tf.lite.TFLiteConverter.from_keras_model(model)
+    conv.optimizations = [tf.lite.Optimize.DEFAULT]
+    conv.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS_INT8]
+    conv.inference_input_type = tf.int8
+    conv.inference_output_type = tf.int8
+    conv.representative_dataset = lambda: ([rng.standard_normal((1, 8, 8, 3)).astype(np.float32)] for _ in range(10))
+    i8_p = tmp_path / "m_i8.tflite"
+    i8_p.write_bytes(conv.convert())
+    audit = audit_tflite_flatbuffer(i8_p, require_full_int8=True)
+    assert audit["float_tensor_count"] == 0
+    assert audit["inputs"][0]["dtype"] == "int8"
+    assert audit["outputs"][0]["dtype"] == "int8"
+
+    interp = tf.lite.Interpreter(model_path=str(i8_p))
+    interp.allocate_tensors()
+    out_nchw = _run_tflite_int8(interp, rng.standard_normal((1, 3, 8, 8)).astype(np.float32))
+    assert out_nchw.shape == (1, 3) and np.all(np.isfinite(out_nchw))
+

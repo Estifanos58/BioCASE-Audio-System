@@ -243,53 +243,158 @@ def build_v240_mobilenetv3_model(state_dict: dict[str, Any]) -> Any:
     return m
 
 
+def _find_saved_model_dir(root_dir: Path) -> Path | None:
+    for marker in ("saved_model.pb", "saved_model.pbtxt"):
+        if (root_dir / marker).is_file():
+            return root_dir
+        hits = sorted(p.parent for p in root_dir.rglob(marker) if p.is_file())
+        if hits:
+            return hits[0]
+    return None
+
+
 def _convert_onnx_to_full_int8_tflite(
     onnx_path: Path,
     work_dir: Path,
     out_tflite: Path,
-    rep_samples_nhwc: list[np.ndarray],
-) -> None:
-    """Convert ONNX -> TF SavedModel (onnx2tf) -> strict full-INT8 TFLite (zero float fallback)."""
-    import tensorflow as tf
+    rep_samples: list[np.ndarray],
+    *,
+    keep_input_names: tuple[str, ...] = (),
+) -> tuple[str, list[int]]:
+    """Convert ONNX -> TF SavedModel (onnx2tf) -> strict full-INT8 TFLite (zero float fallback).
 
+    Handles both onnx2tf v1.x (default SavedModel) and v2.x (default flatbuffer_direct).
+    Returns (backend_used, tflite_input_shape).
+    """
     import shutil
+    import tensorflow as tf
 
     saved_dir = work_dir / f"{onnx_path.stem}_tf"
     if saved_dir.exists():
         shutil.rmtree(saved_dir)
     saved_dir.mkdir(parents=True, exist_ok=True)
-    subprocess.check_call([
+
+    base_cmd = [
         sys.executable, "-m", "onnx2tf",
         "-i", str(onnx_path),
         "-o", str(saved_dir),
         "-osd",
         "--non_verbose",
-    ])
-    converter = tf.lite.TFLiteConverter.from_saved_model(str(saved_dir))
+    ]
+    if keep_input_names:
+        base_cmd.extend(["-kt", *keep_input_names])
+
+    # Try flatbuffer_direct with explicit SavedModel emission first (onnx2tf v2.x),
+    # then fall back to legacy tf_converter backend if no SavedModel was written.
+    attempts = [
+        ("flatbuffer_direct_saved_model", base_cmd + ["--flatbuffer_direct_output_saved_model"]),
+        ("tf_converter", base_cmd + ["--tflite_backend", "tf_converter"]),
+    ]
+    sm_dir: Path | None = None
+    backend_used = ""
+    last_err = ""
+    for label, cmd in attempts:
+        if saved_dir.exists():
+            shutil.rmtree(saved_dir)
+        saved_dir.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        found = _find_saved_model_dir(saved_dir)
+        if proc.returncode == 0 and found is not None:
+            sm_dir = found
+            backend_used = label
+            break
+        last_err = f"[{label}] rc={proc.returncode} stderr={proc.stderr[-600:]}"
+
+    if sm_dir is None:
+        files = sorted(str(p.relative_to(saved_dir)) for p in saved_dir.rglob("*") if p.is_file())
+        raise FileNotFoundError(
+            f"onnx2tf did not produce saved_model.pb under {saved_dir}. "
+            f"Files={files[:20]}. Last error: {last_err}"
+        )
+
+    converter = tf.lite.TFLiteConverter.from_saved_model(str(sm_dir))
     converter.optimizations = [tf.lite.Optimize.DEFAULT]
     converter.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS_INT8]
     converter.inference_input_type = tf.int8
     converter.inference_output_type = tf.int8
 
+    # Peek expected SavedModel/TFLite input shape via concrete function signature so rep_gen matches layout.
+    loaded = tf.saved_model.load(str(sm_dir))
+    sig = loaded.signatures.get("serving_default") or next(iter(loaded.signatures.values()))
+    sig_in = next(iter(sig.structured_input_signature[1].values()))
+    expected_shape = [int(d) if d is not None else 1 for d in sig_in.shape]
+
+    def _align_sample(arr: np.ndarray) -> np.ndarray:
+        a = arr.astype(np.float32)
+        if list(a.shape) == expected_shape:
+            return a
+        if a.ndim == 4 and len(expected_shape) == 4:
+            # Auto-align NCHW [1,C,H,W] <-> NHWC [1,H,W,C] strictly when shapes match.
+            nchw_to_nhwc = np.transpose(a, (0, 2, 3, 1))
+            if list(nchw_to_nhwc.shape) == expected_shape:
+                return nchw_to_nhwc
+            nhwc_to_nchw = np.transpose(a, (0, 3, 1, 2))
+            if list(nhwc_to_nchw.shape) == expected_shape:
+                return nhwc_to_nchw
+        raise ValueError(f"Calibration sample shape {list(a.shape)} does not match SavedModel input {expected_shape}.")
+
     def rep_gen():
-        for arr in rep_samples_nhwc:
-            yield [arr.astype(np.float32)]
+        for arr in rep_samples:
+            yield [_align_sample(arr)]
 
     converter.representative_dataset = rep_gen
     tflite_bytes = converter.convert()
     out_tflite.write_bytes(tflite_bytes)
+    return backend_used, expected_shape
 
 
 def _run_tflite_int8(interp: Any, x_f32: np.ndarray) -> np.ndarray:
     in_det = interp.get_input_details()[0]
     out_det = interp.get_output_details()[0]
+    target_shape = [int(d) for d in in_det["shape"]]
+    arr = x_f32.astype(np.float32)
+    if list(arr.shape) != target_shape:
+        if arr.ndim == 4 and len(target_shape) == 4:
+            t1 = np.transpose(arr, (0, 2, 3, 1))
+            t2 = np.transpose(arr, (0, 3, 1, 2))
+            if list(t1.shape) == target_shape:
+                arr = t1
+            elif list(t2.shape) == target_shape:
+                arr = t2
+            else:
+                raise ValueError(f"Input shape {list(arr.shape)} cannot be aligned to TFLite input {target_shape}.")
+        else:
+            raise ValueError(f"Input shape {list(arr.shape)} does not match TFLite input {target_shape}.")
     in_s, in_zp = float(in_det["quantization"][0]), int(in_det["quantization"][1])
     out_s, out_zp = float(out_det["quantization"][0]), int(out_det["quantization"][1])
-    x_q = np.clip(np.round(x_f32 / in_s) + in_zp, -128, 127).astype(np.int8)
+    x_q = np.clip(np.round(arr / in_s) + in_zp, -128, 127).astype(np.int8)
     interp.set_tensor(in_det["index"], x_q)
     interp.invoke()
     y_q = interp.get_tensor(out_det["index"]).astype(np.int32)
     return ((y_q - out_zp) * out_s).astype(np.float32)
+
+
+def discover_frozen_checkpoints(
+    input_root: Path,
+    exp_dir_name: str,
+    expected_hashes: dict[str, str],
+) -> dict[int, Path]:
+    """Discover all 5 frozen fold checkpoints scoped to `exp_dir_name` with exact SHA-256 verification."""
+    ckpts: dict[int, Path] = {}
+    for fname, exp_sha in sorted(expected_hashes.items()):
+        matches = sorted(p for p in input_root.rglob(fname) if p.is_file() and p.parent.name == exp_dir_name)
+        if not matches:
+            matches = sorted(p for p in input_root.rglob(fname) if p.is_file() and sha256_file(p) == exp_sha)
+        if len(matches) != 1:
+            raise FileNotFoundError(
+                f"Expected 1 copy of {exp_dir_name}/{fname} under {input_root}, found {len(matches)}."
+            )
+        act = sha256_file(matches[0])
+        if act != exp_sha:
+            raise ValueError(f"SHA mismatch for {fname}: expected={exp_sha}, actual={act}")
+        fold = int(fname.split("_f")[1].split("_")[0])
+        ckpts[fold] = matches[0]
+    return ckpts
 
 
 def _exact_mil_pool_np(embs_nw_d: np.ndarray, head_weights: dict[str, np.ndarray]) -> np.ndarray:
@@ -342,19 +447,7 @@ def main() -> None:
     rel_root = discover_release(args.input_root, auth["dataset_manifest_sha256"])
     ckpt_hashes = auth["frozen_candidate"]["checkpoint_hashes"]
     exp_dir_name = str(auth["frozen_candidate"]["experiment_id"])
-    ckpts: dict[int, Path] = {}
-    for fname, exp_sha in sorted(ckpt_hashes.items()):
-        # Scope to the exact experiment folder first (multiple experiments share model_s202604_f*_fp32.pt).
-        matches = sorted(p for p in args.input_root.rglob(fname) if p.is_file() and p.parent.name == exp_dir_name)
-        if not matches:
-            matches = sorted(p for p in args.input_root.rglob(fname) if p.is_file() and sha256_file(p) == exp_sha)
-        if len(matches) != 1:
-            raise FileNotFoundError(f"Expected 1 copy of {exp_dir_name}/{fname} under {args.input_root}, found {len(matches)}.")
-        act = sha256_file(matches[0])
-        if act != exp_sha:
-            raise ValueError(f"SHA mismatch for {fname}: expected={exp_sha}, actual={act}")
-        fold = int(fname.split("_f")[1].split("_")[0])
-        ckpts[fold] = matches[0]
+    ckpts = discover_frozen_checkpoints(args.input_root, exp_dir_name, ckpt_hashes)
 
     records, esc_tr, esc_ev = build_dev_records(rel_root, auth["dataset_manifest_sha256"])
     print(f"Loaded {len(records)} dev records (esc_train={len(esc_tr)}, esc_eval={len(esc_ev)}, locked_test=0).", flush=True)
@@ -381,8 +474,9 @@ def main() -> None:
             super().__init__()
             self.m = m
 
-        def forward(self, x_nhwc: torch.Tensor) -> torch.Tensor:
-            return self.m.forward_encoder(x_nhwc)
+        def forward(self, x_nchw: torch.Tensor) -> torch.Tensor:
+            # Canonical NCHW ONNX input [1, 3, 128, 301] so onnx2tf converts cleanly to NHWC [1, 128, 301, 3].
+            return self.m.encoder(x_nchw)
 
     class _MilHeadWrap(torch.nn.Module):
         def __init__(self, m: Any) -> None:
@@ -392,23 +486,24 @@ def main() -> None:
         def forward(self, emb: torch.Tensor) -> torch.Tensor:
             return self.m.forward_mil_head(emb)
 
-    for fold in range(5):
+    status = "completed"
+    try:
+      for fold in range(5):
         print(f"=== Phase 9 INT8 export & audit: fold {fold} ===", flush=True)
         sd = torch.load(str(ckpts[fold]), map_location="cpu", weights_only=True)
         model = build_v240_mobilenetv3_model(sd)
         cal_recs, cal_prov = select_calibration_records(records, held_out_fold=fold, max_records=args.max_cal_records)
 
-        # Representative windows for encoder (NHWC [1, 128, 301, 3])
-        rep_enc = [
-            np.transpose(specs[r["instance_id"]][0:1], (0, 2, 3, 1)).astype(np.float32)
-            for r in cal_recs
-        ]
+        # Representative windows for encoder (canonical NCHW [1, 3, 128, 301]; auto-aligned inside converter).
+        rep_enc = [specs[r["instance_id"]][0:1].astype(np.float32) for r in cal_recs]
         enc_onnx = work_dir / f"encoder_f{fold}.onnx"
         enc_tflite = args.output_dir / f"encoder_f{fold}_int8.tflite"
-        dummy_nhwc = torch.zeros(1, N_MELS, T_FRAMES, 3, dtype=torch.float32)
-        _export_onnx(_EncWrap(model), dummy_nhwc, enc_onnx, "spec_nhwc", "emb")
-        _convert_onnx_to_full_int8_tflite(enc_onnx, work_dir, enc_tflite, rep_enc)
+        dummy_nchw = torch.zeros(1, 3, N_MELS, T_FRAMES, dtype=torch.float32)
+        _export_onnx(_EncWrap(model), dummy_nchw, enc_onnx, "spec_nchw", "emb")
+        enc_backend, enc_sig_shape = _convert_onnx_to_full_int8_tflite(enc_onnx, work_dir, enc_tflite, rep_enc)
         enc_audit = audit_tflite_flatbuffer(enc_tflite, require_full_int8=True)
+        enc_audit["onnx2tf_backend"] = enc_backend
+        enc_audit["saved_model_input_shape"] = enc_sig_shape
 
         # Representative embeddings for gated attention MIL head (batch=1, N_w=6)
         rep_emb = []
@@ -424,8 +519,12 @@ def main() -> None:
         head_tflite = args.output_dir / f"mil_head_f{fold}_int8.tflite"
         dummy_emb = torch.zeros(1, MAX_WINDOWS, model.emb_dim, dtype=torch.float32)
         _export_onnx(_MilHeadWrap(model), dummy_emb, head_onnx, "win_emb", "logits")
-        _convert_onnx_to_full_int8_tflite(head_onnx, work_dir, head_tflite, rep_emb)
+        head_backend, head_sig_shape = _convert_onnx_to_full_int8_tflite(
+            head_onnx, work_dir, head_tflite, rep_emb, keep_input_names=("win_emb",)
+        )
         head_audit = audit_tflite_flatbuffer(head_tflite, require_full_int8=True)
+        head_audit["onnx2tf_backend"] = head_backend
+        head_audit["saved_model_input_shape"] = head_sig_shape
 
         # Save exact head weights for variable-N_w streaming equivalence check.
         hw = {
@@ -443,18 +542,28 @@ def main() -> None:
         )
         enc_interp.allocate_tensors()
 
+        head_interp = tf.lite.Interpreter(
+            model_path=str(head_tflite),
+            experimental_op_resolver_type=tf.lite.experimental.OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES,
+        )
+        head_interp.allocate_tensors()
+
         # Leak-free fold f validation (FP32 PyTorch vs INT8 TFLite encoder + exact gated attention MIL)
         va_idx = [i for i, r in enumerate(xc_recs) if int(r["development_fold"]) == fold]
         max_abs_logit_diff = 0.0
+        max_head_int8_diff = 0.0
         for i in va_idx:
             arr = specs[xc_recs[i]["instance_id"]]  # [N_w, 3, 128, 301]
             with torch.no_grad():
                 pt_logits = model(torch.from_numpy(arr).unsqueeze(0))[0][0].numpy()
             embs_q = np.stack([
-                _run_tflite_int8(enc_interp, np.transpose(arr[w : w + 1], (0, 2, 3, 1)))[0]
+                _run_tflite_int8(enc_interp, arr[w : w + 1])[0]
                 for w in range(arr.shape[0])
             ], axis=0)
             q_logits = _exact_mil_pool_np(embs_q, hw)
+            if arr.shape[0] == MAX_WINDOWS:
+                head_q = _run_tflite_int8(head_interp, embs_q[None, ...])[0]
+                max_head_int8_diff = max(max_head_int8_diff, float(np.max(np.abs(q_logits - head_q))))
             max_abs_logit_diff = max(max_abs_logit_diff, float(np.max(np.abs(pt_logits - q_logits))))
             fp32_oof[i] = 1.0 / (1.0 + np.exp(-np.clip(pt_logits, -30, 30)))
             int8_oof[i] = 1.0 / (1.0 + np.exp(-np.clip(q_logits, -30, 30)))
@@ -462,11 +571,11 @@ def main() -> None:
         # Cross-source RW & untouched ESC-50 (averaged across 5 fold INT8 models)
         for j, r in enumerate(rw_ev):
             arr = specs[r["instance_id"]]
-            embs_q = np.stack([_run_tflite_int8(enc_interp, np.transpose(arr[w : w + 1], (0, 2, 3, 1)))[0] for w in range(arr.shape[0])], axis=0)
+            embs_q = np.stack([_run_tflite_int8(enc_interp, arr[w : w + 1])[0] for w in range(arr.shape[0])], axis=0)
             rw_int8_acc[j] += (1.0 / (1.0 + np.exp(-np.clip(_exact_mil_pool_np(embs_q, hw), -30, 30)))) / 5.0
         for j, r in enumerate(esc_ev_recs):
             arr = specs[r["instance_id"]]
-            embs_q = np.stack([_run_tflite_int8(enc_interp, np.transpose(arr[w : w + 1], (0, 2, 3, 1)))[0] for w in range(arr.shape[0])], axis=0)
+            embs_q = np.stack([_run_tflite_int8(enc_interp, arr[w : w + 1])[0] for w in range(arr.shape[0])], axis=0)
             esc_int8_acc[j] += (1.0 / (1.0 + np.exp(-np.clip(_exact_mil_pool_np(embs_q, hw), -30, 30)))) / 5.0
 
         fold_audits[f"f{fold}"] = {
@@ -475,8 +584,29 @@ def main() -> None:
             "encoder_audit": enc_audit,
             "mil_head_audit": head_audit,
             "max_abs_fp32_vs_int8_logit_diff": round(max_abs_logit_diff, 5),
+            "max_abs_mil_head_int8_vs_np_diff": round(max_head_int8_diff, 5),
         }
-        print(f"  [DONE] fold {fold}: enc={enc_audit['bytes']:,} B ({enc_audit['num_operators']} ops), head={head_audit['bytes']:,} B, max|d_logit|={max_abs_logit_diff:.4f}", flush=True)
+        print(
+            f"  [DONE] fold {fold}: enc={enc_audit['bytes']:,} B ({enc_audit['num_operators']} ops, {enc_backend}), "
+            f"head={head_audit['bytes']:,} B ({head_backend}), max|d_logit|={max_abs_logit_diff:.4f}, "
+            f"max|d_head|={max_head_int8_diff:.4f}",
+            flush=True,
+        )
+    except Exception:
+        status = "failed_with_recovery_export"
+        raise
+    finally:
+        if fold_audits:
+            (args.output_dir / "phase9_partial_fold_audits.json").write_text(
+                json.dumps({"status": status, "fold_audits": fold_audits}, indent=2) + "\n", encoding="utf8"
+            )
+            if status != "completed":
+                with tarfile.open(args.export_archive, "w:gz") as tf_arc:
+                    for p in sorted(args.output_dir.iterdir()):
+                        if p.name == "_onnx_tmp":
+                            continue
+                        tf_arc.add(p, arcname=f"biocase_v250_phase9/{p.name}")
+                print(f"Exported partial recovery archive ({status}): {args.export_archive}", flush=True)
 
     fp32_m = compute_masked_nested_metrics(xc_y, xc_m, fp32_oof, xc_f)
     int8_m = compute_masked_nested_metrics(xc_y, xc_m, int8_oof, xc_f)
