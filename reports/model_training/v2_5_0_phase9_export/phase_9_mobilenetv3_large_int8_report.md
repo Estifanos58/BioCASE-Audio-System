@@ -67,7 +67,10 @@ All 5 folds produced identical-size, strictly integer FlatBuffers (`fully_quanti
 
 ## 4. TFLite Micro Operator Compatibility & Deployment Verdict
 
-- **Operator Audit:** `encoder_f0_int8.tflite` emits **`RELU_0_TO_1`** and `mil_head_f0_int8.tflite` emits **`SUM`**. Both have been added to `tools/tflm_host_validator/main.cc` (`--mode mobilenetv3`). Exact pinned `tensorflow/tflite-micro` (`0afb6241`) build status is checked in GitHub Actions CI.
+- **Operator Audit (CI-verified on pinned `tensorflow/tflite-micro` `0afb6241`, run `52489680885`):**
+  - `mil_head_f0_int8.tflite` (6 ops, including `SUM`): **all 6 ops supported** by `MicroMutableOpResolver` (`AddSum()` compiled cleanly).
+  - `encoder_f0_int8.tflite` (9 ops): **8/9 ops supported**, **`RELU_0_TO_1` NOT supported** (`error: 'class tflite::micro::MicroMutableOpResolver<20>' has no member named 'AddRelu0To1'`).
+  - **Concrete remedies:** (1) lower `Hardsigmoid` as `RELU6(x + 3) / 6` (or `LOGISTIC`) during export so no `RELU_0_TO_1` op is emitted, or (2) export `V240-06_mobilenetv2_100_wkd` (`~2.4 MB` INT8 est., no `HARD_SWISH`/`RELU_0_TO_1` SE ops).
 - **Deployment-Feasibility Verdict: CONDITIONALLY FEASIBLE — NOT YET APPROVED FOR FIELD DEPLOYMENT.**
   - **Passed:** Strict full-INT8 conversion (`0` float tensors), `4.69 MB` combined size (fits 8 MB flash), **Macro-AP = `0.94499` (≥ 0.90)**, **RW recall = `91.9–95.8%`**, and **0 / 295 ESC-50 false positives**.
   - **Gap:** Post-training quantization (PTQ) nested **Macro-F1 = `0.88455`** is **`-0.01545`** below the `0.90` acceptance gate, driven mainly by Red-billed Quelea (`-0.048` AP / `-0.056` F1 from only 41 positives + `HARD_SWISH`/`RELU_0_TO_1` activation quantization).

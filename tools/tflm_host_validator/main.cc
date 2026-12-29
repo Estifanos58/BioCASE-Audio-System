@@ -114,7 +114,7 @@ int main(int argc, char** argv) {
     // Select strict minimal operator resolver by mode.
     tflite::MicroOpResolver* resolver_ptr = nullptr;
     static tflite::MicroMutableOpResolver<5> dscnn_resolver;
-    static tflite::MicroMutableOpResolver<20> mbv3_resolver;
+    static tflite::MicroMutableOpResolver<19> mbv3_resolver;
     if (mode == "dscnn") {
         if (dscnn_resolver.AddConv2D() != kTfLiteOk) return 5;
         if (dscnn_resolver.AddDepthwiseConv2D() != kTfLiteOk) return 5;
@@ -123,8 +123,10 @@ int main(int argc, char** argv) {
         if (dscnn_resolver.AddPad() != kTfLiteOk) return 5;
         resolver_ptr = &dscnn_resolver;
     } else if (mode == "mobilenetv3") {
-        // Exact union of operators emitted by encoder_f*_int8.tflite (9 ops)
-        // and mil_head_f*_int8.tflite (6 ops) plus safe MobileNetV3 activations.
+        // NOTE: Pinned tflite-micro (0afb6241) has NO AddRelu0To1() op!
+        // encoder_f*_int8.tflite emitted RELU_0_TO_1 (from timm Hardsigmoid SE gate),
+        // verified as a real TFLM incompatibility in CI run 52489680885.
+        // All other emitted encoder + mil_head ops (including SUM) are registered below.
         if (mbv3_resolver.AddAdd() != kTfLiteOk) return 5;
         if (mbv3_resolver.AddConv2D() != kTfLiteOk) return 5;
         if (mbv3_resolver.AddDepthwiseConv2D() != kTfLiteOk) return 5;
@@ -138,7 +140,6 @@ int main(int argc, char** argv) {
         if (mbv3_resolver.AddDequantize() != kTfLiteOk) return 5;
         if (mbv3_resolver.AddRelu() != kTfLiteOk) return 5;
         if (mbv3_resolver.AddRelu6() != kTfLiteOk) return 5;
-        if (mbv3_resolver.AddRelu0To1() != kTfLiteOk) return 5;
         if (mbv3_resolver.AddReshape() != kTfLiteOk) return 5;
         if (mbv3_resolver.AddSoftmax() != kTfLiteOk) return 5;
         if (mbv3_resolver.AddSub() != kTfLiteOk) return 5;
