@@ -105,7 +105,28 @@ def verify_two_subgraph_pipeline(
                 assert rc == 0 and res.get("status") == "ok", f"TFLM encoder failed: rc={rc} res={res}"
                 tflm_eq = np.asarray(res["outputs_int8"], dtype=np.int32)
                 tflm_ef = np.asarray(res["outputs_dequant"], dtype=np.float64)
-                max_enc_lsb = max(max_enc_lsb, int(np.max(np.abs(tfl_eq - tflm_eq))))
+                # Explicit quantization parameter parity check
+                enc_in_s, enc_in_zp = float(enc_in["quantization"][0]), int(enc_in["quantization"][1])
+                if abs(float(res["input_quant"]["scale"]) - enc_in_s) > 1e-7 or int(res["input_quant"]["zero_point"]) != enc_in_zp:
+                    raise AssertionError(f"Encoder input quant mismatch: tfl=({enc_in_s},{enc_in_zp}) tflm={res['input_quant']}")
+                if abs(float(res["output_quant"]["scale"]) - enc_out_s) > 1e-7 or int(res["output_quant"]["zero_point"]) != enc_out_zp:
+                    raise AssertionError(f"Encoder output quant mismatch: tfl=({enc_out_s},{enc_out_zp}) tflm={res['output_quant']}")
+                enc_diff = int(np.max(np.abs(tfl_eq - tflm_eq)))
+                if enc_diff > 1 and bi == 0 and wi == 0:
+                    print(
+                        json.dumps({
+                            "diagnostic": "encoder_mismatch_bag0_win0",
+                            "max_abs_lsb": enc_diff,
+                            "tfl_int8": tfl_eq.tolist(),
+                            "tflm_int8": tflm_eq.tolist(),
+                            "abs_diff": np.abs(tfl_eq - tflm_eq).tolist(),
+                            "enc_in_quant": [enc_in_s, enc_in_zp],
+                            "enc_out_quant": [enc_out_s, enc_out_zp],
+                            "tflm_benchmark_runs": (benchmark_runs if (bi == 0 and wi == 0) else 1),
+                        }),
+                        flush=True,
+                    )
+                max_enc_lsb = max(max_enc_lsb, enc_diff)
                 enc_arena_used = int(res["arena_used_bytes"])
                 if bi == 0 and wi == 0:
                     enc_host_ms = float(res["host_mean_latency_ms"])

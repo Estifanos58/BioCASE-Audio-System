@@ -78,18 +78,11 @@ def _test_model(name: str, model: Any, shape: tuple[int, ...], validator: Path, 
         if rc != 0 or res.get("status") != "ok":
             return {"name": name, "ops": ops, "status": "error", "rc": rc, "res": res}
         tflm_q = np.asarray(res["outputs_int8"], dtype=np.int32).reshape(-1)
-        if tfl_q.shape != tflm_q.shape:
-            # main.cc prints only last dim elements; slice tail to match if multi-dim output
-            tfl_tail = tfl_q[-tflm_q.size :]
-            diff = np.abs(tfl_tail - tflm_q)
-            if i == 0:
-                sample_tfl = tfl_tail[:8].tolist()
-                sample_tflm = tflm_q[:8].tolist()
-        else:
-            diff = np.abs(tfl_q - tflm_q)
-            if i == 0:
-                sample_tfl = tfl_q[:8].tolist()
-                sample_tflm = tflm_q[:8].tolist()
+        assert tfl_q.shape == tflm_q.shape, f"{name}: shape mismatch tfl={tfl_q.shape} tflm={tflm_q.shape}"
+        diff = np.abs(tfl_q - tflm_q)
+        if i == 0:
+            sample_tfl = tfl_q[:8].tolist()
+            sample_tflm = tflm_q[:8].tolist()
         max_lsb = max(max_lsb, int(np.max(diff)))
         mean_lsb = max(mean_lsb, float(np.mean(diff)))
 

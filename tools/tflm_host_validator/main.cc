@@ -229,7 +229,7 @@ int main(int argc, char** argv) {
     const double mean_latency_ms =
         std::chrono::duration<double, std::milli>(t1 - t0).count() / static_cast<double>(benchmark_runs);
 
-    const int n_out = output->dims->data[output->dims->size - 1];
+    const int n_out = static_cast<int>(output->bytes);
     std::cout << "{";
     std::cout << "\"status\":\"ok\",";
     std::cout << "\"mode\":\"" << mode << "\",";
