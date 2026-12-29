@@ -432,6 +432,8 @@ def main() -> None:
     work_dir.mkdir(parents=True, exist_ok=True)
 
     def _export_onnx(mod: Any, dummy: Any, out_p: Path, in_name: str, out_name: str) -> None:
+        # Always export wrapper in eval() mode so PyTorch does not restore BatchNorm to training=True!
+        mod.eval()
         # PyTorch 2.9+ defaults to dynamo=True; prefer classic TorchScript ONNX for onnx2tf stability.
         try:
             torch.onnx.export(
@@ -443,6 +445,7 @@ def main() -> None:
                 mod, dummy, str(out_p),
                 input_names=[in_name], output_names=[out_name], opset_version=17,
             )
+        mod.eval()
 
     rel_root = discover_release(args.input_root, auth["dataset_manifest_sha256"])
     ckpt_hashes = auth["frozen_candidate"]["checkpoint_hashes"]

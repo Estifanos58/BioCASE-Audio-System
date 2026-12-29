@@ -123,25 +123,27 @@ int main(int argc, char** argv) {
         if (dscnn_resolver.AddPad() != kTfLiteOk) return 5;
         resolver_ptr = &dscnn_resolver;
     } else if (mode == "mobilenetv3") {
+        // Exact union of operators emitted by encoder_f*_int8.tflite (9 ops)
+        // and mil_head_f*_int8.tflite (6 ops) plus safe MobileNetV3 activations.
+        if (mbv3_resolver.AddAdd() != kTfLiteOk) return 5;
         if (mbv3_resolver.AddConv2D() != kTfLiteOk) return 5;
         if (mbv3_resolver.AddDepthwiseConv2D() != kTfLiteOk) return 5;
         if (mbv3_resolver.AddFullyConnected() != kTfLiteOk) return 5;
-        if (mbv3_resolver.AddMean() != kTfLiteOk) return 5;
-        if (mbv3_resolver.AddPad() != kTfLiteOk) return 5;
-        if (mbv3_resolver.AddAdd() != kTfLiteOk) return 5;
-        if (mbv3_resolver.AddMul() != kTfLiteOk) return 5;
         if (mbv3_resolver.AddHardSwish() != kTfLiteOk) return 5;
         if (mbv3_resolver.AddLogistic() != kTfLiteOk) return 5;
-        if (mbv3_resolver.AddTanh() != kTfLiteOk) return 5;
-        if (mbv3_resolver.AddSoftmax() != kTfLiteOk) return 5;
-        if (mbv3_resolver.AddReshape() != kTfLiteOk) return 5;
-        if (mbv3_resolver.AddStridedSlice() != kTfLiteOk) return 5;
-        if (mbv3_resolver.AddConcatenation() != kTfLiteOk) return 5;
-        if (mbv3_resolver.AddSub() != kTfLiteOk) return 5;
-        if (mbv3_resolver.AddRelu() != kTfLiteOk) return 5;
-        if (mbv3_resolver.AddRelu6() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddMean() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddMul() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddPad() != kTfLiteOk) return 5;
         if (mbv3_resolver.AddQuantize() != kTfLiteOk) return 5;
         if (mbv3_resolver.AddDequantize() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddRelu() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddRelu6() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddRelu0To1() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddReshape() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddSoftmax() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddSub() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddSum() != kTfLiteOk) return 5;
+        if (mbv3_resolver.AddTanh() != kTfLiteOk) return 5;
         if (mbv3_resolver.AddTranspose() != kTfLiteOk) return 5;
         resolver_ptr = &mbv3_resolver;
     } else {
