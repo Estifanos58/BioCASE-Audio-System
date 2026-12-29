@@ -1,0 +1,79 @@
+metadata:
+  version: "2.6.0"
+  owner_approved: true
+  approved_by: "Estifanos Kebede"
+  approval_date: "2026-12-29"
+  supersedes_note: >-
+    Authorizes Phase 9.1 TFLM operator remediation (Hardsigmoid -> ReLU6(x+3)/6),
+    Quantization-Aware Training (QAT) starting from frozen v2.4.0 FP32 checkpoints,
+    MobileNetV2 fallback full-INT8 evaluation, and single-model final deployment
+    export on eligible development training data only. Preserves v2.1.0-v2.5.0
+    authorization history and results untouched.
+
+phase9_qat_and_export_authorized: true
+authorized_activities:
+  - hardsigmoid_to_relu6_export_decomposition
+  - ste_qat_finetuning_from_frozen_v2_4_0_fp32
+  - mobilenetv2_fallback_full_int8_audit
+  - single_model_final_dev_deployment_export
+  - tflite_micro_full_pipeline_host_validation
+
+execution_environment:
+  compute_platform: kaggle_notebooks_and_local_host_ci
+  dataset_access: private_owner_controlled_kaggle_dataset
+  source_audio_public_redistribution_authorized: false
+  locked_test_access_authorized: false
+
+frozen_candidates:
+  primary:
+    experiment_id: "V240-08_mobilenetv3_large_wkd"
+    backbone: "mobilenetv3_large_100.ra_in1k"
+    fp32_within_xc_macro_ap: 0.96563
+    fp32_within_xc_macro_f1_nested: 0.91762
+    checkpoint_hashes:
+      model_s202604_f0_fp32.pt: "0aebf410992f34e6cc6405892bdc1b966f97c8443227417706aec12aeec5a0b5"
+      model_s202604_f1_fp32.pt: "f7d97fadf22a77bd535fa7e2a154b5f2ff93ab014a9399e7738e5e315742e65f"
+      model_s202604_f2_fp32.pt: "812f5b71cdd2e12dc9a4ab791769b9208bd3222f2fede569264e690cb0056513"
+      model_s202604_f3_fp32.pt: "18126b3418fcaebf4da4f42f2232544340e6af48f777fbfac27e31eb14b38c7d"
+      model_s202604_f4_fp32.pt: "0614938fa527dc3fdf0d6e8b237839a9a4ea954d46196dc2e0b0875786797408"
+  fallback:
+    experiment_id: "V240-06_mobilenetv2_100_wkd"
+    backbone: "mobilenetv2_100.ra_in1k"
+    fp32_within_xc_macro_ap: 0.96156
+    fp32_within_xc_macro_f1_nested: 0.89043
+    checkpoint_hashes:
+      model_s202604_f0_fp32.pt: "f79c2239df9a5dd5685bc3b65bb33e228bf99de7b376ea170116c96cb937ea6b"
+      model_s202604_f1_fp32.pt: "8e706244504030d64d47e9cb472c51423f51e31547077a7de982651eaaef9ba7"
+      model_s202604_f2_fp32.pt: "8b8b9f9c4693a3d897c4a0e549211d761d4fa5c454946f5a32215315ac6f10a5"
+      model_s202604_f3_fp32.pt: "a2532df06322759f1b30b73b363ea950a4395b554c4c7f9214f552be268a811d"
+      model_s202604_f4_fp32.pt: "c41145438bf958aa3194ce370fae219de07fb9087220ef5afd3798364fcfa9f1"
+
+acceptance_criteria:
+  within_xc_macro_ap_min: 0.90
+  within_xc_macro_f1_nested_min: 0.90
+  require_zero_float_fallback: true
+  require_zero_unsupported_tflm_ops: true
+  forbidden_tflm_ops: ["RELU_0_TO_1"]
+  max_single_deploy_total_bytes: 6291456 # 6 MB ceiling inside 8 MB flash (leaves ~2 MB for firmware)
+  max_tflite_vs_tflm_int8_lsb_diff: 1
+
+dataset_release_id: "run_20261220T071549Z"
+dataset_manifest_sha256: "bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f"
+overlay_manifest_sha256: "add8588d1142503e429c7b22db07e481b9da0a711c5596b10eaede42e7f0c7d8"
+grouping_overlay_version: "2.1.0"
+
+provisional_hardware_reference:
+  config_path: "configs/training/v2_3_0_student/hardware_target_provisional.yaml"
+  owner_approved: false
+  purchased: false
+  physically_validated: false
+
+unauthorized_activities:
+  - locked_test_evaluation
+  - calibration_or_qat_from_validation_or_locked_test
+  - altering_v2_4_0_fp32_checkpoints_or_results
+  - hardware_decision_approval
+  - physical_esp32_claims_without_board
+  - v2_2_0_champion_modification
+  - public_source_audio_redistribution
+  - committing_private_checkpoints_or_oofs
