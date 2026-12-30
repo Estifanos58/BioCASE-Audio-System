@@ -878,7 +878,7 @@ def main() -> None:
     work_dir.mkdir(parents=True, exist_ok=True)
 
     rel_root = discover_release(args.input_root, auth["dataset_manifest_sha256"])
-    teacher_ckpts = discover_teacher_checkpoints(args.input_root)
+    teacher_ckpts = discover_teacher_checkpoints(args.input_root, auth["teacher_reference"]["checkpoint_hashes"])
     base_cfg = auth["frozen_baseline_v2_4_0"]
     mbv3_ckpts = discover_frozen_checkpoints(args.input_root, base_cfg["experiment_id"], base_cfg["checkpoint_hashes"])
 
