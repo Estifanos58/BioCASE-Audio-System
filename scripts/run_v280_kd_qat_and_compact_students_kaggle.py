@@ -212,7 +212,6 @@ def _spec_dims(spec_mode: str) -> tuple[int, int, int]:
 
 def _build_student_model(cfg: dict[str, Any], *, pretrained: bool = True) -> tuple[Any, int, bool]:
     """Instantiate student model + replace any Hardsigmoid with ReLU6(x+3)/6. Returns (model, n_rep, used_pretrained)."""
-    import timm
     import torch
     import torch.nn as nn
 
@@ -228,18 +227,17 @@ def _build_student_model(cfg: dict[str, Any], *, pretrained: bool = True) -> tup
         m = build_bcresnet_student(
             in_chans=in_c, num_targets=len(TARGETS), tau=int(cfg["tau"]), pooling_mode="attention", dropout=0.2
         )
-        # Ensure uniform forward_mil_head signature for TFLite head export
-        if not hasattr(m, "forward_mil_head"):
-            def _fmh(emb: Any, _m: Any = m) -> Any:
-                raw_a = _m.attn(emb).squeeze(-1)
-                w = torch.softmax(raw_a, dim=1)
-                pooled = (emb * w.unsqueeze(-1)).sum(dim=1)
-                return _m.head(_m.drop(pooled))
-            m.forward_mil_head = _fmh
-        if not hasattr(m, "emb_dim"):
-            with torch.no_grad():
-                probe = m.encoder(torch.zeros(1, in_c, h_m, w_t))
-                m.emb_dim = int(probe.reshape(1, -1).shape[-1])
+        # Attach non-registering helpers so state_dict() and param_count are NOT duplicated.
+        def _enc_single(x_nchw: Any, _m: Any = m) -> Any:
+            h = _m.stem(x_nchw)
+            h = _m.stage4(_m.stage3(_m.stage2(_m.stage1(h))))
+            return _m.pool(_m.head_conv(h)).flatten(1)
+
+        def _fmh(emb: Any, _m: Any = m) -> Any:
+            return _m.mil_head(emb)[0]
+
+        m.forward_encoder_single = _enc_single
+        m.forward_mil_head = _fmh
         return m, 0, False
     if arch == "biocase_net":
         m = build_biocase_net_student(
@@ -248,6 +246,8 @@ def _build_student_model(cfg: dict[str, Any], *, pretrained: bool = True) -> tup
         )
         return m, 0, False
     if arch == "timm":
+        import timm
+
         backbone = cfg["backbone"]
         used_pt = False
 
@@ -487,7 +487,10 @@ def _export_and_audit_student_pair(
             self.m = m
 
         def forward(self, x_nchw: torch.Tensor) -> torch.Tensor:
-            y = self.m.encoder(x_nchw)
+            if hasattr(self.m, "forward_encoder_single"):
+                y = self.m.forward_encoder_single(x_nchw)
+            else:
+                y = self.m.encoder(x_nchw)
             return y.reshape(y.shape[0], -1)
 
     class _HeadWrap(torch.nn.Module):
@@ -614,6 +617,8 @@ def _audit_real_model_tflm_parity(
     head_mut = False
 
     chosen = val_recs[:max_bags]
+    if not chosen:
+        return {"status": "skipped_empty_val_recs", "physical_esp32_measured": False}
     with tempfile.TemporaryDirectory() as td:
         for bi, rec in enumerate(chosen):
             arr = _prep_spec_shape(specs[rec["instance_id"]], spec_mode)
@@ -878,7 +883,11 @@ def main() -> None:
     work_dir.mkdir(parents=True, exist_ok=True)
 
     rel_root = discover_release(args.input_root, auth["dataset_manifest_sha256"])
-    teacher_ckpts = discover_teacher_checkpoints(args.input_root, auth["teacher_reference"]["checkpoint_hashes"])
+    teacher_exp_dir = "EXP-05b_convnext_small_fp32_esc50_hn"
+    t_paths = discover_frozen_checkpoints(
+        args.input_root, teacher_exp_dir, auth["teacher_reference"]["checkpoint_hashes"]
+    )
+    teacher_ckpts = {f: (cp, sha256_file(cp)) for f, cp in t_paths.items()}
     base_cfg = auth["frozen_baseline_v2_4_0"]
     mbv3_ckpts = discover_frozen_checkpoints(args.input_root, base_cfg["experiment_id"], base_cfg["checkpoint_hashes"])
 
