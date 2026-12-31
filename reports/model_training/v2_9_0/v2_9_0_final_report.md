@@ -16,9 +16,9 @@
   - **`E1_frozen_kd` (`teacher-second-order-leak`, diagnostic only):** `FP32 = (0.94894 ± 0.00978, 0.87001 ± 0.01004)` → `INT8 = (0.86939 ± 0.04611, 0.75391 ± 0.06424)`.
   - **`E3_mbv3s_relu6_all` (leak-free 3-seed, `1.74 MB`, zero `HARD_SWISH`):** `FP32 = (0.88852 ± 0.00993, 0.77944 ± 0.01456)` → `INT8 = (0.51540 ± 0.04772, 0.39513 ± 0.01618)`.
 - **Key Quantization Observation (hypothesis, NOT proven):** Removing all 19 `Hardswish` layers from MobileNetV3-Small (`ReLU6-all`) eliminated the `HARD_SWISH` op (`7` ops, `1.74 MB`, `0` float tensors), yet zero-epoch PTQ **still collapsed** (`-0.373` AP / `-0.384` F1_n). Squeeze-and-Excite (`MUL`) activation shift is a leading **unproven hypothesis**; other causes (e.g., depthwise/channel range mismatch or activation clipping) have not yet been isolated by ablation.
-- **Deployment Parity Gate:**
-  - Historical v2.8.0 real exports: all 6 verified `parity_lte_1lsb: false` in `v280_master_report.json` (max LSB `3–42`; legacy "mean LSB" was the mean of per-window maxima).
-  - **v2.9.0 exports:** TFLite vs pinned TFLM (`0afb6241`) parity was **NOT yet run** during Phase 3 training (running now in zero-training diagnostics kernel `biocase-v2-9-0-e1-zero-training-diagnostics`).
+- **Deployment Parity Gate (`max_abs_lsb <= 1`):** **FAIL — BLOCKS DEPLOYMENT CLAIMS** on both historical v2.8.0 exports (all 6 `parity_lte_1lsb: false`, max LSB `3–42`) and real v2.9.0 `E1` exports:
+  - `e1_no_kd` `s202604/f0`: **`FAIL`** (`max=28`, elem mean `4.7302`, p95 `15.0`, p99 `27.25`, legacy win-max mean `6.5476`, `1/126` flips, `arena=1,438,064 B`, `input_mutated=true`).
+  - `e1_frozen_kd` `s202604/f0`: **`FAIL`** (`max=17`, elem mean `3.4365`, p95 `10.0`, p99 `16.0`, legacy win-max mean `5.2143`, `3/126` flips, `arena=1,438,064 B`, `input_mutated=true`).
 
 ---
 
@@ -75,11 +75,26 @@ All runs use: overlay v2.1.0, 5 grouped folds, seeds `[202604, 202605, 202606]`,
 | `E3_mbv3s_relu6_all` | `village_weaver` | `0.89503` | `0.42250` | `-0.47253` | `0.33975` |
 | `E3_mbv3s_relu6_all` | `common_bulbul` | `0.95069` | `0.79910` | `-0.15159` | `0.61166` |
 
+### Zero-Training Diagnostics (`v290_e1_diagnostics_report.json`, 6,267.4s, no training)
+- **ESC-50 eval FP (`/295`, untouched folds 4–5) & Rwandan recall (diagnostic only):**
+  - `E1_no_kd`: ESC-50 FP `(0,0,3)`, `(0,0,2)`, `(0,0,0)`; RW recall Q `0.803–0.915`, W `0.803–0.839`, B `0.857–0.934`.
+  - `E1_frozen_kd`: ESC-50 FP `(0,0,0)` on all 3 seeds; RW recall Q `0.906–0.947`, W `0.862–0.909`, B `0.873–0.913`.
+- **Paired cluster bootstrap (`overlay_group_id`, `n_groups=288`, `1000` resamples):**
+  - `E1_frozen_kd − E1_no_kd` (3-seed mean): FP32 AP **`+0.01975 [+0.00598, +0.03236]`** (`p>0=0.9950`); INT8 AP **`+0.05163 [+0.01318, +0.09201]`** (`p>0=0.9980`).
+  - `INT8 − FP32` is significantly negative on **every** seed (`p>0 = 0.0000–0.0080`).
+- **FP32-to-INT8 gap analysis (`e1_no_kd` `s202604/f0`, `746` real val windows):**
+  - Stratified 240-window calibration: logit MAE **`0.47754`**, max `3.27982`, corr `(0.941, 0.936, 0.953)`.
+  - First-window-only calibration: logit MAE **`0.53838`** (`+12.7%` worse), max `3.55622`, corr `(0.937, 0.932, 0.946)`.
+  - Top 10 highest-error intermediate tensors: **all 10 are residual `ADD` tensors** (`mae = 3.82–4.89`, `max_abs = 31.86–55.10`, `scale = 0.375–0.602`).
+- **Descriptive pooling comparison (3-seed mean, `descriptive_only_do_not_pick_on_scored_folds`):**
+  - `E1_no_kd`: `mean` `(0.92115/0.82171 FP32, 0.82594/0.71021 INT8)` vs `log_mean_exp` `(0.91435/0.80242, 0.82322/0.70955)` vs `max` `(0.89334/0.77346, 0.80287/0.70608)`.
+  - `E1_frozen_kd`: `mean` `(0.94894/0.87001, 0.86939/0.75391)` vs `log_mean_exp` `(0.94822/0.85403, 0.86964/0.75073)` vs `max` `(0.93427/0.84876, 0.84823/0.74895)`.
+- **Tiny weight+activation+INT32-bias BN-folded QAT export proof:** `tflite_bytes=2488`, `float_tensor_count=0`, `int8` I/O, `max_abs_diff_fq_vs_tflite_int8=0.02571`, `mean_abs_diff=0.00864`.
+
 ### Not Run / Blocked & Why
 - `e3_mbv3s_minimal` (`tf_mobilenetv3_small_minimal_100.in1k`): failed in `onnx2tf` (`Conv2dSame` layout mismatch `[3,64,151,17]` vs `[3,3,16,1]`).
-- `E0` (v2.8 checkpoint re-scoring), `E2` (cumulative training-signal ablations), fold-excluded teachers (~10 GPU-hours), and genuine weight+activation BN-folded QAT fine-tuning: not run in this batch (`21.87` GPU-hours remain).
-- Real-model TFLM host parity on v2.9.0 exports & physical ESP32-S3 profiling: not yet run (`hardware_decision.owner_approved: false`).
-- `ESC-50` eval FP and Rwandan recall diagnostics were not yet exported in the v2.9.0 JSON summary schema (can be computed from the saved Kaggle result archives).
+- `E0` (v2.8 checkpoint re-scoring), `E2` (cumulative training-signal ablations), fold-excluded teachers (~10 GPU-hours), and genuine weight+activation BN-folded QAT fine-tuning: not run (awaiting owner approval; see `docs/v290_qat_integration_proposal.md`).
+- Physical ESP32-S3 profiling: unmeasured (`hardware_decision.owner_approved: false`).
 
 ---
 
