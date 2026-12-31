@@ -291,7 +291,14 @@ def _ste_fake_quant_bias_int32(b: Any, bias_scale: Any) -> Any:
     return b + (q - b).detach()
 
 
-def _build_qat_classes() -> tuple[Any, Any, Any]:
+_QAT_CLASSES_CACHE: tuple[Any, Any, Any, Any, Any] | None = None
+
+
+def _build_qat_classes() -> tuple[Any, Any, Any, Any, Any]:
+    global _QAT_CLASSES_CACHE
+    if _QAT_CLASSES_CACHE is not None:
+        return _QAT_CLASSES_CACHE
+
     import torch
     import torch.nn as nn
     import torch.nn.functional as F
@@ -308,23 +315,47 @@ def _build_qat_classes() -> tuple[Any, Any, Any]:
             self.register_buffer("scale", torch.tensor(1.0 / 255.0, dtype=torch.float32))
             self.register_buffer("zero_point", torch.tensor(-128, dtype=torch.int64))
 
+        def observe(self, x: torch.Tensor) -> None:
+            with torch.no_grad():
+                cur_min = float(x.detach().min().item())
+                cur_max = float(x.detach().max().item())
+                if int(self.initialized.item()) == 0:
+                    self.min_val.fill_(cur_min)
+                    self.max_val.fill_(cur_max)
+                    self.initialized.fill_(1)
+                else:
+                    m = self.ema_momentum
+                    self.min_val.mul_(1.0 - m).add_(cur_min * m)
+                    self.max_val.mul_(1.0 - m).add_(cur_max * m)
+                s, zp = _calc_affine_qparams(float(self.min_val.item()), float(self.max_val.item()))
+                self.scale.fill_(s)
+                self.zero_point.fill_(zp)
+
         def forward(self, x: torch.Tensor) -> torch.Tensor:
-            if self.training:
-                with torch.no_grad():
-                    cur_min = float(x.detach().min().item())
-                    cur_max = float(x.detach().max().item())
-                    if int(self.initialized.item()) == 0:
-                        self.min_val.fill_(cur_min)
-                        self.max_val.fill_(cur_max)
-                        self.initialized.fill_(1)
-                    else:
-                        m = self.ema_momentum
-                        self.min_val.mul_(1.0 - m).add_(cur_min * m)
-                        self.max_val.mul_(1.0 - m).add_(cur_max * m)
-                    s, zp = _calc_affine_qparams(float(self.min_val.item()), float(self.max_val.item()))
-                    self.scale.fill_(s)
-                    self.zero_point.fill_(zp)
+            if self.training or int(self.initialized.item()) == 0:
+                if self.training:
+                    self.observe(x)
             return _ste_fake_quant_affine_int8(x, float(self.scale.item()), int(self.zero_point.item()))
+
+    class _FakeQuantAdd(nn.Module):
+        """Quantization-aware elementwise ADD observing inputs & fake-quantizing output."""
+
+        def __init__(self, ema_momentum: float = 0.05) -> None:
+            super().__init__()
+            self.act_fq = _FakeQuantAct(ema_momentum=ema_momentum)
+
+        def forward(self, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+            return self.act_fq(a + b)
+
+    class _FakeQuantMul(nn.Module):
+        """Quantization-aware elementwise MUL (e.g., SE channel gating) fake-quantizing output."""
+
+        def __init__(self, ema_momentum: float = 0.05) -> None:
+            super().__init__()
+            self.act_fq = _FakeQuantAct(ema_momentum=ema_momentum)
+
+        def forward(self, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+            return self.act_fq(a * b)
 
     class _FakeQuantConv2dBN(nn.Module):
         """Conv2d + BatchNorm2d with exact BN folding during forward, INT8 weights, optional INT32 bias, and INT8 output."""
@@ -342,19 +373,16 @@ def _build_qat_classes() -> tuple[Any, Any, Any]:
             b = self.conv.bias if self.conv.bias is not None else torch.zeros(w.shape[0], dtype=w.dtype, device=w.device)
             if self.bn is None:
                 return w, b
-            if self.training:
-                # Fold using batch statistics during train (matching standard PyTorch QAT).
-                batch_mean = self.bn.running_mean.detach()
-                batch_var = self.bn.running_var.detach()
-                inv_std = torch.rsqrt(batch_var + self.bn.eps)
-            else:
-                inv_std = torch.rsqrt(self.bn.running_var + self.bn.eps)
-                batch_mean = self.bn.running_mean
+            # Fold using detached running statistics updated just before calling folded_params()
+            # in training mode (stable for small batches and consistent with eval/export folding).
+            mean = self.bn.running_mean.detach() if self.training else self.bn.running_mean
+            var = self.bn.running_var.detach() if self.training else self.bn.running_var
+            inv_std = torch.rsqrt(var + self.bn.eps)
             gamma = self.bn.weight if self.bn.weight is not None else torch.ones_like(inv_std)
             beta = self.bn.bias if self.bn.bias is not None else torch.zeros_like(inv_std)
             scale_factor = gamma * inv_std
             w_fold = w * scale_factor.reshape(-1, 1, 1, 1)
-            b_fold = (b - batch_mean) * scale_factor + beta
+            b_fold = (b - mean) * scale_factor + beta
             return w_fold, b_fold
 
         def forward(self, x: torch.Tensor, input_scale: float | None = None) -> torch.Tensor:
@@ -401,7 +429,8 @@ def _build_qat_classes() -> tuple[Any, Any, Any]:
                 b_q = None
             return self.act_fq(F.linear(x, w_q, b_q))
 
-    return _FakeQuantAct, _FakeQuantConv2dBN, _FakeQuantLinear
+    _QAT_CLASSES_CACHE = (_FakeQuantAct, _FakeQuantConv2dBN, _FakeQuantLinear, _FakeQuantAdd, _FakeQuantMul)
+    return _QAT_CLASSES_CACHE
 
 
 class FakeQuantAct:
@@ -417,6 +446,16 @@ class FakeQuantConv2dBN:
 class FakeQuantLinear:
     def __new__(cls, linear: Any, *, quantize_bias: bool = True) -> Any:
         return _build_qat_classes()[2](linear, quantize_bias=quantize_bias)
+
+
+class FakeQuantAdd:
+    def __new__(cls, ema_momentum: float = 0.05) -> Any:
+        return _build_qat_classes()[3](ema_momentum=ema_momentum)
+
+
+class FakeQuantMul:
+    def __new__(cls, ema_momentum: float = 0.05) -> Any:
+        return _build_qat_classes()[4](ema_momentum=ema_momentum)
 
 
 # ---------------------------------------------------------------------------
