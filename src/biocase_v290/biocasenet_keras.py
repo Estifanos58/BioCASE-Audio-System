@@ -559,6 +559,57 @@ def export_biocasenet_qat_to_int8_tflite(
         and abs(act_out_zp - exp_out_zp) <= 2
     )
 
+    # Topological intermediate activation scale audit:
+    # MLIR/TFLite strips Lambda fake-quant layer names, so match exported op output tensors
+    # in execution order against learned FakeQuantActKeras records (excluding input_fq).
+    ordered_fq_names = [f"{name_prefix}_stem_fq"]
+    for bi, (ci_raw, co_raw, expand, stride, _ksize) in enumerate(BIOCASENET_BLOCK_SPECS):
+        ci = _ch(ci_raw, width_mult)
+        co = _ch(co_raw, width_mult)
+        if expand != 1:
+            ordered_fq_names.append(f"{name_prefix}_b{bi}_exp_fq")
+        ordered_fq_names.append(f"{name_prefix}_b{bi}_dw_fq")
+        ordered_fq_names.append(f"{name_prefix}_b{bi}_proj_fq")
+        if ci == co and stride == (1, 1):
+            ordered_fq_names.append(f"{name_prefix}_b{bi}_add_fq")
+    ordered_fq_names.extend([f"{name_prefix}_head_conv_fq", f"{name_prefix}_gap_fq", f"{name_prefix}_logits_fq"])
+
+    t_by_idx = {int(td["index"]): td for td in t_details}
+    op_out_details = [
+        t_by_idx[int(op["outputs"][0])]
+        for op in interp._get_ops_details()
+        if len(op.get("outputs", [])) == 1 and int(op["outputs"][0]) in t_by_idx
+        and str(op.get("op_name", "")) in {"CONV_2D", "DEPTHWISE_CONV_2D", "ADD", "MEAN", "FULLY_CONNECTED"}
+    ]
+    inter_checks: list[dict[str, Any]] = []
+    n_inter_survived = 0
+    max_ratio_err = 0.0
+    max_zp_err = 0
+    for fq_name, td in zip(ordered_fq_names, op_out_details):
+        lo, hi = learned_ranges.get(fq_name, (-1.0, 1.0))
+        ls, lzp = calc_int8_affine_qparams(lo, hi)
+        es = float(td["quantization"][0])
+        ezp = int(td["quantization"][1])
+        ratio = es / max(ls, 1e-12)
+        ratio_err = abs(ratio - 1.0)
+        zp_err = abs(ezp - lzp)
+        ok = (ratio_err <= 0.05) and (zp_err <= 2)
+        if ok:
+            n_inter_survived += 1
+        max_ratio_err = max(max_ratio_err, ratio_err)
+        max_zp_err = max(max_zp_err, zp_err)
+        inter_checks.append({
+            "fq_name": fq_name,
+            "learned_scale": round(ls, 8),
+            "exported_scale": round(es, 8),
+            "scale_ratio": round(ratio, 5),
+            "learned_zp": lzp,
+            "exported_zp": ezp,
+            "survived": bool(ok),
+        })
+    topo_count_match = (len(op_out_details) == len(ordered_fq_names))
+    all_inter_survived = bool(topo_count_match and n_inter_survived == len(ordered_fq_names))
+
     report = {
         "tflite_bytes": len(tflite_bytes),
         "tflite_mb": round(len(tflite_bytes) / (1024 * 1024), 4),
@@ -577,6 +628,16 @@ def export_biocasenet_qat_to_int8_tflite(
         "output_quant_exported": {"scale": round(act_out_s, 8), "zero_point": act_out_zp},
         "output_scale_ratio": round(out_scale_ratio, 5),
         "io_scales_survived": bool(io_scales_survived),
+        "intermediate_scale_audit": {
+            "topo_count_match": topo_count_match,
+            "n_expected_layers": len(ordered_fq_names),
+            "n_exported_ops_matched": len(op_out_details),
+            "n_survived": n_inter_survived,
+            "max_scale_ratio_err": round(max_ratio_err, 5),
+            "max_zp_err": int(max_zp_err),
+            "all_survived": all_inter_survived,
+            "drifted_layers": [c for c in inter_checks if not c["survived"]][:10],
+        },
         "contract_passed": (
             np.dtype(in_d["dtype"]) == np.int8
             and np.dtype(out_d["dtype"]) == np.int8

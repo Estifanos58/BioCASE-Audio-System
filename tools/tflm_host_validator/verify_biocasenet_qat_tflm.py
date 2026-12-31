@@ -58,65 +58,100 @@ def _verify_variant(validator: Path, name: str, stem_stride: tuple[int, int], td
     m_path = td / f"{name}_int8.tflite"
     m_path.write_bytes(tfl_bytes)
 
-    interp = tf.lite.Interpreter(
-        model_path=str(m_path),
-        experimental_op_resolver_type=tf.lite.experimental.OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES,
-    )
-    interp.allocate_tensors()
-    in_d, out_d = interp.get_input_details()[0], interp.get_output_details()[0]
-    in_s, in_zp = float(in_d["quantization"][0]), int(in_d["quantization"][1])
-
-    diffs = []
-    arena_used = 0
-    host_ms = 0.0
-    mutated = False
-    for i in range(4):
-        x_f = rng.standard_normal((1, *shape)).astype(np.float32)
-        x_q = np.clip(np.round(x_f / in_s) + in_zp, -128, 127).astype(np.int8)
-        interp.set_tensor(in_d["index"], x_q)
-        interp.invoke()
-        tfl_q = interp.get_tensor(out_d["index"]).reshape(-1).astype(np.int32)
-
-        in_bin = td / f"{name}_{i}.bin"
-        in_bin.write_bytes(x_q.tobytes())
-        proc = subprocess.run(
-            [
-                str(validator), "--mode", "mobilenetv3", "--model", str(m_path),
-                "--input-bin", str(in_bin), "--arena-bytes", str(8 * 1024 * 1024),
-                "--benchmark-runs", str(2 if i == 0 else 1),
-            ],
-            capture_output=True, text=True, check=False,
+    def _run_parity_with_resolver(resolver_type: Any, label: str) -> dict[str, Any]:
+        interp = tf.lite.Interpreter(
+            model_path=str(m_path),
+            experimental_op_resolver_type=resolver_type,
         )
-        lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip().startswith("{")]
-        res = json.loads(lines[-1]) if lines else {"status": "no_json"}
-        if proc.returncode != 0 or res.get("status") != "ok":
-            return {"variant": name, "status": "tflm_failed", "rc": proc.returncode, "res": res, "export": export_audit}
-        tflm_q = np.asarray(res["outputs_int8"], dtype=np.int32).reshape(-1)
-        diffs.append(np.abs(tfl_q - tflm_q))
-        arena_used = int(res["arena_used_bytes"])
-        mutated = mutated or bool(res.get("input_mutated_by_invoke", False))
-        if i == 0:
-            host_ms = float(res["host_mean_latency_ms"])
+        interp.allocate_tensors()
+        in_d, out_d = interp.get_input_details()[0], interp.get_output_details()[0]
+        in_s, in_zp = float(in_d["quantization"][0]), int(in_d["quantization"][1])
+        diffs_r = []
+        arena_r = 0
+        host_ms_r = 0.0
+        mutated_r = False
+        for i in range(4):
+            x_f = rng.standard_normal((1, *shape)).astype(np.float32)
+            x_q = np.clip(np.round(x_f / in_s) + in_zp, -128, 127).astype(np.int8)
+            interp.set_tensor(in_d["index"], x_q)
+            interp.invoke()
+            tfl_q = interp.get_tensor(out_d["index"]).reshape(-1).astype(np.int32)
 
-    flat = np.concatenate(diffs, axis=0)
-    max_lsb = int(flat.max())
+            in_bin = td / f"{name}_{label}_{i}.bin"
+            in_bin.write_bytes(x_q.tobytes())
+            proc = subprocess.run(
+                [
+                    str(validator), "--mode", "mobilenetv3", "--model", str(m_path),
+                    "--input-bin", str(in_bin), "--arena-bytes", str(8 * 1024 * 1024),
+                    "--benchmark-runs", str(2 if i == 0 else 1),
+                ],
+                capture_output=True, text=True, check=False,
+            )
+            lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip().startswith("{")]
+            res = json.loads(lines[-1]) if lines else {"status": "no_json"}
+            if proc.returncode != 0 or res.get("status") != "ok":
+                return {"resolver": label, "status": "tflm_failed", "rc": proc.returncode, "res": res, "parity_lte_1lsb": False}
+            tflm_q = np.asarray(res["outputs_int8"], dtype=np.int32).reshape(-1)
+            diffs_r.append(np.abs(tfl_q - tflm_q))
+            arena_r = int(res["arena_used_bytes"])
+            mutated_r = mutated_r or bool(res.get("input_mutated_by_invoke", False))
+            if i == 0:
+                host_ms_r = float(res["host_mean_latency_ms"])
+        flat_r = np.concatenate(diffs_r, axis=0)
+        max_r = int(flat_r.max())
+        return {
+            "resolver": label,
+            "status": "ok",
+            "arena_used_bytes": arena_r,
+            "host_mean_latency_ms": round(host_ms_r, 2),
+            "input_mutated_by_invoke": mutated_r,
+            "max_abs_lsb": max_r,
+            "elementwise_mean_lsb": round(float(flat_r.mean()), 4),
+            "parity_lte_1lsb": bool(max_r <= 1),
+        }
+
+    builtin_no_del = _run_parity_with_resolver(
+        tf.lite.experimental.OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES,
+        "BUILTIN_WITHOUT_DEFAULT_DELEGATES",
+    )
+    builtin_ref = None
+    if hasattr(tf.lite.experimental.OpResolverType, "BUILTIN_REF"):
+        builtin_ref = _run_parity_with_resolver(
+            tf.lite.experimental.OpResolverType.BUILTIN_REF,
+            "BUILTIN_REF",
+        )
+
+    all_gates_passed = bool(
+        export_audit.get("contract_passed", False)
+        and export_audit.get("float_tensor_count", 1) == 0
+        and not export_audit.get("has_relu_0_to_1", True)
+        and not export_audit.get("has_hard_swish", True)
+        and not export_audit.get("has_mul", True)
+        and export_audit.get("io_scales_survived", False)
+        and export_audit.get("intermediate_scale_audit", {}).get("all_survived", False)
+        and builtin_no_del.get("parity_lte_1lsb", False)
+    )
     return {
         "variant": name,
-        "status": "ok",
+        "status": "ok" if all_gates_passed else "gate_failed",
         "complexity": estimate_biocasenet_macs_and_params(input_shape=shape, stem_stride=stem_stride),
         "export": export_audit,
-        "tflm_arena_used_bytes": arena_used,
-        "tflm_host_mean_latency_ms": round(host_ms, 2),
-        "input_mutated_by_invoke": mutated,
-        "max_abs_lsb": max_lsb,
-        "elementwise_mean_lsb": round(float(flat.mean()), 4),
-        "parity_lte_1lsb": bool(max_lsb <= 1),
+        "tflm_vs_builtin_no_delegates": builtin_no_del,
+        "tflm_vs_builtin_ref": builtin_ref,
+        "tflm_arena_used_bytes": builtin_no_del.get("arena_used_bytes"),
+        "tflm_host_mean_latency_ms": builtin_no_del.get("host_mean_latency_ms"),
+        "input_mutated_by_invoke": builtin_no_del.get("input_mutated_by_invoke"),
+        "max_abs_lsb": builtin_no_del.get("max_abs_lsb"),
+        "elementwise_mean_lsb": builtin_no_del.get("elementwise_mean_lsb"),
+        "parity_lte_1lsb": builtin_no_del.get("parity_lte_1lsb", False),
+        "all_gates_passed": all_gates_passed,
     }
 
 
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--validator", type=Path, required=True)
+    p.add_argument("--allow-fail", action="store_true", help="Only for local diagnostics; CI must NOT pass this flag.")
     args = p.parse_args()
     with tempfile.TemporaryDirectory() as td:
         td_p = Path(td)
@@ -125,6 +160,10 @@ def main() -> None:
             "biocasenet_2x2_stem": _verify_variant(args.validator, "bcn_2x2", (2, 2), td_p),
         }
     print(json.dumps(out, indent=2), flush=True)
+    failed = [k for k, v in out.items() if not v.get("all_gates_passed", False)]
+    if failed and not args.allow_fail:
+        print(f"ERROR: Acceptance gates FAILED for: {failed}", file=sys.stderr, flush=True)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
