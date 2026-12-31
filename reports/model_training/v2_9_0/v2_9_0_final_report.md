@@ -98,7 +98,50 @@ All runs use: overlay v2.1.0, 5 grouped folds, seeds `[202604, 202605, 202606]`,
 
 ---
 
-## 5. Recommended Next Steps (`21.87` GPU-hours left)
-1. **Test SE-free / `ReLU6`-only `BioCASENet` (`0.88 MB`, 6 ops, zero `HARD_SWISH`, zero `MUL`)** under the exact leak-free v2.9.0 3-seed protocol (it showed only `-0.0013` F1 PTQ drop and `3–4` LSB parity in v2.8.0).
-2. **Apply genuine weight+activation BN-folded QAT (`src/biocase_v290/core.py`)** to eliminate the Quelea PTQ collapse on `E1_no_kd` / `BioCASENet`.
-3. **Train fold-excluded teachers (~10 GPU-hours)** if aiming to reclaim the `+0.028` AP / `+0.048` F1_n KD gain in a strictly leak-free headline model.
+## 5. Quantization Root-Cause Investigation, Full-Model QAT Integration & Architecture Decision
+
+*(Added on `research/v2-9-0-quantization-resolution`; zero new full-model training executed; `locked_test_used: false`; `hardware_decision.owner_approved: false`.)*
+
+### 5.1 Root Cause: Residual `ADD` Error vs First Diverging TFLite/TFLM Operator
+- **Critical correction to earlier diagnostics:** The `top_10_highest_error_tensors` table in `v290_e1_diagnostics_report.json` (all 10 named `Add`, `mae = 3.82–4.89`, `max_abs = 31.86–55.10`, `scale = 0.375–0.602`) compared **`float32 TFLite` vs `INT8 TFLite`** (PTQ quantization noise), **NOT** TFLite INT8 vs TFLM INT8. Two of the top 10 are fused `Conv+bias` Add nodes (`tf.nn.convolution_37`, `tf.nn.convolution_29`), not residual skips.
+- **TFLite INT8 vs pinned TFLM (`0afb6241`) first divergence (verified in CI run `52971483180`):**
+  - Residual `ADD` is **NOT** the first diverging operator.
+  - A single **`CONV_2D`** operator (`conv2d_s2`) already diverges by **`1 LSB`** between `tf.lite.Interpreter(BUILTIN_WITHOUT_DEFAULT_DELEGATES)` and pinned TFLM `0afb6241` reference kernels (`OPTIMIZED_KERNEL_DIR=`).
+  - `se_mul_relu6_gap`, `conv_hswish_dw_gap`, `conv_hswish_add_gap`, `conv_relu6_se_full_no_hswish`, and `exact_enc_mul_out` each hit **`1 LSB`**; `exact_enc_add_out` (`in_dist_gaussian`) hits **`2 LSB`** (`tfl = -21`, `tflm = -23`); `hard_swish_only`, `relu6_hardsigmoid`, `dense_tanh_fc`, `softmax_only`, and `mil_sum_only` are **`0 LSB`**.
+  - Over deep `MobileNetV3-Large` graphs (~15 inverted-residual blocks), small 1-LSB rounding differences amplify into **`17–28 LSB`** on v2.9.0 `E1` exports (`1/126` to `3/126` decision flips), **failing** the strict `max_abs_lsb <= 1` deployment gate.
+- **New per-op tracer:** `tools/tflm_host_validator/trace_first_divergence.py` is wired into `.github/workflows/tflm_host_validation.yml` to trace `MobileNetV3-SE` blocks, `BioCASENet` SE-free blocks, and 6-block deep stacks in pinned TFLM `0afb6241`.
+- **Input-buffer mutation (`input_mutated_by_invoke: true`):** Confirmed caused by TFLM's `GreedyMemoryPlanner` aliasing the input tensor buffer inside the arena with scratch memory once consumed by the first operator. `tools/tflm_host_validator/main.cc` explicitly restores `saved_input` before every `Invoke()`; ESP32-S3 firmware must do the same.
+- **Real-model parity availability:** Saved `E1` FlatBuffers/checkpoints reside on Kaggle and are not in the local workspace; only `s202604/f0` parity results are recorded (`v290_e1_diagnostics_report.json`). Additional seeds/folds remain pending Kaggle artifact access.
+
+### 5.2 Full-Model QAT Integration Status
+- Implemented `src/biocase_v290/qat.py` (`prepare_full_model_qat_v290`, `calibrate_qat_ranges_v290`, `extract_qat_quant_manifest_v290`, `export_folded_float_model_v290`, `audit_tflite_int8_contract_v290`), cached QAT module classes + `FakeQuantAdd` / `FakeQuantMul` in `src/biocase_v290/core.py`, and fixed the `folded_params()` comment.
+- Real-model component proof (`scripts/prove_v290_real_block_qat_export.py`) covers full `BioCASENet` (`746,340` params), a MobileNetV3-style SE inverted-residual block, and Keras/TF full-INT8 export verification (`0` float tensors, `INT8` I/O, `INT32` biases, per-channel `INT8` weights, `0` `RELU_0_TO_1`).
+- **Conversion boundary limitation:** Standard `PyTorch → ONNX → onnx2tf → TFLiteConverter` strips PyTorch fake-quant range nodes and recalculates activation scales from `representative_dataset`. Exact trained-range survival requires **native Keras/TF QAT** (or direct FlatBuffer range transfer). See `docs/v290_qat_integration_proposal.md`.
+
+### 5.3 Architecture Comparison (`MobileNetV3-Large` vs `BioCASENet`)
+
+*(Historical v2.8.0 metrics used the old methodology and are NOT valid v2.9.0 performance claims; shown only for architectural/quantization complexity comparison.)*
+
+| Criterion | `MobileNetV3-Large` | `BioCASENet-v1` |
+|---|---|---|
+| Parameters | `4.37M` | **`746,340`** |
+| INT8 Size | `4.53 MB` (v2.9) / `4.69 MB` (v2.8) | **`0.88 MB`** (v2.8) |
+| Encoder Ops | `8` (includes `HARD_SWISH`, `MUL`) | **`6`** (no `HARD_SWISH`, no `MUL`) |
+| Encoder Arena (host) | **`1,438,064 B`** (v2.9) | `2,566,544 B` (v2.8; `2×2` stem reduces this) |
+| Host Latency (x86-64, not ESP32) | `1,470.0 ms` (v2.9) | `3,056.6 ms` (v2.8) |
+| Real TFLite/TFLM Parity (`max_abs_lsb`) | **`17–28`** (v2.9) / `39–42` (v2.8) | **`3–4`** (v2.8, ~10× lower) |
+| PTQ Drop (v2.8 historical) | `-0.095 AP / -0.112 F1` (v2.9 `E1_no_kd`) | **`-0.00129 F1`** (v2.8) |
+
+- **Recommendation:** Prioritize **SE-free, `ReLU6`-only `BioCASENet`** (with optional `2×2` stem to cut arena RAM) under the leak-free v2.9.0 3-seed protocol, using **native Keras/TF QAT** so activation scales survive directly into the FlatBuffer.
+
+### 5.4 Leakage-Free Distillation Plan
+- `E1_frozen_kd` (`+0.05163` INT8 AP over `E1_no_kd` in bootstrap diagnostic) carries `teacher-second-order-leak` because frozen teachers saw labels from the student's held-out outer fold.
+- Implemented fail-closed helpers in `src/biocase_v290/distillation.py` (`verify_teacher_fold_exclusion`, `align_window_teacher_targets`, `estimate_fold_excluded_teacher_budget`).
+- **Estimated cost for nested fold-excluded ConvNeXt-Small teachers:** `5 outer × 4 inner = 20` checkpoints, `~10.0` GPU-hours (not started during this task).
+
+---
+
+## 6. Recommended Next Steps (`21.87` GPU-hours left)
+1. **Train SE-free / `ReLU6`-only `BioCASENet` (`0.88 MB`, 6 ops)** under the exact leak-free v2.9.0 3-seed protocol using **native Keras/TF INT8 QAT** (and verify `max_abs_lsb` on real exported FlatBuffers against pinned TFLM `0afb6241`).
+2. **If aiming to reclaim the `+0.052` INT8 AP KD gain in a leak-free headline model**, run the authorized `5×4` fold-excluded teacher matrix (`~10.0` GPU-hours) gated by `verify_teacher_fold_exclusion`.
+3. **Defer any deployment or hardware claims** until a real exported model passes `max_abs_lsb <= 1` (or an owner-approved kernel/runtime reconciliation) and physical ESP32-S3 profiling is completed (`hardware_decision.owner_approved: false`).

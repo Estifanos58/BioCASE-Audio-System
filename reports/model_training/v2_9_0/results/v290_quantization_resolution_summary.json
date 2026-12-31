@@ -1,0 +1,115 @@
+{
+  "schema_version": "v2.9.0-quantization-resolution-1",
+  "phase": "v2_9_0_quantization_resolution",
+  "training_executed": false,
+  "locked_test_used": false,
+  "hardware_owner_approved": false,
+  "overlay_v210_sha256": "add8588d1142503e429c7b22db07e481b9da0a711c5596b10eaede42e7f0c7d8",
+  "git_branch": "research/v2-9-0-quantization-resolution",
+  "source_diagnostic_commit": "05e32e1db8a1a53c53b59b97d0d04bd2ae71e826",
+  "root_cause_analysis": {
+    "residual_add_is_tflm_first_diverging_op": false,
+    "top_10_e1_tensors_comparison_type": "float32_tflite_vs_int8_tflite_ptq_error_NOT_tflite_vs_tflm",
+    "top_10_e1_tensor_summary": {
+      "n_tensors": 10,
+      "all_named_add": true,
+      "includes_fused_conv_bias_add": true,
+      "mae_range_float": [3.81796, 4.89383],
+      "max_abs_range_float": [31.86257, 55.10364],
+      "scale_range": [0.37479, 0.602312],
+      "interpretation": "Unclipped residual branches widen INT8 activation scales (0.375-0.602 float/LSB), amplifying PTQ error across deep MobileNetV3-Large blocks."
+    },
+    "tflite_vs_tflm_pinned_0afb6241_ci_run_52971483180": {
+      "conv2d_s2_max_abs_lsb": 1,
+      "se_mul_relu6_gap_max_abs_lsb": 1,
+      "conv_hswish_dw_gap_max_abs_lsb": 1,
+      "conv_hswish_add_gap_max_abs_lsb": 1,
+      "conv_relu6_se_full_no_hswish_max_abs_lsb": 1,
+      "exact_enc_mul_out_max_abs_lsb": 1,
+      "exact_enc_add_out_in_dist_gaussian_max_abs_lsb": 2,
+      "hard_swish_only_max_abs_lsb": 0,
+      "relu6_hardsigmoid_max_abs_lsb": 0,
+      "dense_tanh_fc_max_abs_lsb": 0,
+      "softmax_only_max_abs_lsb": 0,
+      "mil_sum_only_max_abs_lsb": 0,
+      "conclusion": "Even a single CONV_2D op diverges by 1 LSB between TFLite built-ins and pinned TFLM 0afb6241 reference kernels; residual ADD amplifies upstream 1-LSB rounding differences into multi-LSB divergence (2 LSB on a single synthetic block; 17-28 LSB on full MobileNetV3-Large E1)."
+    },
+    "input_buffer_mutation": {
+      "observed": true,
+      "cause": "TFLM GreedyMemoryPlanner aliases the input tensor buffer inside the tensor arena with scratch memory once consumed by the first operator.",
+      "mitigation": "tools/tflm_host_validator/main.cc explicitly restores saved_input bytes before every Invoke() call; firmware must do the same."
+    }
+  },
+  "real_model_parity_e1_saved_exports": {
+    "gate_tolerance_lsb": 1,
+    "e1_no_kd_s202604_f0": {
+      "status": "FAIL",
+      "blocks_deployment_claims": true,
+      "max_abs_lsb": 28,
+      "elementwise_mean_abs_lsb": 4.7302,
+      "elementwise_p95_abs_lsb": 15.0,
+      "elementwise_p99_abs_lsb": 27.25,
+      "fraction_gt_1lsb": 0.690476,
+      "threshold_decision_flips": 1,
+      "total_species_decisions_checked": 126,
+      "arena_used_bytes": 1438064,
+      "host_mean_latency_ms": 1470.04,
+      "input_mutated_by_invoke": true,
+      "physical_esp32_measured": false
+    },
+    "e1_frozen_kd_s202604_f0": {
+      "status": "FAIL",
+      "blocks_deployment_claims": true,
+      "max_abs_lsb": 17,
+      "elementwise_mean_abs_lsb": 3.4365,
+      "elementwise_p95_abs_lsb": 10.0,
+      "elementwise_p99_abs_lsb": 16.0,
+      "fraction_gt_1lsb": 0.674603,
+      "threshold_decision_flips": 3,
+      "total_species_decisions_checked": 126,
+      "arena_used_bytes": 1438064,
+      "host_mean_latency_ms": 1472.56,
+      "input_mutated_by_invoke": true,
+      "physical_esp32_measured": false
+    },
+    "availability_note": "Local workspace does not contain Kaggle-hosted E1 FlatBuffers or checkpoints; only s202604/f0 parity results from v290_e1_diagnostics_report.json are recorded. Remaining seeds/folds require Kaggle artifact access."
+  },
+  "architecture_comparison": {
+    "historical_v280_note": "Historical v2.8.0 accuracy numbers used the old methodology (scored-fold selection, untrained attention, repeat-to-6 padding, single seed, second-order teacher leak) and are NOT valid v2.9.0 performance claims.",
+    "mobilenetv3_large": {
+      "params": 4370000,
+      "int8_size_mb_v29": 4.53,
+      "enc_ops": 8,
+      "has_hard_swish": true,
+      "has_se_mul": true,
+      "enc_arena_bytes_v29": 1438064,
+      "host_latency_ms_v29": 1470.04,
+      "tflm_parity_max_lsb_v29": [17, 28],
+      "tflm_parity_max_lsb_v28": [39, 42]
+    },
+    "biocasenet_v1": {
+      "params": 746340,
+      "int8_size_mb_v28": 0.88,
+      "enc_ops": 6,
+      "has_hard_swish": false,
+      "has_se_mul": false,
+      "enc_arena_bytes_v28": 2566544,
+      "host_latency_ms_v28": 3056.6,
+      "tflm_parity_max_lsb_v28": [3, 4],
+      "ptq_f1_drop_v28": -0.00129,
+      "note": "No v2.9.0 leak-free 3-seed training executed yet; 2x2 stem variant reduces arena size below 2.57 MB."
+    },
+    "recommendation": "BioCASENet (SE-free, ReLU6-only, 6 ops, 0.88 MB) for the next v2.9.0 leak-free 3-seed training & native Keras/TF QAT phase."
+  },
+  "distillation_leakage_plan": {
+    "frozen_kd_leak_label": "teacher-second-order-leak",
+    "frozen_kd_int8_ap_delta_vs_no_kd_diag": 0.05163,
+    "fold_excluded_teacher_matrix": {
+      "outer_folds": 5,
+      "inner_folds": 4,
+      "total_teacher_checkpoints": 20,
+      "estimated_gpu_hours_convnext_small": 10.0,
+      "note": "No fold-excluded teacher training started during this task."
+    }
+  }
+}

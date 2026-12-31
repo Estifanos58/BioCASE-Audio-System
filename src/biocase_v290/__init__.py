@@ -2,8 +2,10 @@
 
 from biocase_v290.core import (
     FakeQuantAct,
+    FakeQuantAdd,
     FakeQuantConv2dBN,
     FakeQuantLinear,
+    FakeQuantMul,
     ModelEMA,
     VALID_POOLING_MODES_V290,
     build_v290_student,
@@ -18,22 +20,44 @@ from biocase_v290.core import (
     seed_everything_v290,
     select_stratified_calibration_windows,
 )
+from biocase_v290.distillation import (
+    align_window_teacher_targets,
+    estimate_fold_excluded_teacher_budget,
+    verify_teacher_fold_exclusion,
+)
+from biocase_v290.qat import (
+    audit_tflite_int8_contract_v290,
+    calibrate_qat_ranges_v290,
+    export_folded_float_model_v290,
+    extract_qat_quant_manifest_v290,
+    prepare_full_model_qat_v290,
+)
 
 __all__ = [
     "FakeQuantAct",
+    "FakeQuantAdd",
     "FakeQuantConv2dBN",
     "FakeQuantLinear",
+    "FakeQuantMul",
     "ModelEMA",
     "VALID_POOLING_MODES_V290",
+    "align_window_teacher_targets",
+    "audit_tflite_int8_contract_v290",
     "build_v290_student",
+    "calibrate_qat_ranges_v290",
     "compute_kd_loss_v290",
     "compute_lsb_parity_stats",
     "compute_v290_masked_nested_metrics",
+    "estimate_fold_excluded_teacher_budget",
     "evaluate_parity_gate",
+    "export_folded_float_model_v290",
+    "extract_qat_quant_manifest_v290",
     "mixup_batch_v290",
     "paired_group_bootstrap",
     "pool_window_logits_numpy",
     "pool_window_logits_torch",
+    "prepare_full_model_qat_v290",
     "seed_everything_v290",
     "select_stratified_calibration_windows",
+    "verify_teacher_fold_exclusion",
 ]

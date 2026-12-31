@@ -39,3 +39,8 @@ jobs:
         run: |
           python tools/tflm_host_validator/diagnose_op_parity.py \
             --validator /tmp/biocase_tflm_build/tflm_host_validator
+      - name: Trace first diverging op on MobileNetV3-SE and BioCASENet blocks
+        run: |
+          python tools/tflm_host_validator/trace_first_divergence.py \
+            --validator /tmp/biocase_tflm_build/tflm_host_validator \
+            --out-json /tmp/tflm_first_divergence_trace.json
