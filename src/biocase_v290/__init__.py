@@ -1,6 +1,6 @@
 """BioCASE v2.9.0 leak-free audit-fixed training, pooling, QAT, calibration, and parity utilities."""
 
-from biocase_training.v290.core import (
+from biocase_v290.core import (
     FakeQuantAct,
     FakeQuantConv2dBN,
     FakeQuantLinear,

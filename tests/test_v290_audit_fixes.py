@@ -35,7 +35,7 @@ def test_v290_authorization_is_draft_and_safe() -> None:
 def test_a_and_b_pooling_exact_match_real_windows_only(n_win: int, mode: str) -> None:
     """Claims A & B: deterministic pooling over 1, 2, 3, 6 real windows matches identically in Torch & NumPy."""
     torch = pytest.importorskip("torch")
-    from biocase_training.v290 import pool_window_logits_numpy, pool_window_logits_torch
+    from biocase_v290 import pool_window_logits_numpy, pool_window_logits_torch
 
     rng = np.random.default_rng(100 + n_win)
     win_logits = rng.standard_normal((n_win, 3)).astype(np.float32)
@@ -65,7 +65,7 @@ def test_a_per_window_student_has_nonzero_head_grads_for_single_window() -> None
     """Claim A: v2.9.0 per-window 3-way sigmoid head receives nonzero gradient even for 1-window bags."""
     torch = pytest.importorskip("torch")
     import torch.nn as nn
-    from biocase_training.v290 import build_v290_student
+    from biocase_v290 import build_v290_student
 
     enc = nn.Sequential(nn.Conv2d(3, 8, 3, padding=1), nn.ReLU(), nn.AdaptiveAvgPool2d((1, 1)), nn.Flatten())
     m = build_v290_student(enc, emb_dim=8, pooling_mode="mean", dropout=0.0)
@@ -81,7 +81,7 @@ def test_c_ema_tracks_parameters_without_scored_fold_selection() -> None:
     """Claim C: ModelEMA smoothly averages parameters without using validation metrics."""
     torch = pytest.importorskip("torch")
     import torch.nn as nn
-    from biocase_training.v290 import ModelEMA
+    from biocase_v290 import ModelEMA
 
     lin = nn.Linear(4, 3)
     with torch.no_grad():
@@ -100,7 +100,7 @@ def test_d_genuine_qat_quantizes_weights_activations_biases_and_folds_bn() -> No
     """Claim D: v2.9.0 QAT simulates weights, activations, and biases with BN folding & persistent range buffers."""
     torch = pytest.importorskip("torch")
     import torch.nn as nn
-    from biocase_training.v290 import FakeQuantConv2dBN, FakeQuantLinear
+    from biocase_v290 import FakeQuantConv2dBN, FakeQuantLinear
 
     torch.manual_seed(0)
     conv = nn.Conv2d(3, 8, 3, padding=1, bias=False)
@@ -136,7 +136,7 @@ def test_d_genuine_qat_quantizes_weights_activations_biases_and_folds_bn() -> No
 def test_e_mixup_per_species_label_and_kd_mask_rules() -> None:
     """Claim E: MixUp label truth table (pos if either known pos; neg iff both known neg; else unknown) + KD mask."""
     torch = pytest.importorskip("torch")
-    from biocase_training.v290 import compute_kd_loss_v290, mixup_batch_v290
+    from biocase_v290 import compute_kd_loss_v290, mixup_batch_v290
 
     x = torch.zeros(2, 3, 4, 4)
     # Row 0: Q=pos, W=neg, B=unknown
@@ -180,7 +180,7 @@ def test_e_mixup_per_species_label_and_kd_mask_rules() -> None:
 
 def test_g_stratified_calibration_covers_multiple_window_positions_and_excludes_held_out() -> None:
     """Claim G: calibration spans species, multiple window positions, and ESC-50 train bg; excludes held-out fold."""
-    from biocase_training.v290 import select_stratified_calibration_windows
+    from biocase_v290 import select_stratified_calibration_windows
 
     rng = np.random.default_rng(7)
     records = []
@@ -227,7 +227,7 @@ def test_i_seed_everything_makes_model_init_reproducible() -> None:
     """Claim I: seeding before model construction reproduces identical initial weights."""
     torch = pytest.importorskip("torch")
     import torch.nn as nn
-    from biocase_training.v290 import seed_everything_v290
+    from biocase_v290 import seed_everything_v290
 
     seed_everything_v290(202604)
     m1 = nn.Linear(8, 3)
@@ -239,7 +239,7 @@ def test_i_seed_everything_makes_model_init_reproducible() -> None:
 
 def test_j_true_elementwise_lsb_stats_and_failing_1lsb_gate() -> None:
     """Claim J: elementwise mean LSB != mean of per-window maxima; gate explicitly FAILS when max > 1."""
-    from biocase_training.v290 import compute_lsb_parity_stats, evaluate_parity_gate
+    from biocase_v290 import compute_lsb_parity_stats, evaluate_parity_gate
 
     # 10 elements per window; only 1 element differs by 40 LSB
     tfl = [np.zeros(10, dtype=np.int8), np.zeros(10, dtype=np.int8)]
