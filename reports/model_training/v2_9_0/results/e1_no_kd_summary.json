@@ -1,0 +1,1275 @@
+{
+  "mode": "e1_no_kd",
+  "pooling": "mean",
+  "teacher_leak_label": "none",
+  "headline_eligible": true,
+  "allow_kd_on_unknown_hard_labels": false,
+  "locked_test_used": false,
+  "hardware_owner_approved": false,
+  "elapsed_seconds": 3346.6,
+  "seed_results": {
+    "s202604": {
+      "fp32_metrics": {
+        "within_xc_macro_ap": 0.91194,
+        "within_xc_macro_f1_nested": 0.79536,
+        "within_xc_macro_roc_auc": 0.97101,
+        "thresholds_xc_oof": {
+          "red_billed_quelea": 0.595,
+          "village_weaver": 0.58,
+          "common_bulbul": 0.63
+        },
+        "per_species": {
+          "red_billed_quelea": {
+            "n_eval": 589,
+            "n_pos": 41,
+            "ap": 0.84181,
+            "roc_auc": 0.96502,
+            "f1_nested_oof": 0.64,
+            "precision_nested_oof": 0.70588,
+            "recall_nested_oof": 0.58537,
+            "brier": 0.06929,
+            "nested_fold_thresholds": {
+              "0": 0.605,
+              "1": 0.595,
+              "2": 0.595,
+              "3": 0.745,
+              "4": 0.4825
+            },
+            "deployment_threshold_xc_oof": 0.595
+          },
+          "village_weaver": {
+            "n_eval": 694,
+            "n_pos": 146,
+            "ap": 0.9211,
+            "roc_auc": 0.96565,
+            "f1_nested_oof": 0.85315,
+            "precision_nested_oof": 0.87143,
+            "recall_nested_oof": 0.83562,
+            "brier": 0.12189,
+            "nested_fold_thresholds": {
+              "0": 0.58,
+              "1": 0.58,
+              "2": 0.645,
+              "3": 0.58,
+              "4": 0.635
+            },
+            "deployment_threshold_xc_oof": 0.58
+          },
+          "common_bulbul": {
+            "n_eval": 823,
+            "n_pos": 275,
+            "ap": 0.97292,
+            "roc_auc": 0.98237,
+            "f1_nested_oof": 0.89292,
+            "precision_nested_oof": 0.8913,
+            "recall_nested_oof": 0.89455,
+            "brier": 0.13145,
+            "nested_fold_thresholds": {
+              "0": 0.58,
+              "1": 0.63,
+              "2": 0.63,
+              "3": 0.575,
+              "4": 0.64
+            },
+            "deployment_threshold_xc_oof": 0.63
+          }
+        }
+      },
+      "int8_metrics": {
+        "within_xc_macro_ap": 0.8515,
+        "within_xc_macro_f1_nested": 0.75116,
+        "within_xc_macro_roc_auc": 0.94248,
+        "thresholds_xc_oof": {
+          "red_billed_quelea": 0.43,
+          "village_weaver": 0.47,
+          "common_bulbul": 0.51
+        },
+        "per_species": {
+          "red_billed_quelea": {
+            "n_eval": 589,
+            "n_pos": 41,
+            "ap": 0.68177,
+            "roc_auc": 0.89461,
+            "f1_nested_oof": 0.6087,
+            "precision_nested_oof": 0.75,
+            "recall_nested_oof": 0.5122,
+            "brier": 0.06895,
+            "nested_fold_thresholds": {
+              "0": 0.43,
+              "1": 0.43,
+              "2": 0.435,
+              "3": 0.485,
+              "4": 0.41
+            },
+            "deployment_threshold_xc_oof": 0.43
+          },
+          "village_weaver": {
+            "n_eval": 694,
+            "n_pos": 146,
+            "ap": 0.90061,
+            "roc_auc": 0.95505,
+            "f1_nested_oof": 0.76978,
+            "precision_nested_oof": 0.81061,
+            "recall_nested_oof": 0.73288,
+            "brier": 0.11537,
+            "nested_fold_thresholds": {
+              "0": 0.47,
+              "1": 0.47,
+              "2": 0.515,
+              "3": 0.475,
+              "4": 0.425
+            },
+            "deployment_threshold_xc_oof": 0.47
+          },
+          "common_bulbul": {
+            "n_eval": 823,
+            "n_pos": 275,
+            "ap": 0.97212,
+            "roc_auc": 0.97777,
+            "f1_nested_oof": 0.875,
+            "precision_nested_oof": 0.91304,
+            "recall_nested_oof": 0.84,
+            "brier": 0.128,
+            "nested_fold_thresholds": {
+              "0": 0.51,
+              "1": 0.555,
+              "2": 0.51,
+              "3": 0.515,
+              "4": 0.62
+            },
+            "deployment_threshold_xc_oof": 0.51
+          }
+        }
+      },
+      "fold_audits": {
+        "f0": {
+          "cal_windows": 240,
+          "tflite_audit": {
+            "file": "model_f0_int8.tflite",
+            "bytes": 4745944,
+            "sha256": "b55c2f89ca5eaf3cea35515c12eb5247293a16f4a02f8bd8fcd4d9acf8353884",
+            "operators": [
+              "ADD",
+              "CONV_2D",
+              "DEPTHWISE_CONV_2D",
+              "FULLY_CONNECTED",
+              "HARD_SWISH",
+              "MEAN",
+              "MUL",
+              "PAD"
+            ],
+            "num_operators": 8,
+            "tensor_dtype_counts": {
+              "int8": 192,
+              "int32": 94
+            },
+            "float_tensor_count": 0,
+            "inputs": [
+              {
+                "name": "serving_default_spec_nchw:0",
+                "shape": [
+                  1,
+                  128,
+                  301,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.0755687803030014,
+                "zero_point": -15
+              }
+            ],
+            "outputs": [
+              {
+                "name": "PartitionedCall:0",
+                "shape": [
+                  1,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.032997578382492065,
+                "zero_point": -65
+              }
+            ],
+            "onnx2tf_backend": "tf_converter",
+            "saved_model_input_shape": [
+              1,
+              128,
+              301,
+              3
+            ]
+          }
+        },
+        "f1": {
+          "cal_windows": 240,
+          "tflite_audit": {
+            "file": "model_f1_int8.tflite",
+            "bytes": 4745944,
+            "sha256": "286b5a239d50b488d96fe26c5260a16d335086f0c5cf155d41b63cab9ae0ba7b",
+            "operators": [
+              "ADD",
+              "CONV_2D",
+              "DEPTHWISE_CONV_2D",
+              "FULLY_CONNECTED",
+              "HARD_SWISH",
+              "MEAN",
+              "MUL",
+              "PAD"
+            ],
+            "num_operators": 8,
+            "tensor_dtype_counts": {
+              "int8": 192,
+              "int32": 94
+            },
+            "float_tensor_count": 0,
+            "inputs": [
+              {
+                "name": "serving_default_spec_nchw:0",
+                "shape": [
+                  1,
+                  128,
+                  301,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.06267901510000229,
+                "zero_point": 4
+              }
+            ],
+            "outputs": [
+              {
+                "name": "PartitionedCall:0",
+                "shape": [
+                  1,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.03532237559556961,
+                "zero_point": -67
+              }
+            ],
+            "onnx2tf_backend": "tf_converter",
+            "saved_model_input_shape": [
+              1,
+              128,
+              301,
+              3
+            ]
+          }
+        },
+        "f2": {
+          "cal_windows": 240,
+          "tflite_audit": {
+            "file": "model_f2_int8.tflite",
+            "bytes": 4745944,
+            "sha256": "6bd8af48ea47ecacb658625cd94de8605265861ccb397f0344e83995c8b806f6",
+            "operators": [
+              "ADD",
+              "CONV_2D",
+              "DEPTHWISE_CONV_2D",
+              "FULLY_CONNECTED",
+              "HARD_SWISH",
+              "MEAN",
+              "MUL",
+              "PAD"
+            ],
+            "num_operators": 8,
+            "tensor_dtype_counts": {
+              "int8": 192,
+              "int32": 94
+            },
+            "float_tensor_count": 0,
+            "inputs": [
+              {
+                "name": "serving_default_spec_nchw:0",
+                "shape": [
+                  1,
+                  128,
+                  301,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.07084572315216064,
+                "zero_point": -33
+              }
+            ],
+            "outputs": [
+              {
+                "name": "PartitionedCall:0",
+                "shape": [
+                  1,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.03964243084192276,
+                "zero_point": -79
+              }
+            ],
+            "onnx2tf_backend": "tf_converter",
+            "saved_model_input_shape": [
+              1,
+              128,
+              301,
+              3
+            ]
+          }
+        },
+        "f3": {
+          "cal_windows": 240,
+          "tflite_audit": {
+            "file": "model_f3_int8.tflite",
+            "bytes": 4745944,
+            "sha256": "87df1ff537c74d94a1073ff984dfabdfcc38fc821bf34d28e47be81a285f12f0",
+            "operators": [
+              "ADD",
+              "CONV_2D",
+              "DEPTHWISE_CONV_2D",
+              "FULLY_CONNECTED",
+              "HARD_SWISH",
+              "MEAN",
+              "MUL",
+              "PAD"
+            ],
+            "num_operators": 8,
+            "tensor_dtype_counts": {
+              "int8": 192,
+              "int32": 94
+            },
+            "float_tensor_count": 0,
+            "inputs": [
+              {
+                "name": "serving_default_spec_nchw:0",
+                "shape": [
+                  1,
+                  128,
+                  301,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.0584920309484005,
+                "zero_point": 3
+              }
+            ],
+            "outputs": [
+              {
+                "name": "PartitionedCall:0",
+                "shape": [
+                  1,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.033034373074769974,
+                "zero_point": -59
+              }
+            ],
+            "onnx2tf_backend": "tf_converter",
+            "saved_model_input_shape": [
+              1,
+              128,
+              301,
+              3
+            ]
+          }
+        },
+        "f4": {
+          "cal_windows": 240,
+          "tflite_audit": {
+            "file": "model_f4_int8.tflite",
+            "bytes": 4745944,
+            "sha256": "9204bb899cd4a00f2c21d988ef8c7903c44172c4f5fc37f7b256a4b37f712fdc",
+            "operators": [
+              "ADD",
+              "CONV_2D",
+              "DEPTHWISE_CONV_2D",
+              "FULLY_CONNECTED",
+              "HARD_SWISH",
+              "MEAN",
+              "MUL",
+              "PAD"
+            ],
+            "num_operators": 8,
+            "tensor_dtype_counts": {
+              "int8": 192,
+              "int32": 94
+            },
+            "float_tensor_count": 0,
+            "inputs": [
+              {
+                "name": "serving_default_spec_nchw:0",
+                "shape": [
+                  1,
+                  128,
+                  301,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.058588989078998566,
+                "zero_point": -9
+              }
+            ],
+            "outputs": [
+              {
+                "name": "PartitionedCall:0",
+                "shape": [
+                  1,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.03350217640399933,
+                "zero_point": -61
+              }
+            ],
+            "onnx2tf_backend": "tf_converter",
+            "saved_model_input_shape": [
+              1,
+              128,
+              301,
+              3
+            ]
+          }
+        }
+      }
+    },
+    "s202605": {
+      "fp32_metrics": {
+        "within_xc_macro_ap": 0.92618,
+        "within_xc_macro_f1_nested": 0.82293,
+        "within_xc_macro_roc_auc": 0.97388,
+        "thresholds_xc_oof": {
+          "red_billed_quelea": 0.5,
+          "village_weaver": 0.5775,
+          "common_bulbul": 0.63
+        },
+        "per_species": {
+          "red_billed_quelea": {
+            "n_eval": 589,
+            "n_pos": 41,
+            "ap": 0.88209,
+            "roc_auc": 0.97396,
+            "f1_nested_oof": 0.72289,
+            "precision_nested_oof": 0.71429,
+            "recall_nested_oof": 0.73171,
+            "brier": 0.06585,
+            "nested_fold_thresholds": {
+              "0": 0.5,
+              "1": 0.5,
+              "2": 0.4625,
+              "3": 0.7,
+              "4": 0.4625
+            },
+            "deployment_threshold_xc_oof": 0.5
+          },
+          "village_weaver": {
+            "n_eval": 694,
+            "n_pos": 146,
+            "ap": 0.91858,
+            "roc_auc": 0.96068,
+            "f1_nested_oof": 0.83849,
+            "precision_nested_oof": 0.84138,
+            "recall_nested_oof": 0.83562,
+            "brier": 0.11757,
+            "nested_fold_thresholds": {
+              "0": 0.565,
+              "1": 0.55,
+              "2": 0.5775,
+              "3": 0.5775,
+              "4": 0.5825
+            },
+            "deployment_threshold_xc_oof": 0.5775
+          },
+          "common_bulbul": {
+            "n_eval": 823,
+            "n_pos": 275,
+            "ap": 0.97787,
+            "roc_auc": 0.987,
+            "f1_nested_oof": 0.90741,
+            "precision_nested_oof": 0.92453,
+            "recall_nested_oof": 0.89091,
+            "brier": 0.12652,
+            "nested_fold_thresholds": {
+              "0": 0.61,
+              "1": 0.61,
+              "2": 0.63,
+              "3": 0.5975,
+              "4": 0.65
+            },
+            "deployment_threshold_xc_oof": 0.63
+          }
+        }
+      },
+      "int8_metrics": {
+        "within_xc_macro_ap": 0.81681,
+        "within_xc_macro_f1_nested": 0.66889,
+        "within_xc_macro_roc_auc": 0.9227,
+        "thresholds_xc_oof": {
+          "red_billed_quelea": 0.44,
+          "village_weaver": 0.445,
+          "common_bulbul": 0.49
+        },
+        "per_species": {
+          "red_billed_quelea": {
+            "n_eval": 589,
+            "n_pos": 41,
+            "ap": 0.69177,
+            "roc_auc": 0.89935,
+            "f1_nested_oof": 0.5122,
+            "precision_nested_oof": 0.5122,
+            "recall_nested_oof": 0.5122,
+            "brier": 0.06646,
+            "nested_fold_thresholds": {
+              "0": 0.32,
+              "1": 0.44,
+              "2": 0.44,
+              "3": 0.44,
+              "4": 0.32
+            },
+            "deployment_threshold_xc_oof": 0.44
+          },
+          "village_weaver": {
+            "n_eval": 694,
+            "n_pos": 146,
+            "ap": 0.80138,
+            "roc_auc": 0.89929,
+            "f1_nested_oof": 0.63158,
+            "precision_nested_oof": 0.64748,
+            "recall_nested_oof": 0.61644,
+            "brier": 0.11907,
+            "nested_fold_thresholds": {
+              "0": 0.36,
+              "1": 0.36,
+              "2": 0.445,
+              "3": 0.445,
+              "4": 0.445
+            },
+            "deployment_threshold_xc_oof": 0.445
+          },
+          "common_bulbul": {
+            "n_eval": 823,
+            "n_pos": 275,
+            "ap": 0.95727,
+            "roc_auc": 0.96948,
+            "f1_nested_oof": 0.86289,
+            "precision_nested_oof": 0.86765,
+            "recall_nested_oof": 0.85818,
+            "brier": 0.13684,
+            "nested_fold_thresholds": {
+              "0": 0.47,
+              "1": 0.495,
+              "2": 0.545,
+              "3": 0.55,
+              "4": 0.55
+            },
+            "deployment_threshold_xc_oof": 0.49
+          }
+        }
+      },
+      "fold_audits": {
+        "f0": {
+          "cal_windows": 240,
+          "tflite_audit": {
+            "file": "model_f0_int8.tflite",
+            "bytes": 4745944,
+            "sha256": "6efa255b65dd4735912b3117558e521c2f7b40cf3a63b26ababfe61b85de9f18",
+            "operators": [
+              "ADD",
+              "CONV_2D",
+              "DEPTHWISE_CONV_2D",
+              "FULLY_CONNECTED",
+              "HARD_SWISH",
+              "MEAN",
+              "MUL",
+              "PAD"
+            ],
+            "num_operators": 8,
+            "tensor_dtype_counts": {
+              "int8": 192,
+              "int32": 94
+            },
+            "float_tensor_count": 0,
+            "inputs": [
+              {
+                "name": "serving_default_spec_nchw:0",
+                "shape": [
+                  1,
+                  128,
+                  301,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.05507548898458481,
+                "zero_point": 5
+              }
+            ],
+            "outputs": [
+              {
+                "name": "PartitionedCall:0",
+                "shape": [
+                  1,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.035199183970689774,
+                "zero_point": -72
+              }
+            ],
+            "onnx2tf_backend": "tf_converter",
+            "saved_model_input_shape": [
+              1,
+              128,
+              301,
+              3
+            ]
+          }
+        },
+        "f1": {
+          "cal_windows": 240,
+          "tflite_audit": {
+            "file": "model_f1_int8.tflite",
+            "bytes": 4745944,
+            "sha256": "9de13a92f2395053c1ba050a76dff211f2d011597c4514268569ad00bb7a3305",
+            "operators": [
+              "ADD",
+              "CONV_2D",
+              "DEPTHWISE_CONV_2D",
+              "FULLY_CONNECTED",
+              "HARD_SWISH",
+              "MEAN",
+              "MUL",
+              "PAD"
+            ],
+            "num_operators": 8,
+            "tensor_dtype_counts": {
+              "int8": 192,
+              "int32": 94
+            },
+            "float_tensor_count": 0,
+            "inputs": [
+              {
+                "name": "serving_default_spec_nchw:0",
+                "shape": [
+                  1,
+                  128,
+                  301,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.05940090864896774,
+                "zero_point": -1
+              }
+            ],
+            "outputs": [
+              {
+                "name": "PartitionedCall:0",
+                "shape": [
+                  1,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.037174779921770096,
+                "zero_point": -72
+              }
+            ],
+            "onnx2tf_backend": "tf_converter",
+            "saved_model_input_shape": [
+              1,
+              128,
+              301,
+              3
+            ]
+          }
+        },
+        "f2": {
+          "cal_windows": 240,
+          "tflite_audit": {
+            "file": "model_f2_int8.tflite",
+            "bytes": 4745944,
+            "sha256": "8dac5bf0f4ee02d7aa60a307d8e74a73a3084428c74604fda2b91b576ad4d6cc",
+            "operators": [
+              "ADD",
+              "CONV_2D",
+              "DEPTHWISE_CONV_2D",
+              "FULLY_CONNECTED",
+              "HARD_SWISH",
+              "MEAN",
+              "MUL",
+              "PAD"
+            ],
+            "num_operators": 8,
+            "tensor_dtype_counts": {
+              "int8": 192,
+              "int32": 94
+            },
+            "float_tensor_count": 0,
+            "inputs": [
+              {
+                "name": "serving_default_spec_nchw:0",
+                "shape": [
+                  1,
+                  128,
+                  301,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.07479990273714066,
+                "zero_point": 10
+              }
+            ],
+            "outputs": [
+              {
+                "name": "PartitionedCall:0",
+                "shape": [
+                  1,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.03532889112830162,
+                "zero_point": -70
+              }
+            ],
+            "onnx2tf_backend": "tf_converter",
+            "saved_model_input_shape": [
+              1,
+              128,
+              301,
+              3
+            ]
+          }
+        },
+        "f3": {
+          "cal_windows": 240,
+          "tflite_audit": {
+            "file": "model_f3_int8.tflite",
+            "bytes": 4745944,
+            "sha256": "3fd611d9275b21d927a4fee611fa63d506234b7161b704d645be21af90476abf",
+            "operators": [
+              "ADD",
+              "CONV_2D",
+              "DEPTHWISE_CONV_2D",
+              "FULLY_CONNECTED",
+              "HARD_SWISH",
+              "MEAN",
+              "MUL",
+              "PAD"
+            ],
+            "num_operators": 8,
+            "tensor_dtype_counts": {
+              "int8": 192,
+              "int32": 94
+            },
+            "float_tensor_count": 0,
+            "inputs": [
+              {
+                "name": "serving_default_spec_nchw:0",
+                "shape": [
+                  1,
+                  128,
+                  301,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.09002446383237839,
+                "zero_point": -40
+              }
+            ],
+            "outputs": [
+              {
+                "name": "PartitionedCall:0",
+                "shape": [
+                  1,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.0369693897664547,
+                "zero_point": -67
+              }
+            ],
+            "onnx2tf_backend": "tf_converter",
+            "saved_model_input_shape": [
+              1,
+              128,
+              301,
+              3
+            ]
+          }
+        },
+        "f4": {
+          "cal_windows": 240,
+          "tflite_audit": {
+            "file": "model_f4_int8.tflite",
+            "bytes": 4745944,
+            "sha256": "7d6342dafe01e270a416d4c7ec164c32a2c661e7871680834d45b78cc9e54afe",
+            "operators": [
+              "ADD",
+              "CONV_2D",
+              "DEPTHWISE_CONV_2D",
+              "FULLY_CONNECTED",
+              "HARD_SWISH",
+              "MEAN",
+              "MUL",
+              "PAD"
+            ],
+            "num_operators": 8,
+            "tensor_dtype_counts": {
+              "int8": 192,
+              "int32": 94
+            },
+            "float_tensor_count": 0,
+            "inputs": [
+              {
+                "name": "serving_default_spec_nchw:0",
+                "shape": [
+                  1,
+                  128,
+                  301,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.062466878443956375,
+                "zero_point": -5
+              }
+            ],
+            "outputs": [
+              {
+                "name": "PartitionedCall:0",
+                "shape": [
+                  1,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.03796997293829918,
+                "zero_point": -71
+              }
+            ],
+            "onnx2tf_backend": "tf_converter",
+            "saved_model_input_shape": [
+              1,
+              128,
+              301,
+              3
+            ]
+          }
+        }
+      }
+    },
+    "s202606": {
+      "fp32_metrics": {
+        "within_xc_macro_ap": 0.92534,
+        "within_xc_macro_f1_nested": 0.84684,
+        "within_xc_macro_roc_auc": 0.97667,
+        "thresholds_xc_oof": {
+          "red_billed_quelea": 0.57,
+          "village_weaver": 0.595,
+          "common_bulbul": 0.645
+        },
+        "per_species": {
+          "red_billed_quelea": {
+            "n_eval": 589,
+            "n_pos": 41,
+            "ap": 0.87728,
+            "roc_auc": 0.97939,
+            "f1_nested_oof": 0.79012,
+            "precision_nested_oof": 0.8,
+            "recall_nested_oof": 0.78049,
+            "brier": 0.07011,
+            "nested_fold_thresholds": {
+              "0": 0.525,
+              "1": 0.57,
+              "2": 0.57,
+              "3": 0.57,
+              "4": 0.525
+            },
+            "deployment_threshold_xc_oof": 0.57
+          },
+          "village_weaver": {
+            "n_eval": 694,
+            "n_pos": 146,
+            "ap": 0.92309,
+            "roc_auc": 0.96637,
+            "f1_nested_oof": 0.83099,
+            "precision_nested_oof": 0.85507,
+            "recall_nested_oof": 0.80822,
+            "brier": 0.12499,
+            "nested_fold_thresholds": {
+              "0": 0.605,
+              "1": 0.5675,
+              "2": 0.595,
+              "3": 0.63,
+              "4": 0.5675
+            },
+            "deployment_threshold_xc_oof": 0.595
+          },
+          "common_bulbul": {
+            "n_eval": 823,
+            "n_pos": 275,
+            "ap": 0.97566,
+            "roc_auc": 0.98426,
+            "f1_nested_oof": 0.91941,
+            "precision_nested_oof": 0.9262,
+            "recall_nested_oof": 0.91273,
+            "brier": 0.12921,
+            "nested_fold_thresholds": {
+              "0": 0.645,
+              "1": 0.645,
+              "2": 0.625,
+              "3": 0.625,
+              "4": 0.645
+            },
+            "deployment_threshold_xc_oof": 0.645
+          }
+        }
+      },
+      "int8_metrics": {
+        "within_xc_macro_ap": 0.80952,
+        "within_xc_macro_f1_nested": 0.71058,
+        "within_xc_macro_roc_auc": 0.92667,
+        "thresholds_xc_oof": {
+          "red_billed_quelea": 0.3775,
+          "village_weaver": 0.435,
+          "common_bulbul": 0.535
+        },
+        "per_species": {
+          "red_billed_quelea": {
+            "n_eval": 589,
+            "n_pos": 41,
+            "ap": 0.62224,
+            "roc_auc": 0.88659,
+            "f1_nested_oof": 0.54286,
+            "precision_nested_oof": 0.65517,
+            "recall_nested_oof": 0.46341,
+            "brier": 0.07161,
+            "nested_fold_thresholds": {
+              "0": 0.3925,
+              "1": 0.4525,
+              "2": 0.3775,
+              "3": 0.4525,
+              "4": 0.3775
+            },
+            "deployment_threshold_xc_oof": 0.3775
+          },
+          "village_weaver": {
+            "n_eval": 694,
+            "n_pos": 146,
+            "ap": 0.85806,
+            "roc_auc": 0.92794,
+            "f1_nested_oof": 0.75333,
+            "precision_nested_oof": 0.73377,
+            "recall_nested_oof": 0.77397,
+            "brier": 0.12073,
+            "nested_fold_thresholds": {
+              "0": 0.435,
+              "1": 0.435,
+              "2": 0.43,
+              "3": 0.4475,
+              "4": 0.4
+            },
+            "deployment_threshold_xc_oof": 0.435
+          },
+          "common_bulbul": {
+            "n_eval": 823,
+            "n_pos": 275,
+            "ap": 0.94826,
+            "roc_auc": 0.96548,
+            "f1_nested_oof": 0.83554,
+            "precision_nested_oof": 0.87008,
+            "recall_nested_oof": 0.80364,
+            "brier": 0.14018,
+            "nested_fold_thresholds": {
+              "0": 0.515,
+              "1": 0.535,
+              "2": 0.535,
+              "3": 0.6,
+              "4": 0.53
+            },
+            "deployment_threshold_xc_oof": 0.535
+          }
+        }
+      },
+      "fold_audits": {
+        "f0": {
+          "cal_windows": 240,
+          "tflite_audit": {
+            "file": "model_f0_int8.tflite",
+            "bytes": 4745944,
+            "sha256": "5983e8d0ba1db48be353dd8aac2dd6e659ce376419f28b437c106a75ab0d468c",
+            "operators": [
+              "ADD",
+              "CONV_2D",
+              "DEPTHWISE_CONV_2D",
+              "FULLY_CONNECTED",
+              "HARD_SWISH",
+              "MEAN",
+              "MUL",
+              "PAD"
+            ],
+            "num_operators": 8,
+            "tensor_dtype_counts": {
+              "int8": 192,
+              "int32": 94
+            },
+            "float_tensor_count": 0,
+            "inputs": [
+              {
+                "name": "serving_default_spec_nchw:0",
+                "shape": [
+                  1,
+                  128,
+                  301,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.06091504544019699,
+                "zero_point": 2
+              }
+            ],
+            "outputs": [
+              {
+                "name": "PartitionedCall:0",
+                "shape": [
+                  1,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.03893179073929787,
+                "zero_point": -67
+              }
+            ],
+            "onnx2tf_backend": "tf_converter",
+            "saved_model_input_shape": [
+              1,
+              128,
+              301,
+              3
+            ]
+          }
+        },
+        "f1": {
+          "cal_windows": 240,
+          "tflite_audit": {
+            "file": "model_f1_int8.tflite",
+            "bytes": 4745944,
+            "sha256": "596db94abbdd4412a8814b01067c57ec2fae9071c8afc3f35903c105a332ab86",
+            "operators": [
+              "ADD",
+              "CONV_2D",
+              "DEPTHWISE_CONV_2D",
+              "FULLY_CONNECTED",
+              "HARD_SWISH",
+              "MEAN",
+              "MUL",
+              "PAD"
+            ],
+            "num_operators": 8,
+            "tensor_dtype_counts": {
+              "int8": 192,
+              "int32": 94
+            },
+            "float_tensor_count": 0,
+            "inputs": [
+              {
+                "name": "serving_default_spec_nchw:0",
+                "shape": [
+                  1,
+                  128,
+                  301,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.05923280864953995,
+                "zero_point": -2
+              }
+            ],
+            "outputs": [
+              {
+                "name": "PartitionedCall:0",
+                "shape": [
+                  1,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.03795802593231201,
+                "zero_point": -70
+              }
+            ],
+            "onnx2tf_backend": "tf_converter",
+            "saved_model_input_shape": [
+              1,
+              128,
+              301,
+              3
+            ]
+          }
+        },
+        "f2": {
+          "cal_windows": 240,
+          "tflite_audit": {
+            "file": "model_f2_int8.tflite",
+            "bytes": 4745944,
+            "sha256": "b49d0919ffc457615f6d892bd5e558798619b807927732cc02981756d45e8237",
+            "operators": [
+              "ADD",
+              "CONV_2D",
+              "DEPTHWISE_CONV_2D",
+              "FULLY_CONNECTED",
+              "HARD_SWISH",
+              "MEAN",
+              "MUL",
+              "PAD"
+            ],
+            "num_operators": 8,
+            "tensor_dtype_counts": {
+              "int8": 192,
+              "int32": 94
+            },
+            "float_tensor_count": 0,
+            "inputs": [
+              {
+                "name": "serving_default_spec_nchw:0",
+                "shape": [
+                  1,
+                  128,
+                  301,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.09002446383237839,
+                "zero_point": -40
+              }
+            ],
+            "outputs": [
+              {
+                "name": "PartitionedCall:0",
+                "shape": [
+                  1,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.037449877709150314,
+                "zero_point": -71
+              }
+            ],
+            "onnx2tf_backend": "tf_converter",
+            "saved_model_input_shape": [
+              1,
+              128,
+              301,
+              3
+            ]
+          }
+        },
+        "f3": {
+          "cal_windows": 240,
+          "tflite_audit": {
+            "file": "model_f3_int8.tflite",
+            "bytes": 4745944,
+            "sha256": "0050d70952636d7c2202366564a7f474ac92399c78ce2a3885407f83cdfce922",
+            "operators": [
+              "ADD",
+              "CONV_2D",
+              "DEPTHWISE_CONV_2D",
+              "FULLY_CONNECTED",
+              "HARD_SWISH",
+              "MEAN",
+              "MUL",
+              "PAD"
+            ],
+            "num_operators": 8,
+            "tensor_dtype_counts": {
+              "int8": 192,
+              "int32": 94
+            },
+            "float_tensor_count": 0,
+            "inputs": [
+              {
+                "name": "serving_default_spec_nchw:0",
+                "shape": [
+                  1,
+                  128,
+                  301,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.06532183289527893,
+                "zero_point": 3
+              }
+            ],
+            "outputs": [
+              {
+                "name": "PartitionedCall:0",
+                "shape": [
+                  1,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.033435262739658356,
+                "zero_point": -57
+              }
+            ],
+            "onnx2tf_backend": "tf_converter",
+            "saved_model_input_shape": [
+              1,
+              128,
+              301,
+              3
+            ]
+          }
+        },
+        "f4": {
+          "cal_windows": 240,
+          "tflite_audit": {
+            "file": "model_f4_int8.tflite",
+            "bytes": 4745944,
+            "sha256": "81b1ab2f8ba1241027829d16edb5e02c40e34d43a2676ce4e23363c1ce477d1c",
+            "operators": [
+              "ADD",
+              "CONV_2D",
+              "DEPTHWISE_CONV_2D",
+              "FULLY_CONNECTED",
+              "HARD_SWISH",
+              "MEAN",
+              "MUL",
+              "PAD"
+            ],
+            "num_operators": 8,
+            "tensor_dtype_counts": {
+              "int8": 192,
+              "int32": 94
+            },
+            "float_tensor_count": 0,
+            "inputs": [
+              {
+                "name": "serving_default_spec_nchw:0",
+                "shape": [
+                  1,
+                  128,
+                  301,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.058039795607328415,
+                "zero_point": -6
+              }
+            ],
+            "outputs": [
+              {
+                "name": "PartitionedCall:0",
+                "shape": [
+                  1,
+                  3
+                ],
+                "dtype": "int8",
+                "scale": 0.03965647891163826,
+                "zero_point": -66
+              }
+            ],
+            "onnx2tf_backend": "tf_converter",
+            "saved_model_input_shape": [
+              1,
+              128,
+              301,
+              3
+            ]
+          }
+        }
+      }
+    }
+  }
+}
