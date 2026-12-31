@@ -3,10 +3,10 @@
 
 metadata:
   version: "2.9.0"
-  owner_approved: false
-  approved_by: null
-  approval_date: null
-  status: "DRAFT_PENDING_OWNER_APPROVAL"
+  owner_approved: true
+  approved_by: "Estifanos Kebede"
+  approval_date: "2026-12-31"
+  status: "APPROVED_BY_OWNER"
   baseline_main_commit: "e01375e2fdae79bf975f990d1d0692c08c604b30"
 
 hard_rules:
