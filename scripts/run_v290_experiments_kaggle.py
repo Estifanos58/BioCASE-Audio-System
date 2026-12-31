@@ -166,7 +166,7 @@ def _train_fixed_epoch_ema_fold(
 
             if len(xs) >= 2 and rng.random() < mixup_prob:
                 lam = float(rng.beta(0.4, 0.4))
-                perm = torch.randperm(xt.size(0), device=device)
+                perm = torch.from_numpy(rng.permutation(xt.size(0))).to(device=device, dtype=torch.long)
                 xt, yt, mt, t_probs = mixup_batch_v290(xt, yt, mt, tlwt, perm, lam, kd_temp=kd_temp)
 
             opt.zero_grad(set_to_none=True)
