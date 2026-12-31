@@ -16,13 +16,26 @@ if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
 
+def _load_biocasenet_keras() -> Any:
+    """Import biocasenet_keras.py directly without triggering biocase_v290/__init__ (pandas)."""
+    import importlib.util
+
+    mod_path = REPO_ROOT / "src" / "biocase_v290" / "biocasenet_keras.py"
+    spec = importlib.util.spec_from_file_location("biocasenet_keras_standalone", mod_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _verify_variant(validator: Path, name: str, stem_stride: tuple[int, int], td: Path) -> dict[str, Any]:
     import tensorflow as tf
-    from biocase_v290.biocasenet_keras import (
-        build_biocasenet_keras,
-        estimate_biocasenet_macs_and_params,
-        export_biocasenet_qat_to_int8_tflite,
-    )
+
+    bcn = _load_biocasenet_keras()
+    build_biocasenet_keras = bcn.build_biocasenet_keras
+    estimate_biocasenet_macs_and_params = bcn.estimate_biocasenet_macs_and_params
+    export_biocasenet_qat_to_int8_tflite = bcn.export_biocasenet_qat_to_int8_tflite
 
     tf.keras.utils.set_random_seed(20261231)
     rng = np.random.default_rng(20261231)
