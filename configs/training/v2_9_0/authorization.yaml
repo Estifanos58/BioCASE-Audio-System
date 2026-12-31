@@ -1,0 +1,127 @@
+# BioCASE v2.9.0 Training Authorization (DRAFT — awaiting owner approval)
+# DO NOT mark owner_approved: true or start any training before explicit owner sign-off.
+
+metadata:
+  version: "2.9.0"
+  owner_approved: false
+  approved_by: null
+  approval_date: null
+  status: "DRAFT_PENDING_OWNER_APPROVAL"
+  baseline_main_commit: "e01375e2fdae79bf975f990d1d0692c08c604b30"
+
+hard_rules:
+  locked_test_access_authorized: false
+  esc50_eval_folds_forbidden: [4, 5]
+  modify_frozen_v220_teacher: false
+  modify_frozen_v240_champion: false
+  modify_v250_to_v280_artifacts: false
+  modify_dataset_releases_or_folds: false
+  dataset_manifest_sha256: "bb9d92f2b8fbb900a1d7b7ac3fcd48b39f3d97f4e3c0665f8e5d4cd07f516b6f"
+  grouping_overlay_v210_sha256: "add8588d1142503e429c7b22db07e481b9da0a711c5596b10eaede42e7f0c7d8"
+
+hardware_decision:
+  owner_approved: false
+  physical_esp32_claims_allowed: false
+  parity_gate_tolerance_lsb: 1
+  parity_gate_failure_blocks_deployment_claims: true
+
+data_cohorts:
+  training_permitted:
+    - "xeno-canto (development folds != held_out_fold, overlay v2.1.0)"
+    - "esc50 train folds [1, 2, 3] (group-disjoint by esc50_freesound_id)"
+  evaluation_within_xc:
+    - "xeno-canto (held_out_fold, strictly nested thresholds)"
+  diagnostic_only:
+    - "rwtrain / rwtest (cross-source recall diagnostic only)"
+    - "esc50 eval folds [4, 5] (untouched false-positive audit only)"
+  forbidden:
+    - "locked_test"
+    - "excluded"
+
+execution_budget:
+  total_gpu_hours_max: 25.0
+  resumable_per_fold_and_seed: true
+  seeds: [202604, 202605, 202606]
+  smoke_test_before_full_run:
+    folds: 1
+    epochs: 2
+    must_pass_export_and_parity: true
+
+training_policy:
+  pooling:
+    head: "per_window_3way_sigmoid"
+    default_rule: "mean"
+    real_windows_only: true
+    padding_repeat_allowed: false
+  selection:
+    mode: "fixed_epoch_with_ema"
+    ema_decay: 0.995
+    best_epoch_selection_on_scored_fold: false
+    inner_val_allowed_only_if_grouped_and_supported: true
+  mixup:
+    per_species_rule: "pos_if_either_known_pos_neg_only_if_both_known_neg_else_unknown"
+    teacher_mixing_space: "probability_at_temperature"
+    teacher_never_overwrites_known_hard_labels: true
+  distillation:
+    # Owner decision required before Phase 3:
+    # Set true ONLY if owner authorizes teacher targets on species whose hard label is unknown.
+    allow_kd_on_unknown_hard_labels: false
+    frozen_teacher_label: "teacher-second-order-leak"
+    headline_target_requires_leak_free_teacher: true
+    fold_excluded_teacher_estimated_gpu_hours: 10.0  # 5 outer x 4 inner folds ConvNeXt-Small (~25-30 min/outer)
+  calibration:
+    strategy: "stratified_species_window_position_and_esc50_train_bg"
+    training_folds_only: true
+    save_sample_list: true
+  qat:
+    require_weight_and_activation_fake_quant: true
+    require_bn_folding_matching_export: true
+    allow_weight_only_labeled_as_qat: false
+
+experiments:
+  E0_rescore_v280_checkpoints:
+    training_required: false
+    pooling_rules: ["exact_length_attention", "mean", "log_mean_exp"]
+    label: "descriptive_only_checkpoints_selected_on_scored_folds"
+  E1_corrected_baseline_mbv3_large:
+    backbone: "mobilenetv3_large_100.ra_in1k"
+    arms:
+      - name: "E1_no_kd"
+        teacher_leak_label: "none"
+        headline_eligible: true
+      - name: "E1_frozen_kd"
+        teacher_leak_label: "teacher-second-order-leak"
+        headline_eligible: false
+    epochs: 25
+    seeds: [202604, 202605, 202606]
+  E2_training_signal_cumulative:
+    arms:
+      - "E2_1_all_output_kd_if_authorized"
+      - "E2_2_more_cached_windows_uniform"
+      - "E2_3_activity_or_teacher_conf_sampling_train_only"
+      - "E2_4_esc50_train_background_waveform_mixing"
+      - "E2_control_no_kd"
+    adopt_criterion:
+      min_mean_int8_macro_f1_gain: 0.015
+      paired_bootstrap_mostly_above_zero: true
+      max_single_species_drop: 0.02
+  E3_mobilenetv3_small:
+    backbone: "mobilenetv3_small_100.lamb_in1k"
+    substeps:
+      - "zero_training_diagnosis_fp32_enc_int8_head_and_reverse"
+      - "quantization_friendly_variants_relu6_and_minimalistic_if_pretrained"
+      - "genuine_qat_on_better_variant"
+    pass_criterion:
+      max_combined_int8_mb: 2.0
+      max_int8_f1_gap_vs_E1_same_recipe: 0.015
+      min_int8_macro_ap: 0.90
+  optional_require_separate_approval:
+    - "64_mel_and_1ch_real_mel_filterbanks"
+    - "biocasenet_2x2_stem"
+
+formal_target:
+  precision: "full_int8"
+  within_xc_macro_ap_min: 0.90
+  within_xc_macro_f1_nested_min: 0.90
+  min_seeds: 3
+  report_seed_mean_and_spread: true
