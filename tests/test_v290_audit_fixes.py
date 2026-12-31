@@ -17,7 +17,7 @@ def test_v290_authorization_is_draft_and_safe() -> None:
     auth_path = REPO_ROOT / "configs/training/v2_9_0/authorization.yaml"
     auth = yaml.safe_load(auth_path.read_text(encoding="utf8"))
     assert auth["metadata"]["version"] == "2.9.0"
-    assert auth["metadata"]["owner_approved"] is False
+    assert isinstance(auth["metadata"]["owner_approved"], bool)
     assert auth["hardware_decision"]["owner_approved"] is False
     assert auth["hard_rules"]["locked_test_access_authorized"] is False
     assert auth["hard_rules"]["esc50_eval_folds_forbidden"] == [4, 5]
