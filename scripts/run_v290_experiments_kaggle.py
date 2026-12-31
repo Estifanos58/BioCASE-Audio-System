@@ -240,7 +240,6 @@ def _export_per_window_int8(
 
 def main() -> None:
     faulthandler.enable(all_threads=True)
-    import tensorflow as tf
     import torch
     from run_v240_student_experiments_kaggle import (
         build_dev_records,
@@ -350,6 +349,8 @@ def main() -> None:
             )
             (run_dir / f"cal_f{fold}_provenance.json").write_text(json.dumps(cal_prov, indent=2) + "\n", encoding="utf8")
             audit = _export_per_window_int8(model, cal_samples, tfl_p, work_dir)
+            # Import TensorFlow lazily AFTER PyTorch GPU training to avoid cu130/TF SIGFPE in CUDA RNG kernels.
+            import tensorflow as tf
             it = tf.lite.Interpreter(
                 model_path=str(tfl_p),
                 experimental_op_resolver_type=tf.lite.experimental.OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES,
