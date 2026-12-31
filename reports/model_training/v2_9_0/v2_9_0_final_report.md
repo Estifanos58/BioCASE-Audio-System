@@ -1,0 +1,87 @@
+# BioCASE v2.9.0 — Audit, Fixes, and Leak-Free Development Experiments Report
+
+**Branch / PR:** `feat/v290-audit-and-training` — https://github.com/Estifanos58/BioCASE-Audio-System/pull/47  
+**Baseline `main` commit:** `e01375e2fdae79bf975f990d1d0692c08c604b30`  
+**Overlay v2.1.0 SHA-256 (verified):** `add8588d1142503e429c7b22db07e481b9da0a711c5596b10eaede42e7f0c7d8`  
+**Authorization:** `configs/training/v2_9_0/authorization.yaml` (approved by Estifanos Kebede, `2026-12-31`; `allow_kd_on_unknown_hard_labels: false`; `locked_test_access_authorized: false`; `hardware_decision.owner_approved: false`)  
+**GPU-hours used:** `~3.13 / 25.0` GPU-hours (`21.87` GPU-hours remaining)
+
+---
+
+## 1. Executive Verdict
+
+- **Formal Target (`full-INT8`, within-XC Macro AP ≥ 0.90, nested Macro F1 ≥ 0.90, mean over ≥ 3 seeds, leak-free):** **NOT MET**.
+- **Trustworthy Baseline Established:** Eliminating scored-fold best-epoch selection (C), second-order teacher leakage (H), untrained softmax attention (A), repeat-to-6 padding (B), and single-seed reporting exposed why historical v2.8.0 scores (`0.965 / 0.911` FP32, `0.958 / 0.894` INT8) were optimistic:
+  - **`E1_no_kd` (leak-free 3-seed HEADLINE):** `FP32 = (0.92115 ± 0.00652, 0.82171 ± 0.02103)` → `INT8 = (0.82594 ± 0.01831, 0.71021 ± 0.03359)`.
+  - **`E1_frozen_kd` (`teacher-second-order-leak`, diagnostic only):** `FP32 = (0.94894 ± 0.00978, 0.87001 ± 0.01004)` → `INT8 = (0.86939 ± 0.04611, 0.75391 ± 0.06424)`.
+  - **`E3_mbv3s_relu6_all` (leak-free 3-seed, `1.74 MB`, zero `HARD_SWISH`):** `FP32 = (0.88852 ± 0.00993, 0.77944 ± 0.01456)` → `INT8 = (0.51540 ± 0.04772, 0.39513 ± 0.01618)`.
+- **Key Quantization Discovery:** Removing all 19 `Hardswish` layers from MobileNetV3-Small (`ReLU6-all`) eliminated the `HARD_SWISH` op (`7` ops, `1.74 MB`, `0` float tensors), yet zero-epoch PTQ **still collapsed** (`-0.373` AP / `-0.384` F1_n), pointing to Squeeze-and-Excite (`MUL`) activation shift rather than `HARD_SWISH` alone.
+- **Deployment Parity Gate (historical v2.8.0 real exports):** All 6 real exported v2.8.0 models verified `parity_lte_1lsb: false` in `v280_master_report.json` (max LSB `3–42`; legacy "mean LSB" was the mean of per-window maxima).
+
+---
+
+## 2. Phase 1 Audit Summary (Claims A–J)
+
+| ID | Verdict | Summary & Evidence | Severity | Fix Status (PR #47) |
+|---|---|---|---|---|
+| **A** | **Bug** | 1-window training bags give softmax attention **zero gradient** (`[0,0,0,0]`) in v2.2/v2.4/v2.8; eval uses untrained attention. | Critical | Fixed in `src/biocase_v290/core.py` (`build_v290_student` per-window 3-way sigmoid + deterministic pooling). |
+| **B** | **Bug** | INT8 repeat-pads to 6 windows; FP32 uses real `N_w`. Reproduced `max\|emb_real - emb_pad\| = 0.6614`. | Critical | Fixed (`pool_window_logits_numpy` / `_torch`, masked real windows only; tested 1, 2, 3, 6). |
+| **C** | **Bug** | Best epoch selected on the same held-out fold that is then scored (`v2.4`, `v2.8`). Report falsely calls it "inner-val". | Critical | Fixed (`ModelEMA` with fixed predeclared epoch count; zero scored-fold selection). |
+| **D** | **Bug** | "KD-QAT" fake-quantizes weights only; `act_clip_ema` clamps input only and discards `clip_val`. | High | Fixed (`FakeQuantAct`, `FakeQuantConv2dBN` with analytical BN folding + INT32 bias + persistent buffers). |
+| **E** | **Bug** | Hard-label mask zeroes KD on unknown species; MixUp `mt * mt[perm]` erases supervision when known positives differ. | High | Fixed (`mixup_batch_v290` per-species truth table + prob-space teacher mixing; `compute_kd_loss_v290`). |
+| **F** | **Limitation** | Max 6 evenly spaced windows cached; 1 random window gets recording label. | Medium | Documented for E2 ablation. |
+| **G** | **Bug** | INT8 calibration uses window index `0` only (`v2.5–v2.8`). | Medium | Fixed (`select_stratified_calibration_windows` across species, window positions, & ESC-50 train bg). |
+| **H** | **Bug** | Frozen teachers for training folds were trained with the student's held-out fold labels (second-order leakage). | Critical | Fixed (`teacher_leak_label` enforcement; `E1_no_kd` headline, `E1_frozen_kd` labelled). |
+| **I** | **Bug** | Stage C/E in v2.8 build student before `torch.manual_seed`. | Medium | Fixed (`seed_everything_v290` before model init). |
+| **J** | **Bug** | `parity_lte_1lsb: false` on all 6 real v2.8 exports, omitted from report; "mean LSB" averages per-window maxima. | High | Fixed (`compute_lsb_parity_stats` true elementwise stats + `evaluate_parity_gate`). |
+
+Additional findings: stale claims in `v2_8_0_report.md`, preprocessing/firmware contract mismatch (documented in `docs/v290_firmware_feature_contract.md`), mock-only parity/QAT tests, logit-space MixUp, single-seed v2.8 runs, threshold grid inconsistency, TFLM `input_mutated_by_invoke: true`, and bare `pass` blocks in pipeline stages 2/5b.
+
+---
+
+## 3. Phase 2 CI Verification
+
+- **Relocation fix (`ad813db`):** Moved v2.9.0 module to `src/biocase_v290/` so `src/biocase_training/**/*.py` fingerprint (`49c1900f564dfa1e`) remained byte-for-byte unchanged.
+- **GitHub Actions CI on PR #47 (`ad813db`):**
+  - `Repository tests` (`52922059910`, `52922067583`): **PASS** (includes all 21 new v2.9.0 regression tests + tiny-model full-INT8 TFLite export proof + all 22 historical provenance tests).
+  - `TFLite Micro host validation` (`52922059887`, `52922067667`): **PASS**.
+- **Smoke Test v5 (`estifanoskebede/biocase-v2-9-0-smoke-test`):** **COMPLETE** (`160.5s` post-caching, single-subgraph `4,745,944` B full-INT8, `0` float tensors, `0` `RELU_0_TO_1`). Root cause of v1–v3 `SIGFPE`: importing `tensorflow` before PyTorch CUDA RNG calls on `torch 2.11.0+cu130` / TF `2.21.0`; fixed in `4c88055`.
+
+---
+
+## 4. Phase 3 Verified Experiment Results
+
+All runs use: overlay v2.1.0, 5 grouped folds, seeds `[202604, 202605, 202606]`, per-window 3-way sigmoid + `"mean"` pooling over real windows only, fixed 25 epochs + `ModelEMA`, per-species MixUp, stratified 240-window calibration (training folds only), strictly nested thresholds, `locked_test_used: false`, `hardware_owner_approved: false`.
+
+| Experiment | Model / Mode | INT8 Size | Ops | Leak-Free? | FP32 Macro AP | FP32 Macro F1_n | INT8 Macro AP | INT8 Macro F1_n | Runtime (h) |
+|---|---|---:|---:|---|---:|---:|---:|---:|---:|
+| **`E1_no_kd` (HEADLINE)** | `MBV3-Large` (`ReLU6-HS`) | `4.53 MB` | 8 | **Yes** | **`0.92115 ± 0.00652`** | **`0.82171 ± 0.02103`** | **`0.82594 ± 0.01831`** | **`0.71021 ± 0.03359`** | `0.93` |
+| `E1_frozen_kd` (diag) | `MBV3-Large` (`ReLU6-HS`) | `4.53 MB` | 8 | No (`teacher-second-order-leak`) | `0.94894 ± 0.00978` | `0.87001 ± 0.01004` | `0.86939 ± 0.04611` | `0.75391 ± 0.06424` | `0.94` |
+| `E3_mbv3s_relu6_all` | `MBV3-Small` (`ReLU6-all`) | **`1.74 MB`** | 7 | **Yes** | `0.88852 ± 0.00993` | `0.77944 ± 0.01456` | `0.51540 ± 0.04772` | `0.39513 ± 0.01618` | `0.53` |
+
+### Per-Species Breakdown (3-Seed Mean, Within-Xeno-canto)
+
+| Experiment | Species | FP32 AP | INT8 AP | Δ AP (PTQ) | INT8 F1_n |
+|---|---|---:|---:|---:|---:|
+| `E1_no_kd` | `red_billed_quelea` | `0.86706` | `0.66526` | `-0.20180` | `0.55459` |
+| `E1_no_kd` | `village_weaver` | `0.92092` | `0.85335` | `-0.06757` | `0.71823` |
+| `E1_no_kd` | `common_bulbul` | `0.97548` | `0.95922` | `-0.01627` | `0.85781` |
+| `E1_frozen_kd` | `red_billed_quelea` | `0.91212` | `0.74694` | `-0.16518` | `0.62125` |
+| `E1_frozen_kd` | `village_weaver` | `0.94698` | `0.89047` | `-0.05651` | `0.75895` |
+| `E1_frozen_kd` | `common_bulbul` | `0.98772` | `0.97076` | `-0.01696` | `0.88153` |
+| `E3_mbv3s_relu6_all` | `red_billed_quelea` | `0.81984` | `0.32461` | `-0.49523` | `0.23400` |
+| `E3_mbv3s_relu6_all` | `village_weaver` | `0.89503` | `0.42250` | `-0.47253` | `0.33975` |
+| `E3_mbv3s_relu6_all` | `common_bulbul` | `0.95069` | `0.79910` | `-0.15159` | `0.61166` |
+
+### Not Run / Blocked & Why
+- `e3_mbv3s_minimal` (`tf_mobilenetv3_small_minimal_100.in1k`): failed in `onnx2tf` (`Conv2dSame` layout mismatch `[3,64,151,17]` vs `[3,3,16,1]`).
+- `E0` (v2.8 checkpoint re-scoring), `E2` (cumulative training-signal ablations), fold-excluded teachers (~10 GPU-hours), and genuine weight+activation BN-folded QAT fine-tuning: not run in this batch (`21.87` GPU-hours remain).
+- Real-model TFLM host parity on v2.9.0 exports & physical ESP32-S3 profiling: not yet run (`hardware_decision.owner_approved: false`).
+- `ESC-50` eval FP and Rwandan recall diagnostics were not yet exported in the v2.9.0 JSON summary schema (can be computed from the saved Kaggle result archives).
+
+---
+
+## 5. Recommended Next Steps (`21.87` GPU-hours left)
+1. **Test SE-free / `ReLU6`-only `BioCASENet` (`0.88 MB`, 6 ops, zero `HARD_SWISH`, zero `MUL`)** under the exact leak-free v2.9.0 3-seed protocol (it showed only `-0.0013` F1 PTQ drop and `3–4` LSB parity in v2.8.0).
+2. **Apply genuine weight+activation BN-folded QAT (`src/biocase_v290/core.py`)** to eliminate the Quelea PTQ collapse on `E1_no_kd` / `BioCASENet`.
+3. **Train fold-excluded teachers (~10 GPU-hours)** if aiming to reclaim the `+0.028` AP / `+0.048` F1_n KD gain in a strictly leak-free headline model.
