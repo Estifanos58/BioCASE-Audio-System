@@ -1,5 +1,13 @@
 """BioCASE v2.9.0 leak-free audit-fixed training, pooling, QAT, calibration, and parity utilities."""
 
+from biocase_v290.biocasenet_keras import (
+    BIOCASENET_BLOCK_SPECS,
+    build_biocasenet_keras,
+    calc_int8_affine_qparams,
+    copy_fp32_weights_to_qat_biocasenet,
+    estimate_biocasenet_macs_and_params,
+    export_biocasenet_qat_to_int8_tflite,
+)
 from biocase_v290.core import (
     FakeQuantAct,
     FakeQuantAdd,
@@ -34,6 +42,7 @@ from biocase_v290.qat import (
 )
 
 __all__ = [
+    "BIOCASENET_BLOCK_SPECS",
     "FakeQuantAct",
     "FakeQuantAdd",
     "FakeQuantConv2dBN",
@@ -43,13 +52,18 @@ __all__ = [
     "VALID_POOLING_MODES_V290",
     "align_window_teacher_targets",
     "audit_tflite_int8_contract_v290",
+    "build_biocasenet_keras",
     "build_v290_student",
+    "calc_int8_affine_qparams",
     "calibrate_qat_ranges_v290",
     "compute_kd_loss_v290",
     "compute_lsb_parity_stats",
     "compute_v290_masked_nested_metrics",
+    "copy_fp32_weights_to_qat_biocasenet",
+    "estimate_biocasenet_macs_and_params",
     "estimate_fold_excluded_teacher_budget",
     "evaluate_parity_gate",
+    "export_biocasenet_qat_to_int8_tflite",
     "export_folded_float_model_v290",
     "extract_qat_quant_manifest_v290",
     "mixup_batch_v290",
