@@ -82,13 +82,37 @@ def verify_v290_authorization(auth_path: Path = AUTH_PATH, *, require_training_a
     return auth
 
 
-def _build_mbv3_encoder(backbone: str, *, pretrained: bool = True, in_chans: int = 3) -> tuple[Any, int]:
+def _replace_hardswish_with_relu6(module: Any) -> int:
+    """Replace nn.Hardswish / timm HardSwish with nn.ReLU6 (eliminates HARD_SWISH op for INT8 PTQ)."""
+    import torch.nn as nn
+
+    replaced = 0
+    for name, child in list(module.named_children()):
+        cls_name = child.__class__.__name__
+        if isinstance(child, nn.Hardswish) or cls_name in {"HardSwish", "Hardswish"}:
+            setattr(module, name, nn.ReLU6(inplace=False))
+            replaced += 1
+        else:
+            replaced += _replace_hardswish_with_relu6(child)
+    return replaced
+
+
+def _build_mbv3_encoder(
+    backbone: str,
+    *,
+    pretrained: bool = True,
+    in_chans: int = 3,
+    replace_hardswish: bool = False,
+) -> tuple[Any, int]:
     import timm
     import torch
     from run_v260_phase9_qat_and_tflm_kaggle import replace_hardsigmoid_with_relu6
 
     enc = timm.create_model(backbone, pretrained=pretrained, in_chans=in_chans, num_classes=0, global_pool="avg")
     replace_hardsigmoid_with_relu6(enc)
+    if replace_hardswish:
+        n_hs = _replace_hardswish_with_relu6(enc)
+        print(f"  Replaced {n_hs} Hardswish layer(s) with ReLU6 in {backbone}.", flush=True)
     enc.eval()
     with torch.no_grad():
         dim = int(enc(torch.zeros(1, in_chans, 128, 301)).reshape(1, -1).shape[-1])
@@ -251,7 +275,11 @@ def main() -> None:
     from run_v250_phase9_mobilenetv3_int8_kaggle import _run_tflite_int8
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=["smoke", "e0", "e1_no_kd", "e1_frozen_kd"], required=True)
+    parser.add_argument(
+        "--mode",
+        choices=["smoke", "e0", "e1_no_kd", "e1_frozen_kd", "e3_mbv3s_relu6", "e3_mbv3s_relu6_all", "e3_mbv3s_minimal"],
+        required=True,
+    )
     parser.add_argument("--input-root", type=Path, default=Path("/kaggle/input"))
     parser.add_argument("--output-dir", type=Path, default=Path("/kaggle/working/biocase_v290"))
     parser.add_argument("--export-archive", type=Path, default=Path("/kaggle/working/biocase_v290_results.tar.gz"))
@@ -300,8 +328,18 @@ def main() -> None:
             t_ckpts = discover_teacher_checkpoints(args.input_root, v280_auth["teacher_reference"]["checkpoint_hashes"])
             _, teacher_win = generate_phase7b_window_teacher_oof(records, specs, t_ckpts, args.output_dir, device)
             kd_w, leak_lbl = 0.5, "teacher-second-order-leak"
+    elif args.mode in {"e3_mbv3s_relu6", "e3_mbv3s_relu6_all", "e3_mbv3s_minimal"}:
+        folds = [0, 1, 2, 3, 4]
+        run_seeds = seeds
+        epochs = 25
+        teacher_win = None
+        kd_w, leak_lbl = 0.0, "none"
+        if args.mode == "e3_mbv3s_minimal":
+            backbone = "tf_mobilenetv3_small_minimal_100.in1k"
+        else:
+            backbone = "mobilenetv3_small_100.lamb_in1k"
     else:
-        raise NotImplementedError("Mode e0 re-scoring runs via dedicated v2.8 checkpoint loader; use --mode smoke/e1_* for training.")
+        raise NotImplementedError("Mode e0 re-scoring runs via dedicated v2.8 checkpoint loader; use --mode smoke/e1_*/e3_* for training.")
 
     t0 = time.perf_counter()
     seed_results: dict[str, Any] = {}
@@ -322,7 +360,11 @@ def main() -> None:
             # Seed BEFORE model construction (Fix I)
             print(f"[STAGE] {args.mode} s{seed} f{fold}: building {backbone}...", flush=True)
             seed_everything_v290(seed + fold)
-            enc, dim = _build_mbv3_encoder(backbone, pretrained=True)
+            enc, dim = _build_mbv3_encoder(
+                backbone,
+                pretrained=True,
+                replace_hardswish=(args.mode == "e3_mbv3s_relu6_all"),
+            )
             model = build_v290_student(enc, dim, pooling_mode=args.pooling, dropout=0.25)
             print(f"[STAGE] {args.mode} s{seed} f{fold}: built (emb_dim={dim}); starting {epochs} fixed epochs...", flush=True)
 
