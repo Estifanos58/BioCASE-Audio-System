@@ -10,9 +10,11 @@ Strict governance & protocol invariants:
   - Per-window 3-way sigmoid + deterministic "mean" pooling over REAL windows only.
   - Fixed predeclared epoch count + EMA weights (zero best-epoch selection on scored folds).
   - Native TensorFlow/Keras weight+activation+BN-folded QAT (`fake_quant_with_min_max_vars`).
-  - Verifies learned quantization parameters survive the complete TFLite INT8 export.
-  - Validates EVERY final exported model against pinned TFLite Micro (0afb6241) with strict
-    max_abs_lsb <= 1 gate, zero float tensors, and compatible operators.
+  - Canonical INT8 inference runtime: **pinned TFLite Micro (0afb6241)**. Formal INT8 OOF
+    predictions, Macro AP, and strictly nested Macro F1 are computed DIRECTLY from TFLM.
+  - Honest TFLite-vs-TFLM parity audit on every fold export with strict max_abs_lsb <= 1 gate
+    (unchanged; failures remain deployment blockers).
+  - Intermediate activation quantization scale audit on every trained export.
   - Zero locked_test access; ESC-50 eval folds [4, 5] strictly excluded from training/cal/selection.
   - Overlay v2.1.0 SHA-256 verified against add8588d1142503e429c7b22db07e481b9da0a711c5596b10eaede42e7f0c7d8.
   - hardware_decision.owner_approved remains false.
@@ -20,13 +22,13 @@ Strict governance & protocol invariants:
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 from pathlib import Path
@@ -198,7 +200,6 @@ def _train_keras_fixed_epoch_ema(
     )
     opt = tf.keras.optimizers.AdamW(learning_rate=sched, weight_decay=1e-4)
 
-    # Build weights before initializing EMA
     _ = model(tf.zeros((1, 128, 301, 3), dtype=tf.float32), training=False)
     ema = _KerasEMA(model, decay=ema_decay)
 
@@ -243,34 +244,43 @@ def _train_keras_fixed_epoch_ema(
     return time.perf_counter() - t0
 
 
-def _ensure_tflm_validator(probe_model: Path, arena_bytes: int = 8 * 1024 * 1024) -> Path | None:
+def _ensure_tflm_validator(probe_model: Path, arena_bytes: int = 8 * 1024 * 1024) -> Path:
     validator = TFLM_BUILD_DIR / "tflm_host_validator"
     if validator.is_file():
         return validator
-    if any(shutil.which(t) is None for t in ("git", "make", "g++")):
-        return None
+    for tool in ("git", "make", "g++"):
+        if shutil.which(tool) is None:
+            raise RuntimeError(f"Required tool {tool!r} missing to build pinned TFLite Micro 0afb6241.")
     env = dict(**os.environ, TFLM_BUILD_DIR=str(TFLM_BUILD_DIR))
-    subprocess.run(
+    proc = subprocess.run(
         ["bash", str(REPO_ROOT / "tools/tflm_host_validator/build_and_run.sh"), str(probe_model), str(arena_bytes)],
         capture_output=True, text=True, check=False, env=env,
     )
-    return validator if validator.is_file() else None
+    if not validator.is_file():
+        raise RuntimeError(
+            f"Failed to build pinned TFLM 0afb6241 validator (rc={proc.returncode}): "
+            f"{proc.stderr[-600:] if proc.stderr else proc.stdout[-600:]}"
+        )
+    return validator
 
 
-def _run_tflm_parity(
-    validator: Path | None,
+def _eval_fold_canonical_tflm_and_parity(
+    validator: Path,
     tfl_path: Path,
-    val_recs: list[dict[str, Any]],
+    va_recs: list[dict[str, Any]],
     specs: dict[str, np.ndarray],
-    thresholds: dict[str, float],
     *,
     arena_bytes: int = 8 * 1024 * 1024,
-    max_bags: int = 8,
-) -> dict[str, Any]:
-    import tensorflow as tf
+    max_workers: int = 4,
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], dict[str, Any]]:
+    """Run EVERY validation window through BOTH pinned TFLM 0afb6241 (canonical INT8) and TFLite.
 
-    if validator is None:
-        return {"status": "skipped_no_tflm_binary", "gate_passed": False, "blocks_deployment_claims": True}
+    Returns:
+      - tflm_bag_probs: {instance_id: [3] float32 probabilities from canonical TFLM 0afb6241}
+      - tflite_bag_probs: {instance_id: [3] float32 probabilities from TFLite built-ins}
+      - parity_summary: strict elementwise LSB stats + 1 LSB gate + arena + host latency + mutation flag
+    """
+    import tensorflow as tf
 
     it = tf.lite.Interpreter(
         model_path=str(tfl_path),
@@ -281,15 +291,13 @@ def _run_tflm_parity(
     in_s, in_zp = float(in_d["quantization"][0]), int(in_d["quantization"][1])
     out_s, out_zp = float(out_d["quantization"][0]), int(out_d["quantization"][1])
 
-    tfl_q_all, tflm_q_all = [], []
-    logit_diffs, prob_diffs = [], []
-    flips = total_dec = arena_used = 0
-    host_ms = 0.0
-    input_mutated = False
-
+    jobs: list[tuple[str, int, np.ndarray, np.ndarray]] = []
+    tfl_win_map: dict[tuple[str, int], tuple[np.ndarray, np.ndarray]] = {}
     with tempfile.TemporaryDirectory() as td:
-        for bi, rec in enumerate(val_recs[:max_bags]):
-            arr = specs[rec["instance_id"]]
+        td_p = Path(td)
+        for rec in va_recs:
+            iid = str(rec["instance_id"])
+            arr = specs[iid]
             for wi in range(arr.shape[0]):
                 x_nhwc = _nchw_to_nhwc(arr[wi : wi + 1])
                 x_q = np.clip(np.round(x_nhwc / in_s) + in_zp, -128, 127).astype(np.int8)
@@ -297,70 +305,93 @@ def _run_tflm_parity(
                 it.invoke()
                 yq_tfl = it.get_tensor(out_d["index"])[0].astype(np.int32)
                 yf_tfl = (yq_tfl - out_zp) * out_s
-
-                bin_p = Path(td) / f"w_{bi}_{wi}.bin"
+                tfl_win_map[(iid, wi)] = (yq_tfl, yf_tfl)
+                bin_p = td_p / f"{iid}_{wi}.bin"
                 bin_p.write_bytes(x_q.tobytes())
-                proc = subprocess.run(
-                    [
-                        str(validator), "--mode", "mobilenetv3", "--model", str(tfl_path),
-                        "--input-bin", str(bin_p), "--arena-bytes", str(arena_bytes),
-                        "--benchmark-runs", str(2 if bi == 0 and wi == 0 else 1),
-                    ],
-                    capture_output=True, text=True, check=False,
-                )
-                lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip().startswith("{")]
-                res = json.loads(lines[-1]) if lines else {"status": "no_json"}
-                if proc.returncode != 0 or res.get("status") != "ok":
-                    return {"status": "tflm_failed", "rc": proc.returncode, "res": res, "gate_passed": False, "blocks_deployment_claims": True}
-                yq_tflm = np.asarray(res["outputs_int8"], dtype=np.int32)
-                yf_tflm = (yq_tflm - out_zp) * out_s
-                tfl_q_all.append(yq_tfl)
-                tflm_q_all.append(yq_tflm)
-                logit_diffs.append(float(np.max(np.abs(yf_tfl - yf_tflm))))
-                p1 = 1.0 / (1.0 + np.exp(-np.clip(yf_tfl, -30, 30)))
-                p2 = 1.0 / (1.0 + np.exp(-np.clip(yf_tflm, -30, 30)))
-                prob_diffs.append(float(np.max(np.abs(p1 - p2))))
-                for ci, name in enumerate(TARGETS_V290):
-                    total_dec += 1
-                    if (p1[ci] >= float(thresholds[name])) != (p2[ci] >= float(thresholds[name])):
-                        flips += 1
-                arena_used = int(res["arena_used_bytes"])
-                input_mutated = input_mutated or bool(res.get("input_mutated_by_invoke", False))
-                if bi == 0 and wi == 0:
-                    host_ms = float(res["host_mean_latency_ms"])
+                jobs.append((iid, wi, bin_p, x_q))
+
+        def _invoke_one(job: tuple[str, int, Path, np.ndarray]) -> tuple[str, int, dict[str, Any]]:
+            iid_, wi_, bin_p_, _ = job
+            proc = subprocess.run(
+                [
+                    str(validator), "--mode", "mobilenetv3", "--model", str(tfl_path),
+                    "--input-bin", str(bin_p_), "--arena-bytes", str(arena_bytes),
+                    "--benchmark-runs", "1",
+                ],
+                capture_output=True, text=True, check=False,
+            )
+            lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip().startswith("{")]
+            res = json.loads(lines[-1]) if lines else {"status": "no_json", "stdout": proc.stdout[-200:]}
+            if proc.returncode != 0 or res.get("status") != "ok":
+                raise RuntimeError(f"TFLM invoke failed on {iid_}[{wi_}] (rc={proc.returncode}): {res}")
+            return iid_, wi_, res
+
+        tflm_results: dict[tuple[str, int], dict[str, Any]] = {}
+        with ThreadPoolExecutor(max_workers=max(1, int(max_workers))) as ex:
+            for iid_, wi_, res_ in ex.map(_invoke_one, jobs):
+                tflm_results[(iid_, wi_)] = res_
+
+    tfl_q_all, tflm_q_all = [], []
+    logit_diffs, prob_diffs = [], []
+    flips_05 = total_dec = arena_used = 0
+    host_latencies: list[float] = []
+    input_mutated = False
+
+    tflm_bag_probs: dict[str, np.ndarray] = {}
+    tflite_bag_probs: dict[str, np.ndarray] = {}
+
+    for rec in va_recs:
+        iid = str(rec["instance_id"])
+        n_w = int(specs[iid].shape[0])
+        tflm_wl = []
+        tfl_wl = []
+        for wi in range(n_w):
+            yq_tfl, yf_tfl = tfl_win_map[(iid, wi)]
+            res = tflm_results[(iid, wi)]
+            yq_tflm = np.asarray(res["outputs_int8"], dtype=np.int32)
+            # Use TFLM's reported output quant params for canonical dequantization
+            os_m = float(res["output_quant"]["scale"])
+            oz_m = int(res["output_quant"]["zero_point"])
+            yf_tflm = (yq_tflm - oz_m) * os_m
+            tflm_wl.append(yf_tflm)
+            tfl_wl.append(yf_tfl)
+
+            tfl_q_all.append(yq_tfl)
+            tflm_q_all.append(yq_tflm)
+            logit_diffs.append(float(np.max(np.abs(yf_tfl - yf_tflm))))
+            p1 = 1.0 / (1.0 + np.exp(-np.clip(yf_tfl, -30, 30)))
+            p2 = 1.0 / (1.0 + np.exp(-np.clip(yf_tflm, -30, 30)))
+            prob_diffs.append(float(np.max(np.abs(p1 - p2))))
+            for ci in range(len(TARGETS_V290)):
+                total_dec += 1
+                if (p1[ci] >= 0.5) != (p2[ci] >= 0.5):
+                    flips_05 += 1
+            arena_used = int(res["arena_used_bytes"])
+            input_mutated = input_mutated or bool(res.get("input_mutated_by_invoke", False))
+            host_latencies.append(float(res["host_mean_latency_ms"]))
+
+        pooled_m = pool_window_logits_numpy(np.stack(tflm_wl, axis=0), mode="mean")
+        pooled_t = pool_window_logits_numpy(np.stack(tfl_wl, axis=0), mode="mean")
+        tflm_bag_probs[iid] = (1.0 / (1.0 + np.exp(-np.clip(pooled_m, -30, 30)))).astype(np.float32)
+        tflite_bag_probs[iid] = (1.0 / (1.0 + np.exp(-np.clip(pooled_t, -30, 30)))).astype(np.float32)
 
     stats = compute_lsb_parity_stats(tfl_q_all, tflm_q_all, tolerance_lsb=1)
     gate = evaluate_parity_gate(stats, raise_on_fail=False)
     gate.update({
         "model_file": tfl_path.name,
-        "runtime": "host_linux_x86_64_tflite_micro_0afb6241",
+        "canonical_int8_runtime": "host_linux_x86_64_tflite_micro_0afb6241",
         "physical_esp32_measured": False,
         "arena_used_bytes": arena_used,
         "arena_exceeds_256kb_sram": arena_used > 262144,
-        "host_mean_latency_ms": round(host_ms, 2),
+        "host_mean_latency_ms": round(float(np.mean(host_latencies)), 2) if host_latencies else None,
+        "host_p95_latency_ms": round(float(np.percentile(host_latencies, 95)), 2) if host_latencies else None,
         "input_mutated_by_invoke": input_mutated,
         "max_abs_logit_diff": round(max(logit_diffs), 6) if logit_diffs else None,
         "max_abs_prob_diff": round(max(prob_diffs), 6) if prob_diffs else None,
-        "threshold_decision_flips": flips,
+        "threshold_05_decision_flips": flips_05,
         "total_species_decisions_checked": total_dec,
     })
-    return gate
-
-
-def _run_tflite_window_logits(interp: Any, arr_nchw: np.ndarray) -> np.ndarray:
-    in_d = interp.get_input_details()[0]
-    out_d = interp.get_output_details()[0]
-    in_s, in_zp = float(in_d["quantization"][0]), int(in_d["quantization"][1])
-    out_s, out_zp = float(out_d["quantization"][0]), int(out_d["quantization"][1])
-    out_rows = []
-    for wi in range(arr_nchw.shape[0]):
-        x_nhwc = _nchw_to_nhwc(arr_nchw[wi : wi + 1])
-        x_q = np.clip(np.round(x_nhwc / in_s) + in_zp, -128, 127).astype(np.int8)
-        interp.set_tensor(in_d["index"], x_q)
-        interp.invoke()
-        yq = interp.get_tensor(out_d["index"])[0].astype(np.int32)
-        out_rows.append((yq - out_zp) * out_s)
-    return np.stack(out_rows, axis=0).astype(np.float32)
+    return tflm_bag_probs, tflite_bag_probs, gate
 
 
 def main() -> None:
@@ -378,6 +409,7 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=9e-4)
     parser.add_argument("--qat-lr", type=float, default=1e-4)
     parser.add_argument("--max-cal-samples", type=int, default=240)
+    parser.add_argument("--tflm-workers", type=int, default=4)
     args = parser.parse_args()
 
     auth = verify_authorization()
@@ -396,11 +428,10 @@ def main() -> None:
     xc_m = np.stack([r["eval_mask"] for r in xc_recs], axis=0)
     xc_f = np.array([int(r["development_fold"]) for r in xc_recs], dtype=int)
     xc_g = np.array([str(r["overlay_group_id"]) for r in xc_recs])
-    esc_ev = [r for r in records if r["is_esc_eval"]]
-    rw_ev = [r for r in records if r["source_cohort"] in {"rwtrain", "rwtest"}]
 
     results: dict[str, Any] = {
-        "phase": "v2_9_0_biocasenet_native_keras_qat",
+        "phase": "v2_9_0_biocasenet_native_keras_qat_canonical_tflm",
+        "canonical_int8_runtime": "pinned_tflite_micro_0afb6241",
         "kd_used": False,
         "frozen_teacher_used": False,
         "fold_excluded_teacher_started": False,
@@ -412,6 +443,7 @@ def main() -> None:
         "qat_epochs": args.qat_epochs,
         "pooling_mode": "mean",
         "real_windows_only": True,
+        "parity_gate_tolerance_lsb": 1,
         "variants": {},
     }
 
@@ -427,11 +459,13 @@ def main() -> None:
             s_dir = v_dir / f"s{seed}"
             s_dir.mkdir(parents=True, exist_ok=True)
             fp32_oof = np.zeros((len(xc_recs), len(TARGETS_V290)), dtype=np.float32)
-            int8_oof = np.zeros((len(xc_recs), len(TARGETS_V290)), dtype=np.float32)
+            tflm_oof = np.zeros((len(xc_recs), len(TARGETS_V290)), dtype=np.float32)
+            tflite_oof = np.zeros((len(xc_recs), len(TARGETS_V290)), dtype=np.float32)
             fold_exports: dict[str, Any] = {}
             fold_parity: dict[str, Any] = {}
 
             for fold in range(5):
+                t_fold = time.perf_counter()
                 tr_recs = [
                     r for r in records
                     if str(r.get("split_role")) not in {"locked_test", "excluded", "unknown", "validation"}
@@ -440,7 +474,7 @@ def main() -> None:
                 va_idx = [i for i, r in enumerate(xc_recs) if int(r["development_fold"]) == fold]
                 va_recs = [xc_recs[i] for i in va_idx]
 
-                # 1. Fresh leak-free FP32 baseline
+                print(f"[{vname} s{seed} f{fold}] Training FP32 ({args.fp32_epochs} ep)...", flush=True)
                 fp32_model = build_biocasenet_keras(stem_stride=stem_stride, qat_mode=False, name_prefix=vname)
                 t_fp = _train_keras_fixed_epoch_ema(
                     fp32_model, tr_recs, specs,
@@ -452,12 +486,11 @@ def main() -> None:
                     pooled = pool_window_logits_numpy(wl, mode="mean")
                     fp32_oof[i] = 1.0 / (1.0 + np.exp(-np.clip(pooled, -30, 30)))
 
-                # 2. Genuine full-model native Keras/TF weight+activation+BN-folded QAT
+                print(f"[{vname} s{seed} f{fold}] Training native Keras QAT ({args.qat_epochs} ep)...", flush=True)
                 qat_model = build_biocasenet_keras(stem_stride=stem_stride, qat_mode=True, name_prefix=vname)
                 _ = qat_model(tf.zeros((1, 128, 301, 3), dtype=tf.float32), training=False)
                 copy_fp32_weights_to_qat_biocasenet(fp32_model, qat_model)
 
-                # Stratified training-only calibration warmup (populates EMA activation ranges)
                 cal_samples_nchw, _ = select_stratified_calibration_windows(
                     records, specs, held_out_fold=fold, max_samples=args.max_cal_samples, seed=seed
                 )
@@ -480,29 +513,34 @@ def main() -> None:
                 export_audit["train_seconds_qat"] = round(t_qat, 1)
                 fold_exports[f"f{fold}"] = export_audit
 
-                it = tf.lite.Interpreter(
-                    model_path=str(tfl_path),
-                    experimental_op_resolver_type=tf.lite.experimental.OpResolverType.BUILTIN_WITHOUT_DEFAULT_DELEGATES,
-                )
-                it.allocate_tensors()
-                for i in va_idx:
-                    wl_q = _run_tflite_window_logits(it, specs[xc_recs[i]["instance_id"]])
-                    pooled_q = pool_window_logits_numpy(wl_q, mode="mean")
-                    int8_oof[i] = 1.0 / (1.0 + np.exp(-np.clip(pooled_q, -30, 30)))
-
-                # Validate every exported model against pinned TFLite Micro (0afb6241)
                 if validator is None:
+                    print("[TFLM] Building pinned tflite-micro 0afb6241 validator...", flush=True)
                     validator = _ensure_tflm_validator(tfl_path)
-                fold_parity[f"f{fold}"] = _run_tflm_parity(
-                    validator, tfl_path, va_recs, specs,
-                    thresholds={t: 0.5 for t in TARGETS_V290}, max_bags=8,
-                )
 
+                print(f"[{vname} s{seed} f{fold}] Running canonical TFLM 0afb6241 OOF + parity...", flush=True)
+                tflm_probs, tflite_probs, parity_res = _eval_fold_canonical_tflm_and_parity(
+                    validator, tfl_path, va_recs, specs, max_workers=args.tflm_workers,
+                )
+                for i in va_idx:
+                    iid = str(xc_recs[i]["instance_id"])
+                    tflm_oof[i] = tflm_probs[iid]
+                    tflite_oof[i] = tflite_probs[iid]
+                fold_parity[f"f{fold}"] = parity_res
+
+                print(
+                    f"[{vname} s{seed} f{fold}] Done in {time.perf_counter()-t_fold:.1f}s | "
+                    f"size={export_audit['tflite_bytes']}B | arena={parity_res['arena_used_bytes']}B | "
+                    f"max_lsb={parity_res['max_abs_lsb']} ({parity_res['status']}) | "
+                    f"inter_scales={export_audit['intermediate_scale_audit']['n_survived']}/{export_audit['intermediate_scale_audit']['n_expected_layers']}",
+                    flush=True,
+                )
                 tf.keras.backend.clear_session()
 
             fp_m = compute_v290_masked_nested_metrics(xc_y, xc_m, fp32_oof, xc_f)
-            i8_m = compute_v290_masked_nested_metrics(xc_y, xc_m, int8_oof, xc_f)
-            boot = paired_group_bootstrap(xc_y, xc_m, fp32_oof, int8_oof, xc_g, n_resamples=1000, seed=seed)
+            tflm_m = compute_v290_masked_nested_metrics(xc_y, xc_m, tflm_oof, xc_f)
+            tflite_m = compute_v290_masked_nested_metrics(xc_y, xc_m, tflite_oof, xc_f)
+            boot_tflm_vs_fp = paired_group_bootstrap(xc_y, xc_m, fp32_oof, tflm_oof, xc_g, n_resamples=1000, seed=seed)
+            boot_tflm_vs_tfl = paired_group_bootstrap(xc_y, xc_m, tflite_oof, tflm_oof, xc_g, n_resamples=1000, seed=seed)
 
             oof_df = pd.DataFrame({
                 "instance_id": [r["instance_id"] for r in xc_recs],
@@ -511,7 +549,8 @@ def main() -> None:
                 **{f"y_{t}": xc_y[:, ci] for ci, t in enumerate(TARGETS_V290)},
                 **{f"m_{t}": xc_m[:, ci] for ci, t in enumerate(TARGETS_V290)},
                 **{f"p_fp32_{t}": fp32_oof[:, ci] for ci, t in enumerate(TARGETS_V290)},
-                **{f"p_int8_{t}": int8_oof[:, ci] for ci, t in enumerate(TARGETS_V290)},
+                **{f"p_int8_tflm_{t}": tflm_oof[:, ci] for ci, t in enumerate(TARGETS_V290)},
+                **{f"p_int8_tflite_{t}": tflite_oof[:, ci] for ci, t in enumerate(TARGETS_V290)},
             })
             oof_p = s_dir / f"{vname}_s{seed}_oof.parquet"
             oof_df.to_parquet(oof_p, index=False)
@@ -519,19 +558,26 @@ def main() -> None:
             v_out["seeds"][f"s{seed}"] = {
                 "oof_sha256": _sha256_file(oof_p),
                 "fp32_metrics": fp_m,
-                "int8_metrics": i8_m,
-                "bootstrap_int8_minus_fp32_macro_ap": boot,
+                "int8_metrics_tflm_canonical": tflm_m,
+                "int8_metrics_tflite_diag": tflite_m,
+                "bootstrap_tflm_minus_fp32_macro_ap": boot_tflm_vs_fp,
+                "bootstrap_tflm_minus_tflite_macro_ap": boot_tflm_vs_tfl,
                 "fold_exports": fold_exports,
                 "fold_tflm_parity": fold_parity,
                 "all_folds_parity_passed": all(fp.get("gate_passed", False) for fp in fold_parity.values()),
+                "deployment_blocked_by_parity": not all(fp.get("gate_passed", False) for fp in fold_parity.values()),
             }
+            # Persist incremental progress after every seed
+            (args.output_dir / "biocasenet_keras_qat_summary_partial.json").write_text(
+                json.dumps(results, indent=2) + "\n", encoding="utf8"
+            )
 
-        # Aggregate 3-seed means & spreads
         fp_aps = [v_out["seeds"][f"s{s}"]["fp32_metrics"]["within_xc_macro_ap"] for s in seeds]
         fp_f1s = [v_out["seeds"][f"s{s}"]["fp32_metrics"]["within_xc_macro_f1_nested"] for s in seeds]
-        i8_aps = [v_out["seeds"][f"s{s}"]["int8_metrics"]["within_xc_macro_ap"] for s in seeds]
-        i8_f1s = [v_out["seeds"][f"s{s}"]["int8_metrics"]["within_xc_macro_f1_nested"] for s in seeds]
+        i8_aps = [v_out["seeds"][f"s{s}"]["int8_metrics_tflm_canonical"]["within_xc_macro_ap"] for s in seeds]
+        i8_f1s = [v_out["seeds"][f"s{s}"]["int8_metrics_tflm_canonical"]["within_xc_macro_f1_nested"] for s in seeds]
         v_out["aggregate_3seed"] = {
+            "canonical_int8_runtime": "pinned_tflite_micro_0afb6241",
             "fp32_macro_ap_mean": round(float(np.mean(fp_aps)), 5),
             "fp32_macro_ap_std": round(float(np.std(fp_aps)), 5),
             "fp32_macro_f1_nested_mean": round(float(np.mean(fp_f1s)), 5),
@@ -542,6 +588,7 @@ def main() -> None:
             "int8_macro_f1_nested_std": round(float(np.std(i8_f1s)), 5),
             "formal_target_met": (float(np.mean(i8_aps)) >= 0.90 and float(np.mean(i8_f1s)) >= 0.90),
             "all_exports_parity_passed": all(v_out["seeds"][f"s{s}"]["all_folds_parity_passed"] for s in seeds),
+            "deployment_blocked_by_parity": not all(v_out["seeds"][f"s{s}"]["all_folds_parity_passed"] for s in seeds),
         }
         results["variants"][vname] = v_out
 
