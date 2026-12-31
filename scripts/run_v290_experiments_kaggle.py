@@ -16,6 +16,7 @@ Strict governance & audit invariants:
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import hashlib
 import json
 import sys
@@ -238,6 +239,7 @@ def _export_per_window_int8(
 
 
 def main() -> None:
+    faulthandler.enable(all_threads=True)
     import tensorflow as tf
     import torch
     from run_v240_student_experiments_kaggle import (
@@ -319,9 +321,11 @@ def main() -> None:
             tr_r = [r for r in xc_recs if int(r["development_fold"]) != fold] + [r for r in records if r["is_esc_train"]]
 
             # Seed BEFORE model construction (Fix I)
+            print(f"[STAGE] {args.mode} s{seed} f{fold}: building {backbone}...", flush=True)
             seed_everything_v290(seed + fold)
             enc, dim = _build_mbv3_encoder(backbone, pretrained=True)
             model = build_v290_student(enc, dim, pooling_mode=args.pooling, dropout=0.25)
+            print(f"[STAGE] {args.mode} s{seed} f{fold}: built (emb_dim={dim}); starting {epochs} fixed epochs...", flush=True)
 
             if ck_p.is_file():
                 model.load_state_dict(torch.load(str(ck_p), map_location="cpu", weights_only=True), strict=True)
