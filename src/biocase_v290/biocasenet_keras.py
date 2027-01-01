@@ -123,27 +123,13 @@ class QATQuantRecord:
     zero_point: int
 
 
-def build_biocasenet_keras(
-    *,
-    input_shape: tuple[int, int, int] = (128, 301, 3),
-    stem_stride: tuple[int, int] = (1, 2),
-    width_mult: float = 1.0,
-    emb_dim: int = 320,
-    num_targets: int = 3,
-    dropout: float = 0.2,
-    qat_mode: bool = False,
-    ema_momentum: float = 0.05,
-    name_prefix: str = "biocasenet",
-) -> Any:
-    """Build native Keras SE-free, ReLU6-only BioCASENet (FP32 or genuine full-model QAT).
+def get_keras_qat_layers() -> tuple[Any, Any, Any, Any, Any]:
+    """Return the canonical native Keras full-model QAT layer classes.
 
-    When `qat_mode=True`:
-      - Every activation boundary uses a dedicated `FakeQuantActKeras` layer wrapping
-        `tf.quantization.fake_quant_with_min_max_vars` with persistent EMA (min_val, max_val).
-      - Every Conv2D / DepthwiseConv2D / Dense layer uses per-channel symmetric INT8 fake-quant
-        weights (`tf.quantization.fake_quant_with_min_max_vars_per_channel`) during forward.
-      - BatchNormalization layers are folded analytically during export (and stay in standard
-        Keras Conv->BN order during FP32 training for exact weight transfer into QAT).
+    Returns:
+      `(FakeQuantActKeras, PerChannelWeightFakeQuant, QATConv2DBN, QATDepthwiseConv2DBN, QATDense)`
+
+    Reused across BioCASENet and MobileNetV2 so there is a single working QAT implementation.
     """
     import tensorflow as tf
 
@@ -229,6 +215,8 @@ def build_biocasenet_keras(
             kernel_size: tuple[int, int] | int,
             strides: tuple[int, int] | int = (1, 1),
             padding: str = "same",
+            bn_momentum: float = 0.9,
+            bn_epsilon: float = 1e-5,
             **kwargs: Any,
         ) -> None:
             super().__init__(**kwargs)
@@ -236,11 +224,15 @@ def build_biocasenet_keras(
             self.kernel_size = (kernel_size, kernel_size) if isinstance(kernel_size, int) else tuple(kernel_size)
             self.strides = (strides, strides) if isinstance(strides, int) else tuple(strides)
             self.padding = padding.upper()
+            self.bn_momentum = float(bn_momentum)
+            self.bn_epsilon = float(bn_epsilon)
             self.conv = tf.keras.layers.Conv2D(
                 self.filters, self.kernel_size, strides=self.strides,
                 padding=padding, use_bias=False, name=f"{self.name}_conv",
             )
-            self.bn = tf.keras.layers.BatchNormalization(momentum=0.9, epsilon=1e-5, name=f"{self.name}_bn")
+            self.bn = tf.keras.layers.BatchNormalization(
+                momentum=self.bn_momentum, epsilon=self.bn_epsilon, name=f"{self.name}_bn"
+            )
             self.w_fq = PerChannelWeightFakeQuant(channel_axis=3, name=f"{self.name}_wfq")
 
         def build(self, input_shape_: Any) -> None:
@@ -258,7 +250,6 @@ def build_biocasenet_keras(
 
         def call(self, x: tf.Tensor, training: bool = False) -> tf.Tensor:
             if training:
-                # Update BN running statistics cleanly without gradient side effects
                 y_fp = self.conv(x)
                 _ = self.bn(y_fp, training=True)
             w_fold, b_fold = self.folded_weights()
@@ -274,17 +265,23 @@ def build_biocasenet_keras(
             kernel_size: tuple[int, int] | int,
             strides: tuple[int, int] | int = (1, 1),
             padding: str = "same",
+            bn_momentum: float = 0.9,
+            bn_epsilon: float = 1e-5,
             **kwargs: Any,
         ) -> None:
             super().__init__(**kwargs)
             self.kernel_size = (kernel_size, kernel_size) if isinstance(kernel_size, int) else tuple(kernel_size)
             self.strides = (strides, strides) if isinstance(strides, int) else tuple(strides)
             self.padding = padding.upper()
+            self.bn_momentum = float(bn_momentum)
+            self.bn_epsilon = float(bn_epsilon)
             self.dw = tf.keras.layers.DepthwiseConv2D(
                 self.kernel_size, strides=self.strides,
                 padding=padding, use_bias=False, name=f"{self.name}_dw",
             )
-            self.bn = tf.keras.layers.BatchNormalization(momentum=0.9, epsilon=1e-5, name=f"{self.name}_bn")
+            self.bn = tf.keras.layers.BatchNormalization(
+                momentum=self.bn_momentum, epsilon=self.bn_epsilon, name=f"{self.name}_bn"
+            )
             self.w_fq = PerChannelWeightFakeQuant(channel_axis=2, name=f"{self.name}_wfq")
 
         def build(self, input_shape_: Any) -> None:
@@ -327,6 +324,35 @@ def build_biocasenet_keras(
         def call(self, x: tf.Tensor) -> tf.Tensor:
             w_q = self.w_fq(self.dense.kernel)
             return tf.matmul(x, w_q) + self.dense.bias
+
+    return FakeQuantActKeras, PerChannelWeightFakeQuant, QATConv2DBN, QATDepthwiseConv2DBN, QATDense
+
+
+def build_biocasenet_keras(
+    *,
+    input_shape: tuple[int, int, int] = (128, 301, 3),
+    stem_stride: tuple[int, int] = (1, 2),
+    width_mult: float = 1.0,
+    emb_dim: int = 320,
+    num_targets: int = 3,
+    dropout: float = 0.2,
+    qat_mode: bool = False,
+    ema_momentum: float = 0.05,
+    name_prefix: str = "biocasenet",
+) -> Any:
+    """Build native Keras SE-free, ReLU6-only BioCASENet (FP32 or genuine full-model QAT).
+
+    When `qat_mode=True`:
+      - Every activation boundary uses a dedicated `FakeQuantActKeras` layer wrapping
+        `tf.quantization.fake_quant_with_min_max_vars` with persistent EMA (min_val, max_val).
+      - Every Conv2D / DepthwiseConv2D / Dense layer uses per-channel symmetric INT8 fake-quant
+        weights (`tf.quantization.fake_quant_with_min_max_vars_per_channel`) during forward.
+      - BatchNormalization layers are folded analytically during export (and stay in standard
+        Keras Conv->BN order during FP32 training for exact weight transfer into QAT).
+    """
+    import tensorflow as tf
+
+    FakeQuantActKeras, _PerChannelWeightFakeQuant, QATConv2DBN, QATDepthwiseConv2DBN, QATDense = get_keras_qat_layers()
 
     def _fq(x: Any, layer_name: str, init_min: float = -1.0, init_max: float = 1.0) -> Any:
         if not qat_mode:
