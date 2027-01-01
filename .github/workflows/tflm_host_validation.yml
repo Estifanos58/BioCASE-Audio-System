@@ -44,3 +44,7 @@ jobs:
           python tools/tflm_host_validator/trace_first_divergence.py \
             --validator /tmp/biocase_tflm_build/tflm_host_validator \
             --out-json /tmp/tflm_first_divergence_trace.json
+      - name: Verify full-size native Keras BioCASENet QAT (std 1x2 and 2x2 stem) in pinned TFLM
+        run: |
+          python tools/tflm_host_validator/verify_biocasenet_qat_tflm.py \
+            --validator /tmp/biocase_tflm_build/tflm_host_validator
